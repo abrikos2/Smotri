@@ -1,0 +1,189 @@
+import Foundation
+
+/// Source-specific identifiers are kept here while the player consumes one episode model.
+enum CatalogPlaybackSource {
+    case aniLiberty(Release)
+    case animeGo(AnimeGoTitle)
+    case yummy(YummyTitle)
+}
+
+enum CatalogPlaybackAPI {
+    static func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        switch source {
+        case .aniLiberty(let release):
+            let detail: Release
+            if release.episodes != nil {
+                detail = release
+            } else {
+                detail = try await AniAPI.fetch("/anime/releases/\(release.id)")
+            }
+            return (detail.episodes ?? []).map(\.catalogEpisode)
+        case .animeGo(let title):
+            let animeID = try animeGoID(title)
+            return try await AnimeGoAPI.episodes(animeID: animeID).map { number in
+                CatalogEpisode(id: "animego:\(animeID):episode:\(number)", number: Double(number),
+                               name: nil, options: [])
+            }
+        case .yummy(let title):
+            return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id))
+        }
+    }
+
+    /// AnimeGo loads translations per episode; other sources already contain their options.
+    static func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        guard case .animeGo(let title) = source else { return episode.options }
+        guard episode.number.isFinite, episode.number > 0,
+              episode.number.rounded() == episode.number,
+              episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
+        let animeID = try animeGoID(title)
+        let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number))
+        return voices.map { voice in
+            PlaybackOption(id: "animego:\(animeID):episode:\(Int(episode.number)):\(voice.id)",
+                           source: voice.source, label: voice.name,
+                           location: .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL)))
+        }
+    }
+
+    static func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
+        switch option.location {
+        case .direct, .embedded:
+            return option.location
+        case .deferred(let reference):
+            switch reference.resolver {
+            case .animeGo:
+                let voice = AnimeGoVoice(name: option.label, embedURL: reference.url, source: option.source)
+                return .direct(try await AnimeGoAPI.stream(for: voice))
+            }
+        }
+    }
+
+    private static func animeGoID(_ title: AnimeGoTitle) throws -> String {
+        guard let id = title.path.split(separator: "-").last.flatMap({ Int($0) }), id > 0 else {
+            throw URLError(.badURL)
+        }
+        return String(id)
+    }
+}
+
+/// CVH issues temporary media URLs. Resolve them on selection; never persist or log them.
+enum CVHPlaybackAPI {
+    struct Playlist: Decodable {
+        struct Item: Decodable {
+            let vkId: String?
+            let voiceStudio: String?
+            let episode: Int?
+        }
+        let items: [Item]
+        let vt: String
+    }
+
+    private struct Video: Decodable {
+        struct Sources: Decodable { let hlsUrl: String? }
+        let status: String?
+        let sources: Sources?
+    }
+
+    static func stream(for embedURL: URL) async throws -> URL {
+        guard embedURL.scheme?.lowercased() == "https", embedURL.host?.lowercased() == "ru.yummyani.me",
+              embedURL.path == "/iframeCVH.html",
+              let query = URLComponents(url: embedURL, resolvingAgainstBaseURL: false)?.queryItems,
+              let anime = query.first(where: { $0.name == "anime_id" })?.value,
+              !anime.isEmpty, anime.allSatisfy(\.isNumber),
+              let rawEpisode = query.first(where: { $0.name == "episode" })?.value,
+              let episode = Int(rawEpisode), episode > 0,
+              let studio = query.first(where: { $0.name == "dubbing_code" })?.value, !studio.isEmpty else {
+            throw URLError(.unsupportedURL)
+        }
+        var components = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist")
+        components?.queryItems = [.init(name: "pub", value: "745"), .init(name: "aggr", value: "mali"),
+                                  .init(name: "id", value: anime), .init(name: "inct", value: "true"),
+                                  .init(name: "ep", value: String(episode))]
+        guard let playlistURL = components?.url else { throw URLError(.badURL) }
+        let playlist: Playlist = try await request(playlistURL, referer: embedURL)
+        guard let videoID = videoID(in: playlist, studio: studio, episode: episode), !playlist.vt.isEmpty else {
+            throw URLError(.resourceUnavailable)
+        }
+        var videoURL = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/video/\(videoID)")
+        videoURL?.queryItems = [.init(name: "vt", value: playlist.vt)]
+        guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
+        let video: Video = try await request(endpoint, referer: embedURL)
+        guard video.status == "STATUS_OK", let raw = video.sources?.hlsUrl,
+              let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
+              let host = stream.host?.lowercased(),
+              host.hasSuffix(".vkuser.net") || host.hasSuffix(".okcdn.ru") else {
+            throw URLError(.resourceUnavailable)
+        }
+        return stream
+    }
+
+    static func videoID(in playlist: Playlist, studio: String, episode: Int) -> String? {
+        let matches = playlist.items.filter {
+            $0.episode == episode && $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame
+        }
+        guard matches.count == 1, let id = matches.first?.vkId,
+              !id.isEmpty, id.allSatisfy(\.isNumber) else { return nil }
+        return id
+    }
+
+    private static func request<T: Decodable>(_ url: URL, referer: URL) async throws -> T {
+        var request = URLRequest(url: url)
+        request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
+        request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+enum AniAPI {
+    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+        var components = URLComponents(string: "https://api.anilibria.app/api/v1" + path)
+        components?.queryItems = query.isEmpty ? nil : query
+        guard let url = components?.url else { throw URLError(.badURL) }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+enum AnimeGoSearch {
+    static func search(_ query: String) async throws -> [AnimeGoTitle] {
+        var components = URLComponents(string: "https://animego.org/search/anime")
+        components?.queryItems = [URLQueryItem(name: "q", value: query)]
+        guard let url = components?.url else { throw URLError(.badURL) }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }
+        let blocks = html.components(separatedBy: "ani-grid__item g-col-").dropFirst()
+        return blocks.compactMap { block in
+            guard let path = capture(#"href="(/anime/[^"]+)""#, in: block),
+                  let title = capture(#"<a title="([^"]+)" href="/anime/"#, in: block) else { return nil }
+            let image = capture(#"<img[^>]+src="([^"]+)""#, in: block)
+            let english = capture(#"style="--lines-to-show: 1;">\s*([^<]+)"#, in: block)
+            let year = capture(#"ani-grid__item-genres__link">(\d{4})</span>"#, in: block).flatMap(Int.init)
+            return AnimeGoTitle(path: path, title: decode(title),
+                                english: english.map(decode), year: year,
+                                posterURL: image.flatMap(URL.init(string:)))
+        }
+    }
+
+    private static func capture(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func decode(_ text: String) -> String {
+        text.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: String(UnicodeScalar(34)))
+            .replacingOccurrences(of: "&#039;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+    }
+}

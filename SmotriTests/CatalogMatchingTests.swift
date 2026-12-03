@@ -1,0 +1,148 @@
+import Foundation
+import Testing
+@testable import Smotri
+
+@MainActor
+struct CatalogMatchingTests {
+    private func release(year: Int?, english: String?, shikimoriID: Int?) -> Release {
+        Release(id: 1, shikimori: shikimoriID.map { Release.ExternalID(id: $0) },
+                name: Release.Name(main: "Название", english: english), year: year,
+                poster: nil, description: nil, episodes: nil)
+    }
+
+    @Test func matchesAnimeGoOnlyWhenNameAndYearAgree() {
+        let title = AnimeGoTitle(path: "/anime/test-1", title: "Тайтл",
+                                 english: "Fullmetal Alchemist: Brotherhood", year: 2009, posterURL: nil)
+        #expect(matches(release(year: 2009, english: "Fullmetal Alchemist Brotherhood", shikimoriID: nil), title))
+        #expect(!matches(release(year: 2003, english: "Fullmetal Alchemist Brotherhood", shikimoriID: nil), title))
+        #expect(!matches(release(year: nil, english: "Fullmetal Alchemist Brotherhood", shikimoriID: nil), title))
+    }
+
+    @Test func matchesYummyOnlyByKnownShikimoriID() throws {
+        let data = Data(#"{"anime_id":42,"anime_url":"sample","title":"Тайтл","year":2024,"remote_ids":{"shikimori_id":123}}"#.utf8)
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: data)
+        #expect(matchesYummy(release(year: 2024, english: nil, shikimoriID: 123), yummy))
+        #expect(!matchesYummy(release(year: 2024, english: nil, shikimoriID: 124), yummy))
+        #expect(!matchesYummy(release(year: 2024, english: nil, shikimoriID: nil), yummy))
+    }
+
+    @Test func matchesYummyByExactTitleAndYearWhenIDIsMissing() throws {
+        let json = #"{"anime_id":42,"anime_url":"sample","title":"Название","year":2024}"#
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(json.utf8))
+        #expect(matchesYummy(release(year: 2024, english: nil, shikimoriID: nil), yummy))
+        #expect(!matchesYummy(release(year: 2023, english: nil, shikimoriID: nil), yummy))
+        #expect(!matchesYummy(release(year: nil, english: nil, shikimoriID: nil), yummy))
+    }
+
+    @Test(arguments: [(0, BookmarkCategory.watching), (1, .planned), (2, .watched), (3, .dropped), (5, .paused)])
+    func mapsYummyCategories(id: Int, expected: BookmarkCategory) throws {
+        let json = #"{"anime_id":42,"title":"Test","user":{"list":{"list":{"id":\#(id)}}}}"#
+        let item = try JSONDecoder().decode(YummyListItem.self, from: Data(json.utf8))
+        #expect(item.category == expected)
+    }
+
+    @Test func decodesEpisodeAndRejectsNonHTTPSPlayer() throws {
+        let data = Data(#"{"video_id":9,"number":"12","iframe_url":"http://example.test/player","data":{"dubbing":"Voice"}}"#.utf8)
+        let video = try JSONDecoder().decode(YummyVideo.self, from: data)
+        #expect(video.episode == 12)
+        #expect(video.url == nil)
+        #expect(video.name == "Voice")
+    }
+
+    @Test func acceptsYummyProtocolRelativeLinks() throws {
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(#"{"video_id":1,"number":"1","iframe_url":"//alloha.yani.tv/?episode=1"}"#.utf8))
+        #expect(video.url?.absoluteString == "https://alloha.yani.tv/?episode=1")
+        #expect(video.playbackOption?.location == .embedded(try #require(video.url)))
+        let title = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"test","title":"Test","poster":{"medium":"//imgproxy.yani.tv/poster.jpg"}}"#.utf8))
+        #expect(title.posterURL?.absoluteString == "https://imgproxy.yani.tv/poster.jpg")
+    }
+
+    @Test func decodesOpeningAndEndingTimes() throws {
+        let json = #"{"id":"episode-1","ordinal":1,"opening":{"start":10,"stop":90},"ending":{"start":1200,"stop":1290}}"#
+        let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
+        #expect(episode.opening?.start == 10)
+        #expect(episode.opening?.stop == 90)
+        #expect(episode.ending?.start == 1200)
+        #expect(episode.ending?.stop == 1290)
+        #expect(episode.catalogEpisode.opening == PlaybackSegment(start: 10, stop: 90))
+        #expect(episode.catalogEpisode.ending == PlaybackSegment(start: 1200, stop: 1290))
+    }
+
+    @Test func catalogAdapterPreservesEpisodesAndDirectStreams() async throws {
+        let json = #"{"id":"e1","ordinal":1,"hls_720":"https://example.test/720.m3u8","hls_480":"https://example.test/480.m3u8"}"#
+        let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil),
+                              year: nil, poster: nil, description: nil, episodes: [episode])
+        let source = CatalogPlaybackSource.aniLiberty(release)
+        let result = try await CatalogPlaybackAPI.episodes(for: source)
+        let mapped = try #require(result.first)
+        #expect(mapped.number == 1)
+        #expect(mapped.options.map(\.label) == ["720p", "480p"])
+        let options = try await CatalogPlaybackAPI.options(for: mapped, source: source)
+        let option = try #require(options.first)
+        let expectedURL = try #require(URL(string: "https://example.test/720.m3u8"))
+        #expect(try await CatalogPlaybackAPI.resolve(option) == .direct(expectedURL))
+    }
+
+    @Test func mergesExtraProviderEpisodesWithoutLosingPrimaryIdentity() throws {
+        let url = try #require(URL(string: "https://example.test/player"))
+        let native = PlaybackOption(id: "native", source: "AniLiberty", label: "720p", location: .direct(url))
+        let external = PlaybackOption(id: "external", source: "YummyAnime", label: "Voice", location: .embedded(url))
+        let first = CatalogEpisode(id: "aniliberty:1", number: 1, name: "Первая", options: [native])
+        let matched = CatalogEpisode(id: "yummy:1", number: 1, name: nil, options: [external])
+        let extra = CatalogEpisode(id: "yummy:2", number: 2, name: nil, options: [external])
+
+        let merged = mergeCatalogEpisodes(primary: [first], additional: [extra, matched])
+        #expect(merged.map(\.number) == [1, 2])
+        #expect(merged[0].id == first.id)
+        #expect(merged[0].name == first.name)
+        #expect(merged[0].options == [native, external])
+        #expect(merged[1].id == extra.id)
+    }
+
+    @Test func cvhSelectsOnlyAnUnambiguousStudioAndEpisode() throws {
+        let json = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"AniStar","episode":1},{"vkId":"456","voiceStudio":"AniStar","episode":2},{"vkId":"789","voiceStudio":"Other","episode":1}]}"#
+        let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(json.utf8))
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "anistar", episode: 2) == "456")
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "Missing", episode: 1) == nil)
+        let ambiguousJSON = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"AniStar","episode":1},{"vkId":"456","voiceStudio":"AniStar","episode":1}]}"#
+        let ambiguous = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(ambiguousJSON.utf8))
+        #expect(CVHPlaybackAPI.videoID(in: ambiguous, studio: "AniStar", episode: 1) == nil)
+    }
+}
+
+@MainActor
+private struct TestPlaybackProvider: PlaybackProviding {
+    let episode: CatalogEpisode
+
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] { [episode] }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        episode.options
+    }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation { option.location }
+}
+
+@MainActor
+struct PlaybackSessionTests {
+    @Test func opensAndClosesEmbeddedEpisode() async throws {
+        let url = try #require(URL(string: "https://example.test/player"))
+        let option = PlaybackOption(id: "option", source: "YummyAnime", label: "Тест", location: .embedded(url))
+        let episode = CatalogEpisode(id: "episode", number: 1, name: nil, options: [option])
+        let title = try JSONDecoder().decode(YummyTitle.self,
+            from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Тест"}"#.utf8))
+        let history = WatchHistory(defaults: nil)
+        let session = PlaybackSession(source: .yummy(title), provider: TestPlaybackProvider(episode: episode),
+                                      history: history)
+
+        await session.load()
+        #expect(session.episodes == [episode])
+        await session.open(episode)
+        #expect(session.showingPlayer)
+        #expect(session.embeddedURL == url)
+        #expect(history.entries.first?.episodeID == episode.id)
+        #expect(history.entries.first?.sourceID == "42")
+        session.closePlayer()
+        #expect(!session.showingPlayer)
+        #expect(session.embeddedURL == nil)
+    }
+}

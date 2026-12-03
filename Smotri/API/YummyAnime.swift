@@ -1,0 +1,211 @@
+import Foundation
+import Observation
+
+
+
+@MainActor
+@Observable
+final class YummyAnime {
+    static let shared = YummyAnime()
+    private let account = "account.yummy.application-key.v2"
+    private let userAccount = "account.yummy.user-token.v2"
+    private var cachedKey: String?
+    private(set) var isSignedIn = false
+    private(set) var hasKey = false
+    private(set) var revision = 0
+
+    private init() {
+        cachedKey = UserDefaults.standard.string(forKey: account)
+        hasKey = cachedKey != nil
+        isSignedIn = UserDefaults.standard.string(forKey: userAccount) != nil
+    }
+
+    func saveKey(_ key: String) throws {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { throw URLError(.userAuthenticationRequired) }
+        UserDefaults.standard.set(value, forKey: account)
+        cachedKey = value
+        hasKey = true
+        revision += 1
+    }
+
+    func deleteKey() throws {
+        UserDefaults.standard.removeObject(forKey: account)
+        cachedKey = nil
+        hasKey = false
+        revision += 1
+    }
+
+    func search(_ query: String) async throws -> [YummyTitle] {
+        struct Response: Decodable { let response: [YummyTitle] }
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        var components = URLComponents(string: "https://api.yani.tv/anime")
+        var queryItems = [URLQueryItem(name: "limit", value: "30")]
+        if !query.isEmpty { queryItems.append(URLQueryItem(name: "q", value: query)) }
+        components?.queryItems = queryItems
+        guard let url = components?.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        return try JSONDecoder().decode(Response.self, from: data).response
+    }
+
+    func titles(shikimoriID: Int) async throws -> [YummyTitle] {
+        struct Response: Decodable { let response: [YummyTitle] }
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        var components = URLComponents(string: "https://api.yani.tv/anime")
+        components?.queryItems = [URLQueryItem(name: "shikimori_ids", value: String(shikimoriID)),
+                                  URLQueryItem(name: "limit", value: "30")]
+        guard let url = components?.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        return try JSONDecoder().decode(Response.self, from: data).response
+            .filter { $0.remoteIDs?.shikimoriID == shikimoriID }
+    }
+
+    func login(login: String, password: String) async throws {
+        struct Body: Encodable {
+            let login: String
+            let password: String
+            let need_json = true
+        }
+        struct Response: Decodable {
+            struct Result: Decodable { let success: Bool; let token: String? }
+            let response: Result
+        }
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        guard let url = URL(string: "https://api.yani.tv/profile/login") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(Body(login: login, password: password))
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        let result = try JSONDecoder().decode(Response.self, from: data).response
+        guard result.success, let token = result.token, !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
+        UserDefaults.standard.set(token, forKey: userAccount)
+        isSignedIn = true
+    }
+
+    func logout() throws {
+        UserDefaults.standard.removeObject(forKey: userAccount)
+        isSignedIn = false
+    }
+
+    func listItems() async throws -> [YummyListItem] {
+        struct Profile: Decodable {
+            struct User: Decodable { let id: Int }
+            let response: User
+        }
+        struct Response: Decodable { let response: [YummyListItem] }
+        let profile: Profile = try await authenticatedRequest(path: "/profile")
+        let response: Response = try await authenticatedRequest(path: "/users/\(profile.response.id)/lists")
+        return response.response
+    }
+
+    func setList(animeID: Int, category: BookmarkCategory?) async throws {
+        struct Response: Decodable {
+            struct Value: Decodable { let success: Bool? }
+            let response: Value?
+        }
+        struct Body: Encodable { let list: Int }
+        let listID: Int?
+        switch category {
+        case .favorites: listID = nil
+        case .watching: listID = 0
+        case .planned: listID = 1
+        case .watched: listID = 2
+        case .dropped: listID = 3
+        case .paused: listID = 5
+        case nil: listID = nil
+        }
+        if let listID {
+            let body = try JSONEncoder().encode(Body(list: listID))
+            let result: Response = try await authenticatedRequest(path: "/anime/\(animeID)/list",
+                                                                   method: "PUT", body: body)
+            guard result.response?.success == true else { throw URLError(.badServerResponse) }
+        } else {
+            struct DeleteResponse: Decodable { let response: Bool }
+            let result: DeleteResponse = try await authenticatedRequest(path: "/anime/\(animeID)/list",
+                                                                         method: "DELETE")
+            guard result.response else { throw URLError(.badServerResponse) }
+        }
+    }
+
+    private func authenticatedRequest<T: Decodable>(path: String, method: String = "GET", body: Data? = nil) async throws -> T {
+        guard let key = loadKey(),
+              let token = UserDefaults.standard.string(forKey: userAccount) else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        guard let url = URL(string: "https://api.yani.tv" + path) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func videos(animeID: Int) async throws -> [YummyVideo] {
+        struct Response: Decodable { let response: [YummyVideo] }
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        guard let url = URL(string: "https://api.yani.tv/anime/\(animeID)/videos") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        let decodeTask = Task.detached(priority: .userInitiated) {
+            try JSONDecoder().decode(Response.self, from: data).response.filter { $0.url != nil && $0.episode != nil }
+        }
+        return try await withTaskCancellationHandler {
+            try await decodeTask.value
+        } onCancel: {
+            decodeTask.cancel()
+        }
+    }
+
+    func voices(animeID: Int, episode: Int) async throws -> [AnimeGoVoice] {
+        let videos = try await videos(animeID: animeID)
+        var seen = Set<String>()
+        return videos.compactMap { video in
+            guard video.episode == episode,
+                  let label = video.data?.dubbing, !label.isEmpty,
+                  let url = video.url, ["aniboom.one", "aniboom.tv"].contains(url.host ?? ""),
+                  seen.insert(label).inserted else { return nil }
+            return AnimeGoVoice(name: label, embedURL: url, source: "YummyAnime")
+        }
+    }
+
+    private func loadKey() -> String? { cachedKey }
+}
+
+enum YummyError: LocalizedError {
+    case http(Int)
+    var errorDescription: String? {
+        switch self {
+        case .http(420): "YummyAnime требует проверку CAPTCHA. Вход через CAPTCHA пока не поддерживается."
+        case .http(401): "YummyAnime не принял логин или пароль."
+        case .http(let code): "YummyAnime: HTTP \(code)"
+        }
+    }
+}

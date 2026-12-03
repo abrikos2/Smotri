@@ -1,0 +1,351 @@
+import SwiftUI
+import AVKit
+
+
+
+enum LibraryPage: String, CaseIterable {
+    case catalog = "Каталог"
+    case favorites = "Избранное"
+    case history = "История просмотров"
+
+    var icon: String {
+        switch self {
+        case .catalog: "square.grid.2x2"
+        case .favorites: "bookmark"
+        case .history: "clock.arrow.circlepath"
+        }
+    }
+}
+
+private indirect enum DetailRoute {
+    case release(Release)
+    case animeGo(AnimeGoTitle)
+    case yummy(YummyTitle, returnTo: DetailRoute?)
+}
+
+struct AniLibertyView: View {
+    @State private var page: LibraryPage = .catalog
+    @State private var releases: [Release] = []
+    @State private var animeGo: [AnimeGoTitle] = []
+    @State private var yummy = YummyAnime.shared
+    @State private var yummyItems: [YummyTitle] = []
+    @State private var yummyError: String?
+    @State private var showYummySettings = false
+    @State private var account = AniLibertyAccount.shared
+    @State private var showAccount = false
+    @State private var animeGoError = false
+    @State private var history = WatchHistory.shared
+    @State private var historyError: String?
+    @Environment(\.openURL) private var openURL
+    @State private var search = ""
+    @State private var route: DetailRoute?
+    @State private var autoStart = false
+    @State private var loading = false
+    @State private var error: String?
+
+    var body: some View {
+        if case let .yummy(title, parent) = route {
+            UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, onRelatedYummy: { next in
+                autoStart = false
+                route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
+            }) { autoStart = false; route = parent }
+            .id("yummy:\(title.id)")
+        } else if case let .animeGo(title) = route {
+            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart) { autoStart = false; route = nil }
+        } else if case let .release(selected) = route {
+            ReleaseDetailView(release: selected, animeGo: animeGo.first { matches(selected, $0) },
+                              yummyTitle: yummyItems.first { matchesYummy(selected, $0) },
+                              autoStart: autoStart,
+                              onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
+                autoStart = false
+                route = nil
+            }
+        } else {
+            VStack(spacing: 0) {
+                LibraryNavigationBar(page: $page)
+                switch page {
+                case .catalog:
+                    catalog
+                case .favorites:
+                    BookmarksPage(account: account, openRelease: { route = .release($0) }) { item in
+                        Task { await openBookmark(item) }
+                    }
+                case .history:
+                    HistoryPage(history: history, openError: historyError) { item in
+                        Task { await openHistory(item) }
+                    }
+                }
+            }
+            .task(id: account.token) {
+                await history.syncFromAniLiberty()
+            }
+        }
+    }
+
+    private var catalog: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                TextField("Поиск релиза…", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 560)
+                Spacer(minLength: 10)
+                Button { showYummySettings = true } label: { Image(systemName: "gearshape") }
+                    .help("Настройки YummyAnime")
+                Button {
+                    if let url = URL(string: "https://animego.org/login") { openURL(url) }
+                } label: {
+                    Image(systemName: "person.crop.circle")
+                }
+                .help("Открыть вход AnimeGo в браузере")
+                Button { showAccount = true } label: {
+                    Image(systemName: "person.crop.circle.badge.checkmark")
+                }
+            }
+
+            if let historyError = historyError ?? history.syncError {
+                Text(historyError).font(.caption).foregroundStyle(.secondary)
+            }
+            if search.isEmpty && !history.entries.isEmpty {
+                Text("Продолжить просмотр").font(.headline)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 12) {
+                        ForEach(history.entries) { item in
+                            Button {
+                                Task { await openHistory(item) }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    AsyncImage(url: item.poster.flatMap {
+                                        URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
+                                    }) { image in
+                                        image.resizable().scaledToFill()
+                                    } placeholder: {
+                                        Rectangle().fill(.white.opacity(0.08))
+                                            .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+                                    }
+                                    .frame(width: 55, height: 75)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title).font(.headline).lineLimit(2)
+                                        Text("Серия \(item.episodeNumber.formatted())")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text("Просмотрено: \(item.completedEpisodeIDs.count)")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                        if item.duration > 0 {
+                                            ProgressView(value: min(item.position / item.duration, 1))
+                                                .controlSize(.small)
+                                        }
+                                    }
+                                }
+                                .padding(10)
+                                .frame(width: 260, alignment: .leading)
+                                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            if !yummy.hasKey {
+                Text("Добавьте ключ YummyAnime в настройках, чтобы включить его каталог.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let yummyError {
+                Text(yummyError).font(.caption).foregroundStyle(.secondary)
+            }
+            if let error, !animeGo.isEmpty {
+                Text("AniLiberty временно недоступен: \(error)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if animeGoError {
+                Text("AnimeGo временно недоступен. Показаны результаты AniLiberty.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if loading && releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
+                Spacer()
+                ProgressView("Загрузка каталога…").frame(maxWidth: .infinity)
+                Spacer()
+            } else if let error, releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
+                ContentUnavailableView {
+                    Label("Не удалось загрузить каталог", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Повторить") { Task { await load() } }
+                }
+            } else if releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
+                ContentUnavailableView.search(text: search)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 24) {
+                        if search.isEmpty, let featured = releases.first {
+                            FeaturedReleaseView(releases: releases, featured: featured) {
+                                autoStart = true
+                                route = .release($0)
+                            }
+                        }
+                        ForEach(releases) { release in
+                            CatalogTitleRow(title: release.name.main, subtitle: release.name.english,
+                                                year: release.year, posterURL: release.posterURL,
+                                                description: release.description,
+                                                sources: ["AniLiberty",
+                                                    animeGo.contains { matches(release, $0) } ? "AnimeGo" : nil,
+                                                    yummyItems.contains { matchesYummy(release, $0) } ? "YummyAnime" : nil]
+                                                    .compactMap { $0 }.joined(separator: " · "))
+                            .contentShape(Rectangle())
+                            .gesture(TapGesture(count: 2).onEnded {
+                                autoStart = true; route = .release(release)
+                            }.exclusively(before: TapGesture().onEnded {
+                                autoStart = false; route = .release(release)
+                            }))
+                        }
+                        ForEach(yummyItems.filter { candidate in
+                            !releases.contains { matchesYummy($0, candidate) }
+                        }) { item in
+                            CatalogTitleRow(title: item.title, subtitle: nil, year: item.year,
+                                                posterURL: item.posterURL, description: item.description,
+                                                sources: "YummyAnime")
+                            .contentShape(Rectangle())
+                            .gesture(TapGesture(count: 2).onEnded {
+                                autoStart = true; route = .yummy(item, returnTo: nil)
+                            }.exclusively(before: TapGesture().onEnded {
+                                autoStart = false; route = .yummy(item, returnTo: nil)
+                            }))
+                        }
+                        ForEach(animeGo.filter { candidate in
+                            !releases.contains { matches($0, candidate) }
+                        }) { title in
+                            CatalogTitleRow(title: title.title, subtitle: title.english, year: title.year,
+                                                posterURL: title.posterURL, description: nil, sources: "AnimeGo")
+                            .contentShape(Rectangle())
+                            .gesture(TapGesture(count: 2).onEnded {
+                                autoStart = true; route = .animeGo(title)
+                            }.exclusively(before: TapGesture().onEnded {
+                                autoStart = false; route = .animeGo(title)
+                            }))
+                        }
+                    }
+                    .padding(.bottom, 20)
+                }
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
+        .sheet(isPresented: $showAccount) { AccountView(account: account) }
+        .task(id: "\(search):\(yummy.revision)") {
+            if !search.isEmpty {
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            guard !Task.isCancelled else { return }
+            await load()
+        }
+    }
+
+    private func openBookmark(_ item: BookmarkTitle) async {
+        do {
+            switch item.source {
+            case "AniLiberty":
+                let release: Release = try await AniAPI.fetch("/anime/releases/\(item.sourceID)")
+                route = .release(release)
+            case "AnimeGo":
+                let results = try await AnimeGoSearch.search(item.title)
+                guard let match = results.first(where: { $0.path == item.sourceID }) else { throw URLError(.resourceUnavailable) }
+                route = .animeGo(match)
+            case "YummyAnime":
+                let results = try await yummy.search(item.title)
+                guard let match = results.first(where: { String($0.id) == item.sourceID }) else { throw URLError(.resourceUnavailable) }
+                route = .yummy(match, returnTo: nil)
+            default:
+                throw URLError(.resourceUnavailable)
+            }
+            historyError = nil
+        } catch {
+            historyError = "Не удалось открыть тайтл: \(error.localizedDescription)"
+        }
+    }
+
+    private func openHistory(_ item: WatchProgress) async {
+        do {
+            if item.source == "YummyAnime", let sourceID = item.sourceID {
+                let titles = try await yummy.search(item.title)
+                guard let match = titles.first(where: { String($0.id) == sourceID }) else {
+                    throw URLError(.resourceUnavailable)
+                }
+                historyError = nil
+                autoStart = true
+                route = .yummy(match, returnTo: nil)
+                return
+            }
+            if item.releaseID < 0 {
+                let titles = try await AnimeGoSearch.search(item.title)
+                guard let match = titles.first(where: { $0.path.split(separator: "-").last.flatMap { Int($0) } == -item.releaseID }) else {
+                    throw URLError(.resourceUnavailable)
+                }
+                historyError = nil
+                route = .animeGo(match)
+                return
+            }
+            let release: Release = try await AniAPI.fetch("/anime/releases/\(item.releaseID)")
+            historyError = nil
+            route = .release(release)
+        } catch {
+            historyError = "Не удалось открыть сохранённый релиз: \(error.localizedDescription)"
+        }
+    }
+
+    private func load() async {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        loading = true
+        error = nil
+        animeGoError = false
+        async let libertyResult = loadLiberty(query)
+        async let goResult = loadAnimeGo(query)
+        async let yummyResult = loadYummy(query)
+        let (liberty, go, yummyResponse) = await (libertyResult, goResult, yummyResult)
+        guard !Task.isCancelled else { return }
+        switch liberty {
+        case .success(let values): releases = values
+        case .failure(let failure):
+            releases = []
+            error = failure.localizedDescription
+        }
+        switch go {
+        case .success(let values): animeGo = values
+        case .failure:
+            animeGo = []
+            animeGoError = true
+        }
+        switch yummyResponse {
+        case .success(let values): yummyItems = values; yummyError = nil
+        case .failure(let failure): yummyItems = []; yummyError = failure.localizedDescription
+        }
+        loading = false
+    }
+
+    private func loadYummy(_ query: String) async -> Result<[YummyTitle], Error> {
+        guard yummy.hasKey else { return .success([]) }
+        do { return .success(try await yummy.search(query)) }
+        catch { return .failure(error) }
+    }
+
+    private func loadLiberty(_ query: String) async -> Result<[Release], Error> {
+        do {
+            let values: [Release]
+            if query.isEmpty {
+                values = try await AniAPI.fetch("/anime/releases/latest", query: [.init(name: "limit", value: "30")])
+            } else {
+                values = try await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: query)])
+            }
+            return .success(values)
+        } catch { return .failure(error) }
+    }
+
+    private func loadAnimeGo(_ query: String) async -> Result<[AnimeGoTitle], Error> {
+        guard !query.isEmpty else { return .success([]) }
+        do { return .success(try await AnimeGoSearch.search(query)) }
+        catch { return .failure(error) }
+    }
+}
+
