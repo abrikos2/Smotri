@@ -128,6 +128,25 @@ struct CatalogMatchingTests {
         #expect(merged[1].id == extra.id)
     }
 
+    @Test func cvhUsesDisplayLabelAndToleratesStringEpisodeAndNumericID() throws {
+        let json = #"{"vt":"temporary","items":[{"vkId":123,"voiceStudio":"SHIZA Project","voiceType":"Озвучка","episode":"1"},{"vkId":"123","voiceStudio":"SHIZA Project","episode":1},{"vkId":"456","voiceStudio":"SHIZA Project","episode":2},{"vkId":"789","voiceStudio":"AniMedia","episode":1}]}"#
+        let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(json.utf8))
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "shiza-project-code", episode: 1, label: "Озвучка SHIZA Project") == "123")
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "", episode: 2, label: "SHIZA Project") == "456")
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "", episode: 3, label: "SHIZA Project") == nil)
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "unknown", episode: 1, label: "Unknown") == nil)
+    }
+
+    @Test func cvhDoesNotSelectRestrictedOrAmbiguousEntries() throws {
+        let restricted = #"{"tags":[5],"items":[{"vkId":"123","voiceStudio":"SHIZA Project","episode":1}]}"#
+        let blocked = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(restricted.utf8))
+        #expect(CVHPlaybackAPI.videoID(in: blocked, studio: "SHIZA Project", episode: 1) == nil)
+        let ambiguous = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"SHIZA Project","episode":1},{"vkId":"456","voiceStudio":"SHIZA Project","episode":1},{"vkId":"789","voiceStudio":"Other"}]}"#
+        let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(ambiguous.utf8))
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "code", episode: 1, label: "SHIZA Project") == nil)
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "Other", episode: 1) == nil)
+    }
+
     @Test func cvhSelectsOnlyAnUnambiguousStudioAndEpisode() throws {
         let json = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"AniStar","episode":1},{"vkId":"456","voiceStudio":"AniStar","episode":2},{"vkId":"789","voiceStudio":"Other","episode":1}]}"#
         let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(json.utf8))

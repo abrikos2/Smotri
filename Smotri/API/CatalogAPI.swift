@@ -92,10 +92,25 @@ enum CVHPlaybackAPI {
         struct Item: Decodable {
             let vkId: String?
             let voiceStudio: String?
+            let voiceType: String?
             let episode: Int?
+
+            enum CodingKeys: String, CodingKey { case vkId, voiceStudio, voiceType, episode }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                vkId = (try? fields.decode(String.self, forKey: .vkId))
+                    ?? (try? fields.decode(Int.self, forKey: .vkId)).map(String.init)
+                voiceStudio = try? fields.decode(String.self, forKey: .voiceStudio)
+                voiceType = try? fields.decode(String.self, forKey: .voiceType)
+                episode = (try? fields.decode(Int.self, forKey: .episode))
+                    ?? (try? fields.decode(String.self, forKey: .episode)).flatMap(Int.init)
+            }
         }
         let items: [Item]
-        let vt: String
+        let vt: String?
+        let tags: [Int]?
+        let isSerial: Bool?
     }
 
     private struct Video: Decodable {
@@ -111,22 +126,27 @@ enum CVHPlaybackAPI {
               let anime = query.first(where: { $0.name == "anime_id" })?.value,
               !anime.isEmpty, anime.allSatisfy(\.isNumber),
               let rawEpisode = query.first(where: { $0.name == "episode" })?.value,
-              let episode = Int(rawEpisode), episode > 0,
-              let studio = query.first(where: { $0.name == "dubbing_code" })?.value, !studio.isEmpty else {
+              let episode = Int(rawEpisode), episode > 0 else {
             throw URLError(.unsupportedURL)
         }
+        let studio = query.first(where: { $0.name == "dubbing_code" })?.value ?? ""
+        let label = query.first(where: { $0.name == "dubbing" })?.value ?? ""
+        guard !studio.isEmpty || !label.isEmpty else { throw URLError(.unsupportedURL) }
         var components = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist")
         components?.queryItems = [.init(name: "pub", value: "745"), .init(name: "aggr", value: "mali"),
                                   .init(name: "id", value: anime), .init(name: "inct", value: "true"),
                                   .init(name: "ep", value: String(episode))]
         guard let playlistURL = components?.url else { throw URLError(.badURL) }
         let playlist: Playlist = try await request(playlistURL, referer: embedURL)
-        guard !playlist.vt.isEmpty else { throw NSError(domain: "CVH.Playlist.MissingToken", code: 1) }
-        guard let videoID = videoID(in: playlist, studio: studio, episode: episode) else {
+        if playlist.tags?.contains(5) == true {
+            throw NSError(domain: "CVH.RegionUnavailable", code: 5)
+        }
+        guard let token = playlist.vt, !token.isEmpty else { throw NSError(domain: "CVH.Playlist.MissingToken", code: 1) }
+        guard let videoID = videoID(in: playlist, studio: studio, episode: episode, label: label) else {
             throw NSError(domain: "CVH.Playlist.NoUniqueEpisodeStudio", code: 2)
         }
         var videoURL = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/video/\(videoID)")
-        videoURL?.queryItems = [.init(name: "vt", value: playlist.vt)]
+        videoURL?.queryItems = [.init(name: "vt", value: token)]
         guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
         let video: Video = try await request(endpoint, referer: embedURL)
         guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
@@ -141,16 +161,35 @@ enum CVHPlaybackAPI {
         return stream
     }
 
-    static func videoID(in playlist: Playlist, studio: String, episode: Int) -> String? {
-        let items = playlist.items.filter { $0.episode == episode }
-        let exact = items.filter { $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame }
-        let matches: [Playlist.Item]
-        if !exact.isEmpty { matches = exact }
-        else if let key = dubbingIdentity(studio) {
-            matches = items.filter { $0.voiceStudio.flatMap(dubbingIdentity) == key }
-        } else { return nil }
-        guard matches.count == 1, let id = matches.first?.vkId,
-              !id.isEmpty, id.allSatisfy(\.isNumber) else { return nil }
+    static func videoID(in playlist: Playlist, studio: String, episode: Int, label: String = "") -> String? {
+        guard playlist.tags?.contains(5) != true else { return nil }
+        // Never treat an unspecified serial episode as the requested episode.
+        let items = playlist.items.filter {
+            $0.episode == episode || (playlist.isSerial == false && episode == 1 && $0.episode == nil)
+        }
+        func equal(_ a: String?, _ b: String) -> Bool {
+            let lhs = a?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rhs = b.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !rhs.isEmpty && lhs.caseInsensitiveCompare(rhs) == .orderedSame
+        }
+        let cleanLabel = label.replacingOccurrences(of: #"^\s*Озвучка\s+"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let codeMatches = items.filter { equal($0.voiceStudio, studio) }
+        let labelMatches = items.filter {
+            equal([$0.voiceType, $0.voiceStudio].compactMap { $0 }.joined(separator: " "), cleanLabel)
+                || equal($0.voiceStudio, cleanLabel)
+        }
+        let keys = Set([studio, cleanLabel].compactMap(dubbingIdentity).filter { !$0.isEmpty })
+        let aliasMatches = items.filter { item in
+            guard let key = item.voiceStudio.flatMap(dubbingIdentity) else { return false }
+            return keys.contains(key)
+        }
+        let candidates = !codeMatches.isEmpty ? codeMatches : !labelMatches.isEmpty ? labelMatches : aliasMatches
+        // Repeated rows for the identical media ID are harmless; distinct IDs
+        // are ambiguous and must never be selected arbitrarily.
+        let ids = Set(candidates.compactMap(\.vkId))
+        guard !candidates.isEmpty, candidates.allSatisfy({ $0.vkId != nil }),
+              ids.count == 1, let id = ids.first, !id.isEmpty,
+              id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
         return id
     }
 
