@@ -204,18 +204,19 @@ enum KodikPlaybackAPI {
         defer { session.finishTasksAndInvalidate() }
 
         var request = URLRequest(url: embed)
-        // The catalogue is the actual source of this exact advertised embed.
-        request.setValue(page.absoluteString, forHTTPHeaderField: "Referer")
+        // Use the real catalogue origin, as in the normal cross-origin
+        // strict-origin-when-cross-origin referrer policy.
+        var origin = URLComponents()
+        origin.scheme = page.scheme
+        origin.host = page.host
+        origin.port = page.port
+        origin.path = "/"
+        guard let referer = origin.url else { throw URLError(.badURL) }
+        request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         let pageData = try await requestData(request, session: session, origin: embed)
-        guard let html = String(data: pageData, encoding: .utf8),
-              let raw = capture(#"(?s)\burlParams\s*=\s*['"](\{.*?\})['"]"#, html),
-              let json = raw.data(using: .utf8),
-              let parameters = try JSONSerialization.jsonObject(with: json) as? [String: String],
-              let scriptPath = capture(#"['"](/assets/js/app\.player[^'"]*\.js(?:\?[^'"]*)?)['"]"#, html),
-              let scriptURL = URL(string: scriptPath, relativeTo: embed)?.absoluteURL else {
-            throw NSError(domain: "Kodik.PlayerDataUnavailable", code: 1)
-        }
-        let fields = try signedFields(parameters, page: html, embed: embed)
+        let playerData = try parsePlayerPage(pageData, embed: embed)
+        let scriptURL = playerData.scriptURL
+        let fields = try signedFields(playerData.parameters, page: playerData.html, embed: embed)
         var scriptRequest = URLRequest(url: scriptURL)
         scriptRequest.setValue(embed.absoluteString, forHTTPHeaderField: "Referer")
         let scriptData = try await requestData(scriptRequest, session: session, origin: embed)
@@ -238,6 +239,42 @@ enum KodikPlaybackAPI {
         post.httpBody = form(fields).data(using: .utf8)
         let data = try await requestData(post, session: session, origin: embed)
         return try mediaURL(from: data)
+    }
+
+    /// Separate an actual provider error page from a changed response format.
+    /// Never attempt to resolve media from a page that explicitly refuses access.
+    static func parsePlayerPage(_ data: Data, embed: URL) throws
+        -> (html: String, parameters: [String: String], scriptURL: URL) {
+        guard let html = String(data: data, encoding: .utf8), !html.isEmpty else {
+            throw NSError(domain: "Kodik.EmptyPlayerResponse", code: 10)
+        }
+        let visible = html.replacingOccurrences(of: #"(?is)<[^>]+>"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)&nbsp;|&#160;"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .lowercased()
+        if visible.contains("данной страницы не существует") || visible.contains("page not found") {
+            throw NSError(domain: "Kodik.PlayerPageNotFound", code: 404)
+        }
+        if visible.contains("доступ запрещен") || visible.contains("доступ запрещён") ||
+            visible.contains("недоступно в вашем регионе") || visible.contains("access denied") {
+            throw NSError(domain: "Kodik.PlayerAccessDenied", code: 403)
+        }
+        guard let raw = capture(#"(?s)\burlParams\s*=\s*['"](\{.*?\})['"]"#, html),
+              let json = raw.data(using: .utf8) else {
+            throw NSError(domain: "Kodik.PlayerParametersMissing", code: 11)
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any] else {
+            throw NSError(domain: "Kodik.PlayerParametersInvalid", code: 12)
+        }
+        // Additional metadata can contain numbers or booleans. Only actual
+        // string fields are used; signature checks still run separately.
+        let parameters = object.compactMapValues { $0 as? String }
+        guard let scriptPath = capture(#"['"]((?:https://[^/'"]+)?/assets/js/app\.player[^'"]*\.js(?:\?[^'"]*)?)['"]"#, html),
+              let scriptURL = URL(string: scriptPath, relativeTo: embed)?.absoluteURL,
+              isPlayerOrigin(scriptURL), scriptURL.host == embed.host else {
+            throw NSError(domain: "Kodik.PlayerScriptMissing", code: 13)
+        }
+        return (html, parameters, scriptURL)
     }
 
     private static func requestData(_ request: URLRequest, session: URLSession, origin: URL) async throws -> Data {
