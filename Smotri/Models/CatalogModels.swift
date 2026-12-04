@@ -147,13 +147,15 @@ struct Release: Decodable, Identifiable {
     let poster: Poster?
     let description: String?
     let episodes: [Episode]?
-    struct Genre: Decodable { let name: String }
+    struct Genre: Decodable { let id: Int?; let name: String }
+    struct ReleaseType: Decodable { let value: String?; let description: String? }
+    var type: ReleaseType? = nil
     struct LatestEpisode: Decodable { let ordinal: Double? }
     var genres: [Genre]? = nil
     var latestEpisode: LatestEpisode? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, shikimori, name, year, poster, description, episodes, genres
+        case id, shikimori, name, year, poster, description, episodes, genres, type
         case latestEpisode = "latest_episode"
     }
 
@@ -337,4 +339,26 @@ func playbackCandidates(preferred: PlaybackOption, options: [PlaybackOption],
     return ([preferred] + same + rest).filter {
         !failedIDs.contains($0.id) && seen.insert($0.id).inserted
     }
+}
+
+
+struct CatalogFilter: Hashable {
+    var genres: Set<Int> = []
+    var fromYear: Int? = nil
+    var toYear: Int? = nil
+    var popular = false
+
+    func query(page: Int) -> [URLQueryItem] {
+        var items: [URLQueryItem] = [
+            .init(name: "page", value: String(page)),
+            .init(name: "limit", value: "30"),
+            .init(name: "f[sorting]", value: popular ? "RATING_DESC" : "FRESH_AT_DESC")
+        ]
+        if !genres.isEmpty { items.append(.init(name: "f[genres]", value: genres.sorted().map(String.init).joined(separator: ","))) }
+        if let fromYear { items.append(.init(name: "f[years][from_year]", value: String(fromYear))) }
+        if let toYear { items.append(.init(name: "f[years][to_year]", value: String(toYear))) }
+        return items
+    }
+
+    var active: Bool { !genres.isEmpty || fromYear != nil || toYear != nil || popular }
 }

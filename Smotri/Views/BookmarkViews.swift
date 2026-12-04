@@ -84,9 +84,12 @@ struct CatalogTitleRow: View {
     let posterURL: URL?
     let description: String?
     let sources: String
+    var genres: [String] = []
+    var type: String? = nil
+    var bookmark: BookmarkTitle? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 22) {
+        HStack(alignment: .top, spacing: 16) {
             AsyncImage(url: posterURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
@@ -97,20 +100,27 @@ struct CatalogTitleRow: View {
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 4))
             VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.system(size: 20, weight: .medium)).lineLimit(2)
+                Text(title).font(.system(size: 20, weight: .medium)).lineLimit(2).padding(.top, 16)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
-                HStack(spacing: 8) {
+                if !genres.isEmpty {
+                    Text(genres.joined(separator: " | ")).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
+                }
+                HStack(spacing: 4) {
+                    if let bookmark { BookmarkMenu(title: bookmark) }
                     if let year {
                         Text(String(year))
-                            .padding(.horizontal, 10).padding(.vertical, 7)
-                            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                            .font(.system(size: 14)).padding(.horizontal, 12).frame(height: 36)
+                            .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 4))
                     }
-                    Text(sources).font(.caption).foregroundStyle(.secondary)
+                    if let type {
+                        Text(type).font(.system(size: 14)).padding(.horizontal, 12).frame(height: 36)
+                            .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 4))
+                    }
                 }
                 if let description, !description.isEmpty {
-                    Text(description).font(.subheadline).foregroundStyle(.secondary).lineLimit(4)
+                    Text(description).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineSpacing(4).lineLimit(4).frame(maxHeight: 85, alignment: .topLeading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

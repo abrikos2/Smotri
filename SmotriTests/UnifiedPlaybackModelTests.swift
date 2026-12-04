@@ -88,6 +88,20 @@ struct UnifiedPlaybackModelTests {
         #expect(playbackCandidates(preferred: a, options: [a,b,c], failedIDs: [a.id], allowOtherVoices: false) == [b])
     }
 
+    @Test func catalogFiltersAndBackSwipePolicy() {
+        let filter = CatalogFilter(genres: [5, 2], fromYear: 2020, toYear: 2026, popular: true)
+        let query = Dictionary(uniqueKeysWithValues: filter.query(page: 2).map { ($0.name, $0.value ?? "") })
+        #expect(query["page"] == "2")
+        #expect(query["f[genres]"] == "2,5")
+        #expect(query["f[sorting]"] == "RATING_DESC")
+        #expect(query["f[years][from_year]"] == "2020")
+        #expect(query["f[years][to_year]"] == "2026")
+        #expect(BackSwipeHandler.qualifies(horizontal: 90, vertical: 10, horizontalScrollView: false))
+        #expect(!BackSwipeHandler.qualifies(horizontal: 90, vertical: 10, horizontalScrollView: true))
+        #expect(!BackSwipeHandler.qualifies(horizontal: 90, vertical: 80, horizontalScrollView: false))
+        #expect(!BackSwipeHandler.qualifies(horizontal: -90, vertical: 0, horizontalScrollView: false))
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

@@ -36,3 +36,10 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Custom Vuetify-style track (2-point bar, circular thumb, time tooltip) replaces Aqua sliders; volume track 70 points, stepped by 0.1. Speed list matches original 2x through 0.5x including 1.75x.
 - 400-point temporary episodes drawer, modal backdrop, 90-point center play control, 48-point action buttons, release/favorites/episode navigation, playback feedback (70 points / 600 ms), 10-second keyboard seeks and F fullscreen. Native PiP is shown when supported by AVKit and enabled when possible.
 - macOS tests workflow runs on xcode-27 with Xcode 27.2, stores result bundle and log. CI overrides minimum OS to 27.0 only to support the hosted image. Layout and timeline regression tests added; actual pixel comparison and live video playback remain separate from unit tests.
+
+## Catalog, search and navigation
+
+- Toolbar autocomplete is independent of the catalog/release feed; minimum three characters, one-second debounce, poster/title/subtitle rows and direct release navigation. All three existing search providers remain supported.
+- Catalog uses paginated AniLiberty catalog API, genre/year filters, freshness/rating sorting, refresh/filter toolbar, 160×240 posters and release metadata. External titles remain discoverable in global search.
+- Back gesture is scoped to detail/player and non-release pages with navigation history; precise horizontal swipes over horizontal scroll views are ignored. Active carousel selection is retained when returning.
+- Playback options use canonical studio labels, per-episode failed variant tracking, automatic fallback and manual retry. Real provider availability and gesture feel require device/runtime validation.

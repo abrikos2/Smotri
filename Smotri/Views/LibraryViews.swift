@@ -29,12 +29,13 @@ struct FeaturedReleaseView: View {
     let releases: [Release]
     let featured: Release
     var viewport: CGSize = CGSize(width: 1000, height: 680)
+    var rememberedID: Binding<Int?> = .constant(nil)
     let openDetail: (Release) -> Void
     let open: (Release) -> Void
     @State private var selectedID: Int?
     @State private var scrollID: Int?
 
-    private var selected: Release { releases.first { $0.id == selectedID } ?? featured }
+    private var selected: Release { releases.first { $0.id == (selectedID ?? rememberedID.wrappedValue) } ?? featured }
     private var selectedIndex: Int { releases.firstIndex { $0.id == selected.id } ?? 0 }
     private var posterSize: CGSize { SmotriTheme.carouselPoster(viewport) }
 
@@ -80,6 +81,7 @@ struct FeaturedReleaseView: View {
                         let visibleCount = max(1, Int((viewport.width * 0.90) / posterSize.width))
                         if selectedIndex < first || selectedIndex >= first + visibleCount {
                             selectedID = id
+                            rememberedID.wrappedValue = id
                         }
                     }
                 }
@@ -133,6 +135,7 @@ struct FeaturedReleaseView: View {
     private func select(_ id: Int, animated: Bool = true) {
         guard let index = releases.firstIndex(where: { $0.id == id }) else { return }
         selectedID = id
+        rememberedID.wrappedValue = id
         let capacity = max(1, Int((viewport.width * 0.90) / posterSize.width))
         let first = max(0, min(index - capacity / 2, releases.count - capacity))
         if animated {

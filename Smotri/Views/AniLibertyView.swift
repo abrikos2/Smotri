@@ -40,6 +40,13 @@ struct AniLibertyView: View {
     @State private var historyError: String?
     @Environment(\.openURL) private var openURL
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
+    @State private var searchResults: [SearchSuggestion] = []
+    @State private var searching = false
+    @State private var catalogReload = 0
+    @State private var pageStack: [LibraryPage] = []
+    @State private var selectedCatalogID: Int?
+    @State private var selectedReleaseID: Int?
     @State private var route: DetailRoute?
     @State private var autoStart = false
     @State private var loading = false
@@ -68,27 +75,15 @@ struct AniLibertyView: View {
             GeometryReader { geometry in
                 VStack(spacing: 0) {
                     HStack(spacing: 16) {
-                        LibraryNavigationBar(page: $page) { item in
-                            if item == .releases {
-                                search = ""
-                                Task { await load() }
-                            }
-                        }
-                        HStack(spacing: 6) {
-                            TextField("Поиск релиза ...", text: $search)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 16))
-                                .onChange(of: search) { _, value in if !value.isEmpty { page = .catalog } }
-                            if !search.isEmpty {
-                                Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
-                        .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+                        LibraryNavigationBar(page: Binding(get: { page }, set: { navigate($0) }))
+                        searchField
+                            .zIndex(2)
                         HStack(spacing: 0) {
-                            Button { Task { await load() } } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
-                            Button { page = .history } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
+                            Button {
+                                if page == .catalog { catalogReload += 1 }
+                                else { Task { await load() } }
+                            } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
+                            Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
                             Button { showYummySettings = true } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }.help("Настройки YummyAnime")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
@@ -102,11 +97,15 @@ struct AniLibertyView: View {
                     .frame(height: SmotriTheme.toolbarHeight)
                     .padding(.horizontal, SmotriTheme.sideInset(geometry.size.width))
                     .padding(.top, 22)
+                    .zIndex(5)
                     switch page {
                     case .releases:
                         releaseWheel(viewport: geometry.size)
                     case .catalog:
-                        catalog
+                        LibrixCatalogPage(viewport: geometry.size, reload: catalogReload,
+                                          selectedID: $selectedCatalogID) { release in
+                            autoStart = false; route = .release(release)
+                        }
                     case .favorites:
                         BookmarksPage(account: account, viewport: geometry.size, openError: historyError) { item in
                             Task { await openBookmark(item) }
@@ -119,6 +118,10 @@ struct AniLibertyView: View {
                 }
             }
             .background(SmotriTheme.background)
+            .background(BackSwipeHandler(enabled: page != .releases && !pageStack.isEmpty && !searchFocused) {
+                if let previous = pageStack.popLast() { page = previous }
+            })
+            .task(id: search) { await updateSearch() }
             .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
             .sheet(isPresented: $showAccount) { AccountView(account: account) }
             .task(id: account.token) {
@@ -131,7 +134,16 @@ struct AniLibertyView: View {
         autoStart = false
         route = nil
         search = ""
+        navigate(destination)
+    }
+
+    private func navigate(_ destination: LibraryPage) {
+        guard page != destination else { return }
+        pageStack.append(page)
+        if pageStack.count > 30 { pageStack.removeFirst() }
         page = destination
+        searchFocused = false
+        search = ""
     }
 
     private func releaseWheel(viewport: CGSize) -> some View {
@@ -144,7 +156,7 @@ struct AniLibertyView: View {
                                            description: Text(error))
                     Button("Повторить") { Task { await load() } }
                 } else if let featured = releases.first {
-                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, openDetail: {
+                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, rememberedID: $selectedReleaseID, openDetail: {
                         autoStart = false; route = .release($0)
                     }) {
                         autoStart = true
@@ -161,144 +173,87 @@ struct AniLibertyView: View {
         .task(id: yummy.revision) { await load() }
     }
 
-    private var catalog: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(search.isEmpty ? "Каталог релизов" : "Результаты поиска").font(.system(size: 20, weight: .medium))
-                Text("Выберите релиз для просмотра").font(.system(size: 14)).foregroundStyle(.secondary)
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            TextField("Поиск релиза ...", text: $search)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16))
+                .focused($searchFocused)
+                .onSubmit { if let first = searchResults.first { openSuggestion(first) } }
+            if searching {
+                ProgressView().controlSize(.small)
             }
-
-            if let historyError = historyError ?? history.syncError {
-                Text(historyError).font(.caption).foregroundStyle(.secondary)
-            }
-            if search.isEmpty && !history.entries.isEmpty {
-                Text("Продолжить просмотр").font(.headline)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 12) {
-                        ForEach(history.entries) { item in
-                            Button {
-                                Task { await openHistory(item) }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    AsyncImage(url: item.poster.flatMap {
-                                        URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
-                                    }) { image in
-                                        image.resizable().scaledToFill()
-                                    } placeholder: {
-                                        Rectangle().fill(.white.opacity(0.08))
-                                            .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
-                                    }
-                                    .frame(width: 55, height: 75)
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title).font(.headline).lineLimit(2)
-                                        Text(episodeDisplayTitle(item.episodeNumber))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text("Просмотрено: \(item.completedEpisodeIDs.count)")
-                                            .font(.caption2).foregroundStyle(.secondary)
-                                        if item.duration > 0 {
-                                            ProgressView(value: min(item.position / item.duration, 1))
-                                                .controlSize(.small)
-                                        }
-                                    }
-                                }
-                                .padding(10)
-                                .frame(width: 260, alignment: .leading)
-                                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            if !yummy.hasKey {
-                Text("Добавьте ключ YummyAnime в настройках, чтобы включить его каталог.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if let yummyError {
-                Text(yummyError).font(.caption).foregroundStyle(.secondary)
-            }
-            if let error, !animeGo.isEmpty {
-                Text("AniLiberty временно недоступен: \(error)")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if animeGoError {
-                Text("AnimeGo временно недоступен. Показаны результаты AniLiberty.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if loading && releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                Spacer()
-                ProgressView("Загрузка каталога…").frame(maxWidth: .infinity)
-                Spacer()
-            } else if let error, releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                ContentUnavailableView {
-                    Label("Не удалось загрузить каталог", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Повторить") { Task { await load() } }
-                }
-            } else if releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                ContentUnavailableView.search(text: search)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        ForEach(releases) { release in
-                            CatalogTitleRow(title: release.name.main, subtitle: release.name.english,
-                                                year: release.year, posterURL: release.posterURL,
-                                                description: release.description,
-                                                sources: ["AniLiberty",
-                                                    animeGo.contains { matches(release, $0) } ? "AnimeGo" : nil,
-                                                    yummyItems.contains { matchesYummy(release, $0) } ? "YummyAnime" : nil]
-                                                    .compactMap { $0 }.joined(separator: " · "))
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .release(release)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .release(release)
-                            }))
-                        }
-                        ForEach(yummyItems.filter { candidate in
-                            !releases.contains { matchesYummy($0, candidate) }
-                        }) { item in
-                            CatalogTitleRow(title: item.title, subtitle: nil, year: item.year,
-                                                posterURL: item.posterURL, description: item.description,
-                                                sources: "YummyAnime")
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .yummy(item, returnTo: nil)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .yummy(item, returnTo: nil)
-                            }))
-                        }
-                        ForEach(animeGo.filter { candidate in
-                            !releases.contains { matches($0, candidate) }
-                        }) { title in
-                            CatalogTitleRow(title: title.title, subtitle: title.english, year: title.year,
-                                                posterURL: title.posterURL, description: nil, sources: "AnimeGo")
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .animeGo(title)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .animeGo(title)
-                            }))
-                        }
-                    }
-                    .padding(.bottom, 20)
-                }
-            }
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(SmotriTheme.background)
-        .task(id: "\(search):\(yummy.revision)") {
             if !search.isEmpty {
-                try? await Task.sleep(for: .milliseconds(350))
+                Button { search = ""; searchResults = [] } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
             }
-            guard !Task.isCancelled else { return }
-            await load()
         }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+        .overlay(alignment: .bottomLeading) {
+            if searchFocused && !searchResults.isEmpty && search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
+                GeometryReader { geometry in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(searchResults) { result in
+                                Button { openSuggestion(result) } label: {
+                                    HStack(spacing: 16) {
+                                        AsyncImage(url: result.presentation.posterURL) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: { Circle().fill(Color(white: 0.25)) }
+                                        .frame(width: 40, height: 40).clipShape(Circle())
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(result.presentation.title).font(.system(size: 16)).lineLimit(1)
+                                            if let subtitle = result.presentation.subtitle {
+                                                Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
+                                            }
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 16).frame(height: 64)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(width: geometry.size.width, height: min(384, CGFloat(searchResults.count) * 64))
+                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 4))
+                    .shadow(color: .black.opacity(0.55), radius: 8, y: 4)
+                    .offset(y: geometry.size.height + 4)
+                }
+            }
+        }
+    }
+
+    private func openSuggestion(_ suggestion: SearchSuggestion) {
+        autoStart = false
+        route = suggestion.route
+        searchFocused = false
+        search = ""
+        searchResults = []
+    }
+
+    private func updateSearch() async {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchResults = []
+        searching = false
+        guard term.count >= 3 else { return }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        searching = true
+        async let liberty = loadLiberty(term)
+        async let go = loadAnimeGo(term)
+        async let yummyResult = loadYummy(term)
+        let (first, second, third) = await (liberty, go, yummyResult)
+        guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        let native = (try? first.get()) ?? []
+        animeGo = (try? second.get()) ?? []
+        yummyItems = (try? third.get()) ?? []
+        searchResults = native.map(SearchSuggestion.liberty)
+            + yummyItems.filter { item in !native.contains { matchesYummy($0, item) } }.map(SearchSuggestion.yummy)
+            + animeGo.filter { item in !native.contains { matches($0, item) } }.map(SearchSuggestion.animeGo)
+        searching = false
     }
 
     private func openBookmark(_ item: BookmarkTitle) async {
@@ -357,30 +312,13 @@ struct AniLibertyView: View {
     }
 
     private func load() async {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         loading = true
         error = nil
-        animeGoError = false
-        async let libertyResult = loadLiberty(query)
-        async let goResult = loadAnimeGo(query)
-        async let yummyResult = loadYummy(query)
-        let (liberty, go, yummyResponse) = await (libertyResult, goResult, yummyResult)
-        guard !Task.isCancelled, query == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        switch liberty {
+        let result = await loadLiberty("")
+        guard !Task.isCancelled else { return }
+        switch result {
         case .success(let values): releases = values
-        case .failure(let failure):
-            releases = []
-            error = failure.localizedDescription
-        }
-        switch go {
-        case .success(let values): animeGo = values
-        case .failure:
-            animeGo = []
-            animeGoError = true
-        }
-        switch yummyResponse {
-        case .success(let values): yummyItems = values; yummyError = nil
-        case .failure(let failure): yummyItems = []; yummyError = failure.localizedDescription
+        case .failure(let failure): error = failure.localizedDescription
         }
         loading = false
     }
@@ -410,3 +348,32 @@ struct AniLibertyView: View {
     }
 }
 
+
+
+private enum SearchSuggestion: Identifiable {
+    case liberty(Release)
+    case animeGo(AnimeGoTitle)
+    case yummy(YummyTitle)
+
+    var id: String {
+        switch self {
+        case .liberty(let value): "liberty:\(value.id)"
+        case .animeGo(let value): "animego:\(value.id)"
+        case .yummy(let value): "yummy:\(value.id)"
+        }
+    }
+    var presentation: TitlePresentation {
+        switch self {
+        case .liberty(let value): TitlePresentation(value)
+        case .animeGo(let value): TitlePresentation(value)
+        case .yummy(let value): TitlePresentation(value)
+        }
+    }
+    var route: DetailRoute {
+        switch self {
+        case .liberty(let value): .release(value)
+        case .animeGo(let value): .animeGo(value)
+        case .yummy(let value): .yummy(value, returnTo: nil)
+        }
+    }
+}

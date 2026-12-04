@@ -491,15 +491,8 @@ struct UnifiedSourceDetailView: View {
             }
         }
         .background(SmotriTheme.background)
-        .background(EscapeKeyHandler {
-            if let window = NSApplication.shared.keyWindow, window.styleMask.contains(.fullScreen) {
-                window.toggleFullScreen(nil)
-            } else if session.showingPlayer {
-                session.closePlayer()
-            } else {
-                onBack()
-            }
-        })
+        .background(EscapeKeyHandler(action: goBack))
+        .background(BackSwipeHandler(enabled: true, action: goBack))
         .task {
             guard case .aniLiberty(let release) = session.source, onRelatedRelease != nil else { return }
             do {
@@ -523,6 +516,16 @@ struct UnifiedSourceDetailView: View {
             }
         }
         .onDisappear { session.stop() }
+    }
+
+    private func goBack() {
+        if let window = NSApplication.shared.keyWindow, window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        } else if session.showingPlayer {
+            session.closePlayer()
+        } else {
+            onBack()
+        }
     }
 }
 
