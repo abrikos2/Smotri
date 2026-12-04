@@ -358,6 +358,43 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func catalogueProxyAllowsReadOnlyKnownProviderEndpoints() throws {
+        for address in [
+            "https://api.yani.tv/anime?q=test",
+            "https://api.yani.tv/anime/42/videos",
+            "https://animego.org/search/anime?q=test",
+            "https://animego.org/player/42",
+            "https://aniboom.one/embed/42",
+            "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist",
+            "https://plapi.cdnvideohub.com/api/v1/player/sv/video/42"
+        ] {
+            #expect(CatalogNetwork.allowsProxy(URLRequest(url: try #require(URL(string: address)))))
+        }
+        for address in ["https://api.yani.tv/profile", "https://api.yani.tv/anime/42/list",
+                        "https://example.test/anime", "http://api.yani.tv/anime"] {
+            #expect(!CatalogNetwork.allowsProxy(URLRequest(url: try #require(URL(string: address)))))
+        }
+        var request = URLRequest(url: try #require(URL(string: "https://api.yani.tv/anime")))
+        request.httpMethod = "POST"
+        #expect(!CatalogNetwork.allowsProxy(request))
+        request.httpMethod = "GET"
+        request.setValue("Bearer synthetic", forHTTPHeaderField: "Authorization")
+        #expect(!CatalogNetwork.allowsProxy(request))
+    }
+
+    @Test func catalogueProxyRetriesTransportFailuresNotExplicitDenials() {
+        #expect(HappMetadataFallback.canRetry(NSError(domain: "CatalogNetwork.HTTP", code: 503)))
+        #expect(HappMetadataFallback.canRetry(URLError(.timedOut)))
+        for status in [401, 403, 429, 451] {
+            let error = NSError(domain: "CatalogNetwork.HTTP", code: status)
+            #expect(!HappMetadataFallback.canRetry(error))
+            #expect(HappMetadataFallback.isExplicitDenial(error))
+        }
+        let region = NSError(domain: "CVH.RegionUnavailable", code: 5)
+        #expect(HappMetadataFallback.isExplicitDenial(region))
+        #expect(!HappMetadataFallback.canRetry(region))
+    }
+
     @Test func standaloneXrayHasSeparateLoopbackPort() {
         #expect(HappProxySettings.localPort(socks: false, standalone: true) == 17809)
         #expect(HappProxySettings.localPort(socks: true, standalone: true) == 17809)

@@ -441,10 +441,10 @@ private struct HappNetworkSettingsView: View {
                 Text(connectionResult).font(.caption).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Сначала используется системное подключение. Резервный прокси запрашивается только для данных выбранного релиза AniLiberty при ошибке соединения, 404 или отсутствии точного соответствия. Явные ограничения сервиса сохраняются.")
+            Text("Сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(transport == "xray" ? "Запусти локальный помощник scripts/smotri-xray.py. Happ не требуется. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+            Text(transport == "xray" ? "Запусти обновлённый scripts/smotri-xray.py. Happ не требуется. Встроенный веб-плеер имеет отдельный выбор маршрута. AVPlayer пока использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }

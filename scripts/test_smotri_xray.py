@@ -23,7 +23,11 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(config["inbounds"][0]["port"], 17809)
         self.assertEqual(config["routing"]["balancers"][0]["strategy"]["type"], "leastPing")
         self.assertEqual(config["routing"]["balancers"][0]["fallbackTag"], "blocked")
-        self.assertEqual(config["routing"]["rules"][0]["domain"], ["full:api.anilibria.app"])
+        self.assertEqual(config["routing"]["rules"][0]["domain"], list(module.PROVIDER_DOMAINS))
+        self.assertIn("full:api.yani.tv", module.PROVIDER_DOMAINS)
+        self.assertIn("domain:animego.org", module.PROVIDER_DOMAINS)
+        self.assertIn("full:plapi.cdnvideohub.com", module.PROVIDER_DOMAINS)
+        self.assertEqual(config["routing"]["rules"][1]["outboundTag"], "blocked")
         self.assertEqual(len(config["outbounds"]), 3)
 
     def test_json_import_does_not_copy_unknown_inbounds_or_aggregate(self):

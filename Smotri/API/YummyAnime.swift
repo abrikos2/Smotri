@@ -48,7 +48,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CatalogNetwork.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         return try JSONDecoder().decode(Response.self, from: data).response
@@ -65,7 +65,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CatalogNetwork.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         return try JSONDecoder().decode(Response.self, from: data).response
@@ -171,7 +171,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CatalogNetwork.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         let decodeTask = Task.detached(priority: .userInitiated) {

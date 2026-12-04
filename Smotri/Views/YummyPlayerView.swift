@@ -12,11 +12,12 @@ struct YummyPlayerView: View {
 
 
 /// Use the provider's own page and controls, not extracted iframe streams.
-/// The view has no connection to native account credentials or proxy settings.
+/// The page has a separate, nonpersistent store and optional user-selected proxy.
 struct YummyProviderPageView: View {
     let url: URL
     @Environment(\.dismiss) private var dismiss
     @State private var reloadID = UUID()
+    @State private var useProxy = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,6 +26,11 @@ struct YummyProviderPageView: View {
                     .keyboardShortcut(.cancelAction)
                 Text("YummyAnime · веб-плеер").font(.headline)
                 Spacer()
+                if HappProxySettings.enabled {
+                    Toggle("Через прокси", isOn: $useProxy)
+                        .toggleStyle(.switch)
+                        .onChange(of: useProxy) { _, _ in reloadID = UUID() }
+                }
                 Button { reloadID = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Перезагрузить страницу")
                 Link("Открыть в браузере", destination: url)
@@ -35,7 +41,7 @@ struct YummyProviderPageView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(8)
             if isYummyProviderPage(url) {
-                YummyProviderWebView(url: url).id(reloadID)
+                YummyProviderWebView(url: url, useProxy: useProxy).id(reloadID)
             } else {
                 ContentUnavailableView("Недопустимый адрес", systemImage: "exclamationmark.triangle")
             }
@@ -46,12 +52,18 @@ struct YummyProviderPageView: View {
 
 private struct YummyProviderWebView: NSViewRepresentable {
     let url: URL
+    let useProxy: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(page: url) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        if useProxy && HappProxySettings.enabled {
+            config.websiteDataStore.proxyConfigurations = HappProxySettings.configuration(
+                socks: HappProxySettings.usesSOCKS,
+                standalone: HappProxySettings.usesStandaloneXray).proxyConfigurations
+        }
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
         if isYummyProviderPage(url) {

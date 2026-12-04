@@ -198,7 +198,7 @@ enum CVHPlaybackAPI {
         request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
         request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await CatalogNetwork.data(for: request)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -256,7 +256,9 @@ enum HappProxySettings {
 enum HappMetadataFallback {
     static func canRetry(_ error: Error) -> Bool {
         let code = error as NSError
-        if code.domain == "AniLiberty.HTTP" { return code.code == 404 || (500...599).contains(code.code) }
+        if ["AniLiberty.HTTP", "CatalogNetwork.HTTP"].contains(code.domain) {
+            return code.code == 404 || (500...599).contains(code.code)
+        }
         guard code.domain == NSURLErrorDomain else { return false }
         return [URLError.timedOut, .cannotFindHost, .cannotConnectToHost,
                 .networkConnectionLost, .dnsLookupFailed, .notConnectedToInternet].contains(URLError.Code(rawValue: code.code))
@@ -264,8 +266,8 @@ enum HappMetadataFallback {
 
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
-        if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable"].contains(code.domain) { return true }
-        return code.domain == "AniLiberty.HTTP" && [401, 403, 429, 451].contains(code.code)
+        if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
+        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
     }
 
     static func load<T>(enabled: Bool, operation: (AniRequestRoute) async throws -> T) async throws -> (T, AniRequestRoute) {
@@ -288,6 +290,77 @@ enum HappMetadataFallback {
                                          "HappDirectFailure": "\(directFailure.domain) (\(directFailure.code))"])
             }
         }
+    }
+}
+
+/// Shared direct-first transport for read-only provider metadata. Account
+/// mutations and authentication deliberately retain their original route.
+enum CatalogNetwork {
+    static func allowsProxy(_ request: URLRequest) -> Bool {
+        guard let url = request.url, url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              request.httpMethod == nil || request.httpMethod == "GET",
+              request.httpBody == nil, request.httpBodyStream == nil,
+              request.value(forHTTPHeaderField: "Authorization") == nil,
+              request.value(forHTTPHeaderField: "Cookie") == nil,
+              let host = url.host?.lowercased() else { return false }
+        let path = url.path
+        switch host {
+        case "api.yani.tv":
+            return path == "/anime" || path.range(of: #"^/anime/[0-9]+/videos$"#, options: .regularExpression) != nil
+        case "animego.org":
+            return path == "/search/anime" || path.hasPrefix("/player/")
+        case "aniboom.one", "aniboom.tv":
+            return true
+        case "plapi.cdnvideohub.com":
+            return path == "/api/v1/player/sv/playlist" || path.range(of: #"^/api/v1/player/sv/video/[0-9]+$"#, options: .regularExpression) != nil
+        default:
+            return false
+        }
+    }
+
+    static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        guard allowsProxy(request), HappProxySettings.enabled else {
+            return try await URLSession.shared.data(for: request)
+        }
+        let (response, _) = try await HappMetadataFallback.load(enabled: true) { route in
+            let result: (Data, URLResponse)
+            switch route {
+            case .system:
+                result = try await URLSession.shared.data(for: request, delegate: CatalogRedirectGuard())
+            case .happ:
+                var retry = request
+                retry.timeoutInterval = 8
+                retry.cachePolicy = .reloadIgnoringLocalCacheData
+                let session = URLSession(configuration: HappProxySettings.configuration(
+                    socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray),
+                    delegate: CatalogRedirectGuard(), delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+                result = try await session.data(for: retry)
+            }
+            guard let http = result.1 as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200..<300).contains(http.statusCode) else {
+                throw NSError(domain: "CatalogNetwork.HTTP", code: http.statusCode)
+            }
+            return result
+        }
+        return response
+    }
+}
+
+/// Do not send provider headers or temporary URLs to a different origin on retry.
+private final class CatalogRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let origin = response.url, let target = request.url,
+              origin.host?.lowercased() == target.host?.lowercased(),
+              CatalogNetwork.allowsProxy(request) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }
 
@@ -395,7 +468,7 @@ enum AnimeGoSearch {
         var components = URLComponents(string: "https://animego.org/search/anime")
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = components?.url else { throw URLError(.badURL) }
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await CatalogNetwork.data(for: URLRequest(url: url))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }
         let blocks = html.components(separatedBy: "ani-grid__item g-col-").dropFirst()

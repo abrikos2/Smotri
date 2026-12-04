@@ -284,6 +284,16 @@ class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# Restrict the loopback proxy to known provider domains. Unknown web assets
+# are denied rather than making an unrestricted local proxy.
+PROVIDER_DOMAINS = (
+    "full:api.anilibria.app", "full:api.yani.tv", "domain:yani.tv",
+    "domain:yummyani.me", "domain:animego.org", "domain:aniboom.one",
+    "domain:aniboom.tv", "full:plapi.cdnvideohub.com",
+    "domain:vkuser.net", "domain:okcdn.ru",
+)
+
+
 def make_config(nodes):
     if not nodes:
         raise ValueError("Нет поддерживаемых именованных VLESS TCP REALITY серверов")
@@ -298,7 +308,7 @@ def make_config(nodes):
             "observatory": {"subjectSelector": ["node-"], "probeUrl": "https://www.google.com/generate_204",
                             "probeInterval": "30s", "enableConcurrency": True},
             "routing": {"rules": [
-                {"type": "field", "inboundTag": ["smotri-local"], "domain": ["full:api.anilibria.app"], "balancerTag": "auto"},
+                {"type": "field", "inboundTag": ["smotri-local"], "domain": list(PROVIDER_DOMAINS), "balancerTag": "auto"},
                 {"type": "field", "inboundTag": ["smotri-local"], "outboundTag": "blocked"}],
                 "balancers": [{"tag": "auto", "selector": ["node-"], "fallbackTag": "blocked",
                                "strategy": {"type": "leastPing"}}]}}
