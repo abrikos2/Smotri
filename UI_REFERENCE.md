@@ -54,3 +54,5 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Quick AniLiberty search falls back to documented catalog metadata search if no exact match is found. Confirmed hints, exact title/year and alias/year matching help identify correct releases; AnimeGo and YummyAnime can match directly without an AniLiberty intermediary. Ambiguous matches remain unmerged.
 - CVH distinguishes missing token, ambiguous/missing episode-studio, unavailable video, missing HLS and unsupported stream host; canonical studio aliases are used only when an exact match is absent and the candidate is unique. No new stream hosts or access bypasses are introduced.
 - Public AniLiberty web page lists the 2022 release of Восхождение в тени, but real API/video access was not confirmed in the editing environment.
+
+- CI also performs a non-blocking public metadata smoke check for the 2022 regression title Восхождение в тени, records search/detail response status and counts of HTTPS stream fields, and never logs media URLs or tokens. This check is not a real playback test. Search scores are precomputed once per result before sorting.

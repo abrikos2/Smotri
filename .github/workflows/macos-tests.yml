@@ -37,6 +37,14 @@ jobs:
             -parallel-testing-enabled NO \
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             clean test 2>&1 | tee TestResults/xcodebuild.log
+      - name: Inspect public AniLiberty metadata for regression title
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p TestResults
+          python3 scripts/check-aniliberty-metadata.py | tee TestResults/aniliberty-metadata.log
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4

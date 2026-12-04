@@ -271,14 +271,14 @@ struct AniLibertyView: View {
             + yummyItems.map(SearchSuggestion.yummy)
             + animeGo.map(SearchSuggestion.animeGo)
         var seen = Set<String>()
-        searchResults = all.filter { seen.insert($0.id).inserted }.enumerated().sorted { lhs, rhs in
-            let a = lhs.element, b = rhs.element
-            let first = titleSearchScore(query: term, names: a.names)
-            let second = titleSearchScore(query: term, names: b.names)
-            if first != second { return first > second }
-            if a.provider.priority != b.provider.priority { return a.provider.priority < b.provider.priority }
-            return lhs.offset < rhs.offset
-        }.map(\.element)
+        let ranked = all.filter { seen.insert($0.id).inserted }.enumerated().map { entry in
+            (result: entry.element, score: titleSearchScore(query: term, names: entry.element.names), index: entry.offset)
+        }
+        searchResults = ranked.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.result.provider.priority != b.result.provider.priority { return a.result.provider.priority < b.result.provider.priority }
+            return a.index < b.index
+        }.map(\.result)
         searching = false
     }
 
