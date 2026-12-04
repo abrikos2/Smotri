@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AVKit
 import Observation
 
@@ -350,6 +351,21 @@ final class PlaybackSession {
     var shikimoriID: Int? { source.metadata.shikimoriID }
 
 
+    func voiceFailureDetail(for group: PlaybackVoiceGroup) -> String? {
+        let failures = group.variants.compactMap { option -> String? in
+            guard let reason = optionFailures[option.id] else { return nil }
+            return option.providerID.rawValue + " · " + option.playerName + ": " + reason
+        }
+        let unique = Array(Set(failures)).sorted()
+        return unique.isEmpty ? nil : unique.joined(separator: "; ")
+    }
+
+    var voiceFailureReport: String {
+        voiceGroups.compactMap { group in
+            voiceFailureDetail(for: group).map { group.name + ": " + $0 }
+        }.joined(separator: "\n")
+    }
+
     var playbackDiagnosticReport: String? {
         guard let error else { return nil }
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
@@ -480,7 +496,8 @@ final class PlaybackSession {
             await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
             guard requestID == current, !Task.isCancelled else { return }
             if autoplay { player.play() }
-            playbackNotice = "Озвучка \(option.studio) недоступна. Продолжаем \(previousOption.studio)."
+            let reason = optionFailures[option.id].map { " (" + $0 + ")" } ?? ""
+            playbackNotice = "Озвучка \(option.studio) недоступна\(reason). Продолжаем \(previousOption.studio)."
             error = nil
         }
         loading = false
@@ -563,6 +580,7 @@ final class PlaybackSession {
                                             failedIDs: failedOptionIDs, allowOtherVoices: allowOtherVoices)
         for option in candidates {
             guard requestID == request, !Task.isCancelled else { return }
+            var stage = "Получение потока"
             do {
                 let location = try await provider.resolve(option)
                 guard requestID == request, !Task.isCancelled else { return }
@@ -575,6 +593,7 @@ final class PlaybackSession {
                 guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }
                 player.pause()
                 embeddedURL = nil
+                stage = "AVPlayer"
                 try await prepare(url, player, position, autoplay)
                 guard requestID == request, !Task.isCancelled else { return }
                 selectedOption = option
@@ -590,7 +609,7 @@ final class PlaybackSession {
                 guard requestID == request, !Task.isCancelled else { return }
                 failedOptionIDs.insert(option.id)
                 verifiedOptionIDs.remove(option.id)
-                optionFailures[option.id] = Self.failureCode(error)
+                optionFailures[option.id] = stage + ": " + Self.failureCode(error)
             }
         }
         guard requestID == request, !Task.isCancelled else { return }
@@ -884,7 +903,8 @@ private struct UnifiedPlaybackView: View {
                         let variant = group.variants.first
                         let host = variant?.webReference?.embedURL?.host
                         let player = variant?.playerName ?? "нет плеера"
-                        let detail = [player, host].compactMap { $0 }.joined(separator: " · ")
+                        let detail = session.voiceFailureDetail(for: group)
+                            ?? [player, host].compactMap { $0 }.joined(separator: " · ")
                         Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
                     }
                 }
@@ -892,6 +912,10 @@ private struct UnifiedPlaybackView: View {
                     Divider()
                     Button("Повторить проверку") { Task { await session.retryUnavailable() } }
                         .disabled(session.loading)
+                    Button("Скопировать причины ошибок") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(session.voiceFailureReport, forType: .string)
+                    }.disabled(session.voiceFailureReport.isEmpty)
                 }
             } label: {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
