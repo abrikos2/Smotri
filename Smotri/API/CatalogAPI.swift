@@ -471,13 +471,33 @@ enum AnimeGoSearch {
         let (data, response) = try await CatalogNetwork.data(for: URLRequest(url: url))
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let html = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }
-        let blocks = html.components(separatedBy: "ani-grid__item g-col-").dropFirst()
-        return blocks.compactMap { block in
-            guard let path = capture(#"href="(/anime/[^"]+)""#, in: block),
-                  let title = capture(#"<a title="([^"]+)" href="/anime/"#, in: block) else { return nil }
-            let image = capture(#"<img[^>]+src="([^"]+)""#, in: block)
-            let english = capture(#"style="--lines-to-show: 1;">\s*([^<]+)"#, in: block)
-            let year = capture(#"ani-grid__item-genres__link">(\d{4})</span>"#, in: block).flatMap(Int.init)
+        return parseResults(html)
+    }
+
+    /// HTML card markup can change attribute order or use nested year links.
+    /// Only read fields inside each card; never infer a release year from its slug.
+    static func parseResults(_ html: String) -> [AnimeGoTitle] {
+        let marker = #"(?is)<(?:div|article)\b[^>]*\bclass\s*=\s*["'][^"']*\bani-grid__item\b(?![-\w])[^"']*["'][^>]*>"#
+        guard let regex = try? NSRegularExpression(pattern: marker) else { return [] }
+        let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        var seen = Set<String>()
+        return matches.enumerated().compactMap { index, match in
+            guard let start = Range(match.range, in: html)?.upperBound else { return nil }
+            let end = index + 1 < matches.count
+                ? Range(matches[index + 1].range, in: html)?.lowerBound ?? html.endIndex
+                : html.endIndex
+            let block = String(html[start..<end])
+            guard let anchor = capture(#"(?is)(<a\b[^>]*\bhref\s*=\s*["']/anime/[^"'?#\s]+["'][^>]*>)"#, in: block),
+                  let path = capture(#"(?i)\bhref\s*=\s*["'](/anime/[^"'?#\s]+)["']"#, in: anchor) else { return nil }
+            // Poster anchors may precede the title. Choose a titled anchor for
+            // this exact path; never attach text from a different result.
+            let escaped = NSRegularExpression.escapedPattern(for: path)
+            let titleAnchor = capture(#"(?is)(<a\b(?=[^>]*\bhref\s*=\s*["']"# + escaped + #"["'])(?=[^>]*\btitle\s*=)[^>]*>)"#, in: block)
+            guard let title = titleAnchor.flatMap({ capture(#"(?i)\btitle\s*=\s*["']([^"']+)["']"#, in: $0) }),
+                  !title.isEmpty, seen.insert(path).inserted else { return nil }
+            let image = capture(#"(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#, in: block)
+            let english = capture(#"(?is)style\s*=\s*["'][^"']*--lines-to-show\s*:\s*1\s*;?[^"']*["'][^>]*>\s*([^<]+)"#, in: block)
+            let year = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bani-grid__item-genres__link\b[^"']*["'][^>]*>\s*(?:<[^>]+>\s*)*(\d{4})\s*<"#, in: block).flatMap(Int.init)
             return AnimeGoTitle(path: path, title: decode(title),
                                 english: english.map(decode), year: year,
                                 posterURL: image.flatMap(URL.init(string:)))

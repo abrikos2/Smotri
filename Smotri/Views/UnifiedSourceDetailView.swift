@@ -68,7 +68,14 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             recordFailure("AnimeGo / поиск", $0)
         }
         let matches = candidates.filter(matching)
+        let exactNames = candidates.filter { sharedCatalogName(names, $0.searchNames) }
+        let unknownYear = exactNames.filter { $0.year == nil }.count
         discoveryDiagnostics.append("AnimeGo: результатов \(candidates.count), подтверждённых соответствий \(matches.count)")
+        discoveryDiagnostics.append("AnimeGo: запросов \(catalogLookupNames(names).count), точных названий \(exactNames.count), без года среди точных \(unknownYear)")
+        if !exactNames.isEmpty && matches.isEmpty {
+            let years = Set(exactNames.compactMap(\.year)).sorted().map(String.init).joined(separator: ", ")
+            discoveryDiagnostics.append("AnimeGo: годы точных результатов: " + (years.isEmpty ? "не указаны" : years))
+        }
         return matches.count == 1 ? matches.first : nil
     }
 

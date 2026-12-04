@@ -10,6 +10,44 @@ struct CatalogMatchingTests {
                 poster: nil, description: nil, episodes: nil)
     }
 
+    @Test func animeGoParserHandlesAttributeOrderAndNestedYear() throws {
+        let html = """
+        <article class='g-col-6 ani-grid__item'>
+          <a href='/anime/sample-1'><img src='https://example.test/a.jpg'></a>
+          <a href='/anime/sample-1' class='title' title='Sample &amp; Story'>Sample</a>
+          <div style='--lines-to-show:1'>Sample Original</div>
+          <a class='ani-grid__item-genres__link extra'><span>2010</span></a>
+        </article>
+        <div class="ani-grid__item g-col-6">
+          <a title="Another Story" href="/anime/sample-2">Another</a>
+          <span class="ani-grid__item-genres__link">2024</span>
+        </div>
+        """
+        let results = AnimeGoSearch.parseResults(html)
+        #expect(results.count == 2)
+        let first = try #require(results.first)
+        #expect(first.title == "Sample & Story")
+        #expect(first.english == "Sample Original")
+        #expect(first.year == 2010)
+        #expect(results.last?.year == 2024)
+    }
+
+    @Test func animeGoParserDoesNotInventMissingYearOrUseNextCardYear() {
+        let html = """
+        <div class="ani-grid__item g-col-6">
+          <a title="Sample" href="/anime/sample-2010">Sample</a>
+        </div>
+        <div class="ani-grid__item g-col-6">
+          <a href="/anime/another" title="Another">Another</a>
+          <span class="ani-grid__item-genres__link">2025</span>
+        </div>
+        """
+        let results = AnimeGoSearch.parseResults(html)
+        #expect(results.count == 2)
+        #expect(results.first?.year == nil)
+        #expect(results.last?.year == 2025)
+    }
+
     @Test func matchesAnimeGoOnlyWhenNameAndYearAgree() {
         let title = AnimeGoTitle(path: "/anime/test-1", title: "Тайтл",
                                  english: "Fullmetal Alchemist: Brotherhood", year: 2009, posterURL: nil)
