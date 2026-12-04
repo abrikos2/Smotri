@@ -27,6 +27,45 @@ struct CatalogMatchingTests {
         #expect(requests.last?.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
     }
 
+    @Test func cvhRetriesTimeoutOnceButNeverRetriesProviderDenial() async throws {
+        let url = try #require(URL(string: "https://example.test/playlist"))
+        let request = URLRequest(url: url)
+        var attempts = 0
+        let result = try await CVHPlaybackAPI.getResponse(request) { _ in
+            attempts += 1
+            if attempts == 1 { throw URLError(.timedOut) }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data("ok".utf8), response)
+        }
+        #expect(attempts == 2)
+        #expect(result == Data("ok".utf8))
+        for status in [401, 403, 429, 451] {
+            attempts = 0
+            do {
+                _ = try await CVHPlaybackAPI.getResponse(request) { _ in
+                    attempts += 1
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+                    return (Data(), response)
+                }
+                Issue.record("Expected provider refusal")
+            } catch {
+                #expect((error as NSError).code == status)
+            }
+            #expect(attempts == 1)
+        }
+        attempts = 0
+        do {
+            _ = try await CVHPlaybackAPI.getResponse(request) { _ in
+                attempts += 1
+                throw URLError(.timedOut)
+            }
+            Issue.record("Expected bounded timeout")
+        } catch {
+            #expect((error as NSError).domain == "CVH.Playlist.Timeout")
+        }
+        #expect(attempts == 2)
+    }
+
     @Test func animeGoNeverRetriesExplicitDenial() async throws {
         let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
         for status in [401, 403, 429, 451] {
