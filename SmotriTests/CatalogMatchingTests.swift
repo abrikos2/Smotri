@@ -298,7 +298,7 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
-    @Test func currentKodikOriginPreservesAdvertisedVoices() throws {
+    @Test func currentKodikOriginProducesNativeReferences() throws {
         let html = """
         <button data-provider-title="Kodik" data-player="//kodikplayer.com/seria/1/example/720p" data-translation-title="AniDUB"></button>
         <button data-provider-title="Kodik" data-player="https://kodikplayer.com/seria/2/example/720p" data-translation-title="AniStar"></button>
@@ -307,14 +307,31 @@ struct PlaybackSessionTests {
         let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
         let options = CatalogPlaybackAPI.unifiedOptions(for: voices, animeID: "42", episode: 1, pageURL: page)
         #expect(Set(options.map(\.studio)) == Set(["AniDUB", "AniStar"]))
-        #expect(options.allSatisfy { !$0.isNative && $0.webReference?.playableEmbedURL?.host == "kodikplayer.com" })
+        #expect(options.allSatisfy { $0.isNative && $0.engine == .kodik })
+        for option in options {
+            guard case .deferred(let reference) = option.location else { Issue.record("Missing native reference"); continue }
+            #expect(reference.catalogPage == page)
+            #expect(reference.resolver == .kodik)
+            #expect(reference.url.host == "kodikplayer.com")
+        }
         for raw in ["https://kodikplayer.com.evil.example/player", "https://kodikplayer.com@evil.example/player", "http://kodikplayer.com/player", "https://kodikplayer.com:444/player"] {
             let url = try #require(URL(string: raw))
             #expect(!isKnownProviderEmbed(url))
         }
     }
 
-    @Test func allowsVerifiedProviderEmbedButNeverPassesItToNativePlayer() async throws {
+    @Test func kodikMediaResponseSelectsHighestValidHLS() throws {
+        let data = Data(#"{"links":{"1080":[{"src":"https://evil.example/1080.m3u8"}],"720":[{"src":"//cloud.solodcdn.com/720.mp4:hls:manifest.m3u8"}],"360":[{"src":"https://cloud.kodik-storage.com/360.m3u8"}]}}"#.utf8)
+        let url = try KodikPlaybackAPI.mediaURL(from: data)
+        #expect(url.host == "cloud.solodcdn.com")
+        #expect(url.path.contains("720.mp4"))
+        let bad = Data(#"{"links":{"720":[{"src":"https://solodcdn.com.evil.example/video.m3u8"}]}}"#.utf8)
+        #expect(throws: (any Error).self) { try KodikPlaybackAPI.mediaURL(from: bad) }
+        let none = Data(#"{"error":"unavailable"}"#.utf8)
+        #expect(throws: (any Error).self) { try KodikPlaybackAPI.mediaURL(from: none) }
+    }
+
+    @Test func rejectsWebsitePlaybackEvenForKnownOrigins() async throws {
         let media = try #require(URL(string: "https://example.test/video.m3u8"))
         let page = try #require(URL(string: "https://animego.me/anime/test-42"))
         let embed = try #require(URL(string: "https://kodikplayer.com/video/example"))
@@ -335,7 +352,7 @@ struct PlaybackSessionTests {
         await session.open(episode)
         for option in [web, other] {
             let group = try #require(session.voiceGroups.first { $0.id == option.voiceKey })
-            #expect(session.preferredOption(for: group) == option)
+            #expect(session.preferredOption(for: group) == nil)
             await session.select(option)
         }
         #expect(prepared == [media])
