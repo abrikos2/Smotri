@@ -66,7 +66,7 @@ enum AnimeGoAPI {
 
     static func stream(for voice: AnimeGoVoice) async throws -> URL {
         var request = URLRequest(url: voice.embedURL)
-        request.setValue("https://animego.org/", forHTTPHeaderField: "Referer")
+        request.setValue("https://animego.me/", forHTTPHeaderField: "Referer")
         let (data, response) = try await CatalogNetwork.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let page = String(data: data, encoding: .utf8),
@@ -80,7 +80,7 @@ enum AnimeGoAPI {
     }
 
     private static func playerHTML(_ path: String) async throws -> String {
-        guard let url = URL(string: "https://animego.org" + path) else { throw URLError(.badURL) }
+        guard let url = URL(string: "https://animego.me" + path) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         let (data, response) = try await CatalogNetwork.data(for: request)

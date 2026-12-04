@@ -26,6 +26,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(config["routing"]["rules"][0]["domain"], list(module.PROVIDER_DOMAINS))
         self.assertIn("full:api.yani.tv", module.PROVIDER_DOMAINS)
         self.assertIn("domain:animego.org", module.PROVIDER_DOMAINS)
+        self.assertIn("domain:animego.me", module.PROVIDER_DOMAINS)
         self.assertIn("full:plapi.cdnvideohub.com", module.PROVIDER_DOMAINS)
         self.assertEqual(config["routing"]["rules"][1]["outboundTag"], "blocked")
         self.assertEqual(len(config["outbounds"]), 3)

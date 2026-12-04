@@ -256,6 +256,15 @@ struct UnifiedPlaybackModelTests {
         #expect(bad.pageURL == nil)
     }
 
+    @Test func websiteAccountNavigationStaysOnProviderOrigin() throws {
+        for raw in ["https://old.yummyani.me/", "https://old.yummyani.me/account", "https://old.yummyani.me/catalog/item/test"] {
+            #expect(isYummyWebsiteOrigin(try #require(URL(string: raw))))
+        }
+        for raw in ["http://old.yummyani.me/", "https://old.yummyani.me.evil.test/", "https://user@old.yummyani.me/", "https://old.yummyani.me:8443/"] {
+            #expect(!isYummyWebsiteOrigin(try #require(URL(string: raw))))
+        }
+    }
+
     @Test func inAppProviderPageAcceptsOnlyKnownHTTPSReleasePages() throws {
         for raw in ["https://old.yummyani.me/catalog/item/test-title", "https://old.yummyani.me:443/catalog/item/test-title?episode=1"] {
             #expect(isYummyProviderPage(try #require(URL(string: raw))))
@@ -363,6 +372,8 @@ struct UnifiedPlaybackModelTests {
             "https://api.yani.tv/anime?q=test",
             "https://api.yani.tv/anime/42/videos",
             "https://animego.org/search/anime?q=test",
+            "https://animego.me/search/anime?q=test",
+            "https://animego.me/player/42",
             "https://animego.org/player/42",
             "https://aniboom.one/embed/42",
             "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist",

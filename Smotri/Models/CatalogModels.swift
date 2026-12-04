@@ -249,7 +249,7 @@ struct AnimeGoTitle: Identifiable {
     let year: Int?
     let posterURL: URL?
     var id: String { path }
-    var pageURL: URL? { URL(string: path, relativeTo: URL(string: "https://animego.org"))?.absoluteURL }
+    var pageURL: URL? { URL(string: path, relativeTo: URL(string: "https://animego.me"))?.absoluteURL }
 }
 
 struct FavoritesPage: Decodable {
@@ -402,10 +402,14 @@ extension YummyTitle {
 }
 
 /// The in-app website fallback may only open a known YummyAnime release page.
+func isYummyWebsiteOrigin(_ url: URL) -> Bool {
+    url.scheme?.lowercased() == "https" &&
+    url.host?.lowercased() == "old.yummyani.me" &&
+    url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+}
+
 func isYummyProviderPage(_ url: URL) -> Bool {
-    guard url.scheme?.lowercased() == "https",
-          url.host?.lowercased() == "old.yummyani.me",
-          url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+    guard isYummyWebsiteOrigin(url),
           url.path.range(of: #"^/catalog/item/[A-Za-z0-9][A-Za-z0-9_-]{0,249}$"#,
                          options: .regularExpression) != nil else { return false }
     return true

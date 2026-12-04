@@ -288,7 +288,7 @@ class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
 # are denied rather than making an unrestricted local proxy.
 PROVIDER_DOMAINS = (
     "full:api.anilibria.app", "full:api.yani.tv", "domain:yani.tv",
-    "domain:yummyani.me", "domain:animego.org", "domain:aniboom.one",
+    "domain:yummyani.me", "domain:animego.org", "domain:animego.me", "domain:aniboom.one",
     "domain:aniboom.tv", "full:plapi.cdnvideohub.com",
     "domain:vkuser.net", "domain:okcdn.ru",
 )

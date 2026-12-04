@@ -12,12 +12,15 @@ struct YummyPlayerView: View {
 
 
 /// Use the provider's own page and controls, not extracted iframe streams.
-/// The page has a separate, nonpersistent store and optional user-selected proxy.
+/// The page uses a dedicated persistent WebKit profile and ordinary website login.
+/// No native API credentials or browser cookies are imported.
 struct YummyProviderPageView: View {
     let url: URL
     @Environment(\.dismiss) private var dismiss
     @State private var reloadID = UUID()
     @State private var useProxy = false
+    @State private var entryURL: URL?
+    @State private var status = "Загрузка…"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,17 +34,27 @@ struct YummyProviderPageView: View {
                         .toggleStyle(.switch)
                         .onChange(of: useProxy) { _, _ in reloadID = UUID() }
                 }
+                Button("На сайт") {
+                    entryURL = URL(string: "https://old.yummyani.me/")
+                    reloadID = UUID()
+                }.help("Обычный вход и настройки учётной записи на сайте")
+                Button("К релизу") {
+                    entryURL = nil
+                    reloadID = UUID()
+                }
                 Button { reloadID = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Перезагрузить страницу")
                 Link("Открыть в браузере", destination: url)
             }
             .padding(12)
             Divider()
-            Text("Выбери серию, озвучку и плеер на странице. Действуют ограничения сайта; история AVPlayer не обновляется.")
+            Text("При необходимости войди в аккаунт через «На сайт», затем нажми «К релизу». Действуют ограничения сайта; история AVPlayer не обновляется.")
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(8)
+            Text(status).font(.caption.monospaced()).foregroundStyle(.secondary)
+                .textSelection(.enabled).padding(.bottom, 6)
             if isYummyProviderPage(url) {
-                YummyProviderWebView(url: url, useProxy: useProxy).id(reloadID)
+                YummyProviderWebView(url: entryURL ?? url, useProxy: useProxy, status: $status).id(reloadID)
             } else {
                 ContentUnavailableView("Недопустимый адрес", systemImage: "exclamationmark.triangle")
             }
@@ -53,21 +66,23 @@ struct YummyProviderPageView: View {
 private struct YummyProviderWebView: NSViewRepresentable {
     let url: URL
     let useProxy: Bool
+    @Binding var status: String
 
-    func makeCoordinator() -> Coordinator { Coordinator(page: url) }
+    func makeCoordinator() -> Coordinator { Coordinator(status: $status) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        if useProxy && HappProxySettings.enabled {
-            config.websiteDataStore.proxyConfigurations = HappProxySettings.configuration(
-                socks: HappProxySettings.usesSOCKS,
+        // A separate persistent profile retains only the user's normal site session.
+        // Set the proxy every time, including clearing it for direct mode.
+        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "D91185D6-4813-4DF1-83BE-C9566B4EAB09")!)
+        config.websiteDataStore.proxyConfigurations = useProxy && HappProxySettings.enabled
+            ? HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS,
                 standalone: HappProxySettings.usesStandaloneXray).proxyConfigurations
-        }
+            : []
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
-        if isYummyProviderPage(url) {
-            view.load(URLRequest(url: url))
+        if isYummyWebsiteOrigin(url) {
+            view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         }
         return view
     }
@@ -82,21 +97,45 @@ private struct YummyProviderWebView: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let page: URL
-        init(page: URL) { self.page = page }
+        let status: Binding<String>
+        init(status: Binding<String>) { self.status = status }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            status.wrappedValue = "Загрузка…"
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
+                let host = http.url?.host ?? "unknown"
+                // Do not display query strings, paths containing account data, or response bodies.
+                status.wrappedValue = "HTTP \(http.statusCode) · \(host)"
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let code = error as NSError
+            status.wrappedValue = "Ошибка загрузки: \(code.domain) (\(code.code))"
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let code = error as NSError
+            status.wrappedValue = "Ошибка страницы: \(code.domain) (\(code.code))"
+        }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             // Let the page's ordinary child frames work under WebKit's default
-            // security policies. Do not follow popups or unrelated top-level pages.
+            // security policies. Permit normal same-origin account navigation,
+            // not popups or unrelated top-level pages.
             if let frame = navigationAction.targetFrame, !frame.isMainFrame {
                 decisionHandler(.allow)
                 return
             }
             guard navigationAction.targetFrame != nil,
                   let target = navigationAction.request.url,
-                  isYummyProviderPage(target),
-                  target.path == page.path else {
+                  isYummyWebsiteOrigin(target) else {
                 decisionHandler(.cancel)
                 return
             }

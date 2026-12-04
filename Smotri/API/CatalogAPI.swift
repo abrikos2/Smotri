@@ -308,7 +308,7 @@ enum CatalogNetwork {
         switch host {
         case "api.yani.tv":
             return path == "/anime" || path.range(of: #"^/anime/[0-9]+/videos$"#, options: .regularExpression) != nil
-        case "animego.org":
+        case "animego.org", "animego.me":
             return path == "/search/anime" || path.hasPrefix("/player/")
         case "aniboom.one", "aniboom.tv":
             return true
@@ -465,7 +465,7 @@ enum AniAPI {
 
 enum AnimeGoSearch {
     static func search(_ query: String) async throws -> [AnimeGoTitle] {
-        var components = URLComponents(string: "https://animego.org/search/anime")
+        var components = URLComponents(string: "https://animego.me/search/anime")
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = components?.url else { throw URLError(.badURL) }
         let (data, response) = try await CatalogNetwork.data(for: URLRequest(url: url))
