@@ -503,9 +503,10 @@ final class PlaybackSession {
         loading = false
     }
 
-    func retryUnavailable() async {
+    func retryUnavailable(voiceKey: String? = nil) async {
         guard !loading, let episode = selectedEpisode else { return }
-        let preferred = selectedOption ?? nativeOptions.first
+        let preferred = voiceKey.flatMap { key in nativeOptions.first { $0.voiceKey == key } }
+            ?? selectedOption ?? nativeOptions.first
         let previousItem = player.currentItem
         let previousOption = selectedOption
         let currentPosition = player.currentTime().seconds
@@ -535,11 +536,12 @@ final class PlaybackSession {
             guard requestID == current, !Task.isCancelled else { return }
         }
         guard requestID == current, !Task.isCancelled else { return }
-        let choice = preferred.flatMap { old in
+        let matched = preferred.flatMap { old in
             nativeOptions.first { $0.id == old.id } ?? nativeOptions.first { $0.voiceKey == old.voiceKey }
-        } ?? nativeOptions.first
+        }
+        let choice = voiceKey == nil ? (matched ?? nativeOptions.first) : nativeOptions.first { $0.voiceKey == voiceKey }
         if let choice {
-            await tryCandidates(choice, position: position, autoplay: autoplay, request: current, allowOtherVoices: true)
+            await tryCandidates(choice, position: position, autoplay: autoplay, request: current, allowOtherVoices: voiceKey == nil)
         } else {
             error = "Для этой серии нет доступных вариантов воспроизведения."
         }
@@ -553,7 +555,8 @@ final class PlaybackSession {
             failedOptionIDs.remove(previousOption.id)
             optionFailures[previousOption.id] = nil
             verifiedOptionIDs.insert(previousOption.id)
-            playbackNotice = "Проверка новых ссылок не удалась. Продолжаем предыдущий поток."
+            let reason = preferred.flatMap { optionFailures[$0.id] }.map { " (" + $0 + ")" } ?? ""
+            playbackNotice = "Проверка новых ссылок не удалась\(reason). Продолжаем предыдущий поток."
             error = nil
         }
         loading = false
@@ -905,7 +908,15 @@ private struct UnifiedPlaybackView: View {
                         let player = variant?.playerName ?? "нет плеера"
                         let detail = session.voiceFailureDetail(for: group)
                             ?? [player, host].compactMap { $0 }.joined(separator: " · ")
-                        Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
+                        if group.variants.contains(where: \.isNative) {
+                            Button {
+                                Task { await session.retryUnavailable(voiceKey: group.id) }
+                            } label: {
+                                Label(group.name + " — повторить (" + detail + ")", systemImage: "arrow.clockwise")
+                            }.disabled(session.loading)
+                        } else {
+                            Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
+                        }
                     }
                 }
                 if !session.failedOptionIDs.isEmpty {
