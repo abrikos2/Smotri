@@ -186,6 +186,14 @@ enum AniAPI {
         return results
     }
 
+    /// Documented release-by-alias lookup. Restrict the path to one safe slug.
+    static func releaseByAlias(_ alias: String) async throws -> Release {
+        guard alias.count >= 8, alias.count <= 200,
+              alias.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+              alias.contains(where: { $0.isLetter }) else { throw URLError(.badURL) }
+        return try await fetch("/anime/releases/" + alias, fresh: true)
+    }
+
     static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
         var components = URLComponents(string: "https://api.anilibria.app/api/v1" + path)
         components?.queryItems = query.isEmpty ? nil : query

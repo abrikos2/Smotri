@@ -7,6 +7,11 @@ protocol PlaybackProviding {
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode]
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
+    var discoveryDiagnostics: [String] { get }
+}
+
+extension PlaybackProviding {
+    var discoveryDiagnostics: [String] { [] }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
@@ -17,15 +22,37 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
     private var sources: [(source: CatalogPlaybackSource, episodes: [CatalogEpisode])] = []
+    private let loadEpisodes: @MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode]
+    private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
+    private(set) var discoveryDiagnostics: [String] = []
 
-    init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil) {
+    init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
+         loadEpisodes: (@MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode])? = nil,
+         searchAnimeGo: (@MainActor (String) async throws -> [AnimeGoTitle])? = nil) {
         hintedAnimeGo = animeGo
         hintedYummy = yummy
         hintedLiberty = liberty
+        self.loadEpisodes = loadEpisodes ?? { try await CatalogPlaybackAPI.episodes(for: $0) }
+        self.searchAnimeGo = searchAnimeGo ?? { try await AnimeGoSearch.search($0) }
+    }
+
+    private func recordFailure(_ stage: String, _ error: Error) {
+        let code = error as NSError
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))")
+    }
+
+    private func libertySearch(_ query: String) async throws -> [Release] {
+        do { return try await AniAPI.searchReleases(query) }
+        catch {
+            try Task.checkCancellation()
+            recordFailure("AniLiberty / поиск", error)
+            return []
+        }
     }
 
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
+        discoveryDiagnostics = []
         var primaryError: Error?
         var freshLiberty: Release?
         let primary: [CatalogEpisode]
@@ -35,10 +62,13 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 freshLiberty = fresh
                 primary = (fresh.episodes ?? []).map(\.catalogEpisode)
             } else {
-                primary = try await CatalogPlaybackAPI.episodes(for: source)
+                primary = try await loadEpisodes(source)
             }
         }
-        catch { primaryError = error; primary = [] }
+        catch {
+            primaryError = error; primary = []
+            recordFailure("Основной источник / серии", error)
+        }
         try Task.checkCancellation()
         sources = [(source, primary)]
         var liberty: Release?
@@ -48,10 +78,10 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         case .animeGo(let title):
             if let hintedLiberty, matches(hintedLiberty, title) { liberty = hintedLiberty }
             else {
-                var candidates = (try? await AniAPI.searchReleases(title.title)) ?? []
+                var candidates = try await libertySearch(title.title)
                 if let english = title.english, candidates.filter({ matches($0, title) }).isEmpty {
                     try Task.checkCancellation()
-                    candidates += (try? await AniAPI.searchReleases(english)) ?? []
+                    candidates += try await libertySearch(english)
                 }
                 var seen = Set<Int>()
                 liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matches($0, title) })
@@ -59,16 +89,26 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         case .yummy(let title):
             if let hintedLiberty, matchesYummy(hintedLiberty, title) { liberty = hintedLiberty }
             else {
-                var candidates = (try? await AniAPI.searchReleases(title.title)) ?? []
+                var candidates = try await libertySearch(title.title)
                 if candidates.filter({ matchesYummy($0, title) }).isEmpty {
                     try Task.checkCancellation()
-                    candidates += (try? await AniAPI.searchReleases(title.alias)) ?? []
+                    candidates += try await libertySearch(title.alias)
+                    if !candidates.contains(where: { matchesYummy($0, title) }) {
+                        do {
+                            let detail = try await AniAPI.releaseByAlias(title.alias)
+                            if matchesYummy(detail, title) { candidates.append(detail) }
+                        } catch {
+                            try Task.checkCancellation()
+                            recordFailure("AniLiberty / поиск по alias", error)
+                        }
+                    }
                 }
                 var seen = Set<Int>()
                 liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matchesYummy($0, title) })
             }
         }
         try Task.checkCancellation()
+        if liberty == nil { discoveryDiagnostics.append("AniLiberty: точное соответствие релиза не найдено") }
         var additional: [CatalogPlaybackSource] = []
         if let liberty {
             if case .aniLiberty = source {} else { additional.append(.aniLiberty(liberty)) }
@@ -76,11 +116,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 if let hintedAnimeGo, matches(liberty, hintedAnimeGo) {
                     additional.append(.animeGo(hintedAnimeGo))
                 } else {
-                    var candidates = (try? await AnimeGoSearch.search(liberty.name.english ?? liberty.name.main)) ?? []
+                    var candidates = (try? await searchAnimeGo(liberty.name.english ?? liberty.name.main)) ?? []
                     try Task.checkCancellation()
                     if candidates.filter({ matches(liberty, $0) }).isEmpty,
                        liberty.name.english != nil {
-                        candidates = (try? await AnimeGoSearch.search(liberty.name.main)) ?? []
+                        candidates = (try? await searchAnimeGo(liberty.name.main)) ?? []
                     }
                     let found = candidates.filter { matches(liberty, $0) }
                     if found.count == 1, let title = found.first { additional.append(.animeGo(title)) }
@@ -109,7 +149,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) {
                     additional.append(.animeGo(hintedAnimeGo))
                 } else {
-                    let candidates = (try? await AnimeGoSearch.search(title.title)) ?? []
+                    let candidates = (try? await searchAnimeGo(title.title)) ?? []
                     if let match = uniqueMatch(candidates, where: { matchesExternalTitles($0, title) }) {
                         additional.append(.animeGo(match))
                     }
@@ -131,10 +171,23 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var merged = primary
         for candidate in additional {
             try Task.checkCancellation()
-            if let episodes = try? await CatalogPlaybackAPI.episodes(for: candidate) {
+            do {
+                let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
                 sources.append((candidate, episodes))
                 merged = mergeCatalogEpisodes(primary: merged, additional: episodes)
+                if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
+                    discoveryDiagnostics.append("AniLiberty: нет прямых вариантов в эпизодах")
+                }
+            } catch {
+                try Task.checkCancellation()
+                let label: String
+                switch candidate {
+                case .aniLiberty: label = "AniLiberty"
+                case .animeGo: label = "AnimeGo"
+                case .yummy: label = "YummyAnime"
+                }
+                recordFailure(label + " / серии", error)
             }
         }
         if merged.isEmpty, let primaryError { throw primaryError }
@@ -464,8 +517,12 @@ final class PlaybackSession {
             guard let code = optionFailures[option.id] else { return nil }
             return "\(option.studio) · \(option.providerID.rawValue) · \(option.qualityLabel): \(code)"
         }
+        let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
+        let discovery = provider.discoveryDiagnostics.prefix(4).joined(separator: "\n")
         error = "Не удалось открыть ни один из проверенных вариантов. Выберите другую озвучку или повторите проверку."
-            + (details.isEmpty ? "" : "\n" + details.prefix(6).joined(separator: "\n"))
+            + "\nПолучены потоки: " + (providers.isEmpty ? "нет" : providers)
+            + (discovery.isEmpty ? "" : "\n" + discovery)
+            + (details.isEmpty ? "" : "\n" + details.prefix(4).joined(separator: "\n"))
     }
 
     private static func failureCode(_ error: Error) -> String {

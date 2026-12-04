@@ -145,6 +145,17 @@ struct UnifiedPlaybackModelTests {
         #expect(releaseSearchQueries("восхождение в тени!") == ["восхождение в тени!", "Восхождение в тени", "восхождение в тени"])
     }
 
+    @Test func confirmedNativeRouteDoesNotDependOnDisplayRanking() throws {
+        var native = Release(id: 9265, shikimori: nil, name: .init(main: "Восхождение в тени!", english: nil), year: 2022, poster: nil, description: nil, episodes: nil)
+        native.alias = "kage-no-jitsuryokusha-ni-naritakute"
+        let external = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"kage-no-jitsuryokusha-ni-naritakute","title":"Восхождение в тени!"}"#.utf8))
+        #expect(matchesYummy(native, external))
+        let group = GroupedSearchSuggestion(primary: .yummy(external), members: [.yummy(external), .liberty(native)])
+        #expect(group.playbackPrimary.id == "liberty:9265")
+        let wrongYear = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":43,"anime_url":"kage-no-jitsuryokusha-ni-naritakute","title":"Восхождение в тени!","year":2023}"#.utf8))
+        #expect(!matchesYummy(native, wrongYear))
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

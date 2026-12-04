@@ -44,6 +44,7 @@ struct AniLibertyView: View {
     @State private var searchResults: [GroupedSearchSuggestion] = []
     @State private var nativeSearchItems: [Release] = []
     @State private var searching = false
+    @State private var searchWarnings: [String] = []
     @State private var catalogReload = 0
     @State private var catalogState = CatalogBrowserState()
     @State private var pageStack: [LibraryPage] = []
@@ -125,10 +126,10 @@ struct AniLibertyView: View {
                 }
                 .overlayPreferenceValue(SearchFieldBounds.self) { anchor in
                     GeometryReader { proxy in
-                        if let anchor, searchFocused, !searchResults.isEmpty, search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
+                        if let anchor, searchFocused, (!searchResults.isEmpty || !searchWarnings.isEmpty), search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
                             let rect = proxy[anchor]
                             suggestionList
-                                .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64))
+                                .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64 + (searchWarnings.isEmpty ? 0 : 48)))
                                 .offset(x: rect.minX, y: rect.maxY + 4)
                         }
                     }
@@ -214,6 +215,12 @@ struct AniLibertyView: View {
     private var suggestionList: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
+                if !searchWarnings.isEmpty {
+                    Text(searchWarnings.joined(separator: " · "))
+                        .font(.system(size: 12)).foregroundStyle(.orange)
+                        .padding(.horizontal, 12).frame(height: 48)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
                         HStack(spacing: 16) {
@@ -244,7 +251,7 @@ struct AniLibertyView: View {
 
     private func openSuggestion(_ suggestion: GroupedSearchSuggestion) {
         autoStart = false
-        route = suggestion.primary.route
+        route = suggestion.playbackPrimary.route
         searchFocused = false
         search = ""
         searchResults = []
@@ -253,6 +260,7 @@ struct AniLibertyView: View {
     private func updateSearch() async {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
         searchResults = []
+        searchWarnings = []
         searching = false
         guard term.count >= 3 else { return }
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -265,6 +273,12 @@ struct AniLibertyView: View {
         nativeSearchItems = (try? first.get()) ?? []
         animeGo = (try? second.get()) ?? []
         yummyItems = (try? third.get()) ?? []
+        func warning<T>(_ provider: String, _ result: Result<T, Error>) -> String? {
+            guard case .failure(let error) = result else { return nil }
+            let failure = error as NSError
+            return "\(provider): \(failure.domain) (\(failure.code))"
+        }
+        searchWarnings = [warning("AniLiberty", first), warning("AnimeGo", second), warning("YummyAnime", third)].compactMap { $0 }
         searchResults = groupedSearchSuggestions(nativeSearchItems.map(SearchSuggestion.liberty)
             + animeGo.map(SearchSuggestion.animeGo) + yummyItems.map(SearchSuggestion.yummy), query: term)
         searching = false

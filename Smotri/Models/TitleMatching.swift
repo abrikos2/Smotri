@@ -22,12 +22,18 @@ func matchesYummy(_ release: Release, _ other: YummyTitle) -> Bool {
     if let first = release.shikimori?.id, let second = other.remoteIDs?.shikimoriID {
         return first == second
     }
-    guard let year = release.year, year == other.year else { return false }
+    if let a = release.year, let b = other.year, a != b { return false }
     let name = matchKey(release.name.main)
-    if name.count >= 5 && name == matchKey(other.title) { return true }
+    let sameName = name.count >= 5 && name == matchKey(other.title)
+    let sameYear = release.year != nil && release.year == other.year
+    if sameYear && sameName { return true }
+    // A second independent exact identifier can compensate for an absent year,
+    // but never for conflicting years or known external IDs.
     if let alias = release.alias {
         let key = matchKey(alias)
-        if key.count >= 8 && key == matchKey(other.alias) { return true }
+        if key.count >= 8 && key == matchKey(other.alias) {
+            return sameYear || sameName
+        }
     }
     return false
 }
@@ -156,6 +162,14 @@ struct GroupedSearchSuggestion: Identifiable {
     let primary: SearchSuggestion
     let members: [SearchSuggestion]
     var id: String { primary.id }
+
+    // Display ranking is independent of playback routing. A confirmed native
+    // release should own the playback session even when an external alias ranks higher.
+    var playbackPrimary: SearchSuggestion {
+        if let native = members.first(where: { $0.provider == .aniLiberty }) { return native }
+        return primary
+    }
+
     var providersLabel: String {
         members.sorted { $0.provider.priority < $1.provider.priority }
             .map { $0.provider.rawValue }.joined(separator: " · ")

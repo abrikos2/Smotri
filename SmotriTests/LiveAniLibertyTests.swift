@@ -25,39 +25,37 @@ final class LiveAniLibertyTests: XCTestCase {
             return
         }
         print("SMOTRI_LIVE_METADATA: lowercase search exact title decoded; ID \(release.id)")
-        let detail: Release
-        do {
-            detail = try await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true)
-        } catch {
-            XCTFail("Detail failed: " + safeCode(error))
+        // Reproduce entry from an external title with an incomplete provider
+        // response, rather than exercising AVPlayer outside the app session.
+        let external = try JSONDecoder().decode(YummyTitle.self, from: Data(
+            #"{"anime_id":42,"anime_url":"kage-no-jitsuryokusha-ni-naritakute","title":"Восхождение в тени!","year":2022}"#.utf8))
+        let provider = CatalogPlaybackProvider(
+            loadEpisodes: { source in
+                if case .yummy = source { throw URLError(.resourceUnavailable) }
+                return try await CatalogPlaybackAPI.episodes(for: source)
+            },
+            searchAnimeGo: { _ in [] })
+        let session = PlaybackSession(source: .yummy(external), provider: provider,
+                                      history: WatchHistory(defaults: nil))
+        session.player.isMuted = true
+        defer { session.closePlayer() }
+        await session.load()
+        guard let episode = session.episodes.first(where: { $0.number == 1 }) else {
+            XCTFail("Session did not discover first episode: " + provider.discoveryDiagnostics.joined(separator: "; "))
             return
         }
-        guard let episode = detail.episodes?.first(where: { $0.ordinal == 1 }) else {
-            XCTFail("First episode not decoded")
+        guard episode.options.contains(where: { $0.providerID == .aniLiberty }) else {
+            XCTFail("Session has no native variants: " + provider.discoveryDiagnostics.joined(separator: "; "))
             return
         }
-        let options = orderedPlaybackOptions(episode.catalogEpisode.options)
-        guard !options.isEmpty else { XCTFail("No native HTTPS options"); return }
-        print("SMOTRI_LIVE_METADATA: decoded \(detail.episodes?.count ?? 0) episodes; first episode has \(options.count) variants")
-        let player = AVPlayer()
-        player.isMuted = true
-        defer { player.pause(); player.replaceCurrentItem(with: nil) }
-        var failures: [String] = []
-        for option in options {
-            guard case .direct(let url) = option.location else { continue }
-            do {
-                try await DirectPlaybackPreparation.start(url, player: player)
-                print("SMOTRI_LIVE_PLAYBACK: started \(option.qualityLabel)")
-                return
-            } catch {
-                player.pause()
-                player.replaceCurrentItem(with: nil)
-                let detail = option.qualityLabel + ": " + safeCode(error)
-                failures.append(detail)
-                print("SMOTRI_LIVE_PLAYBACK: failed " + detail)
-            }
+        print("SMOTRI_LIVE_METADATA: external session discovered \(session.episodes.count) episodes")
+        await session.open(episode)
+        guard session.selectedOption?.providerID == .aniLiberty, session.error == nil,
+              session.player.currentItem?.status == .readyToPlay else {
+            XCTFail("Session native startup unavailable: " + (session.error ?? "unknown"))
+            return
         }
-        XCTFail("Native startup unavailable: " + failures.joined(separator: "; "))
+        print("SMOTRI_LIVE_PLAYBACK: started \(session.selectedOption?.qualityLabel ?? "unknown") via PlaybackSession")
     }
 
     private func safeCode(_ error: Error) -> String {
