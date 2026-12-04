@@ -61,6 +61,23 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             test-without-building 2>&1 | tee TestResults/live-playback.log
           grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
+      - name: Verify native AniDUB and AniStar playback (live smoke)
+        if: success()
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_KODIK_LIVE_CHECK: "1"
+        run: |
+          set -o pipefail
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/KodikLive.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testKodikNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/kodik-live.log
+          grep -q 'SMOTRI_KODIK_LIVE: started AniDUB' TestResults/kodik-live.log
+          grep -q 'SMOTRI_KODIK_LIVE: started AniStar' TestResults/kodik-live.log
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
