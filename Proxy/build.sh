@@ -2,6 +2,14 @@
 set -euo pipefail
 [[ "$PLATFORM_NAME" == macosx ]] || exit 0
 # Scheme pre-actions can inherit the unresolved SDKROOT=auto.
+# Xcode exports deployment targets for every SDK. Clang (including cgo)
+# must see only the macOS target; preserve any CI deployment override.
+for key in $(compgen -e); do
+    case "$key" in
+        MACOSX_DEPLOYMENT_TARGET) ;;
+        *_DEPLOYMENT_TARGET) unset "$key" ;;
+    esac
+done
 unset SDKROOT
 SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export SDKROOT
