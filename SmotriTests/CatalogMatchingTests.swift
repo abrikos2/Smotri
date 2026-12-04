@@ -397,6 +397,65 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func selectingCurrentVoiceDoesNotResolveOrPrepareAgain() async throws {
+        let media = try #require(URL(string: "https://example.test/first.m3u8"))
+        let alternate = try #require(URL(string: "https://example.test/second.m3u8"))
+        let current = PlaybackOption(id: "one", source: "AnimeGo", label: "AniDUB", location: .direct(media))
+        let otherQuality = PlaybackOption(id: "two", source: "YummyAnime", label: "AniDUB", location: .direct(alternate))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [current, otherQuality])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        var prepared: [URL] = []
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in prepared.append(url) })
+        await session.load()
+        await session.open(episode)
+        let group = try #require(session.voiceGroups.first)
+        let selected = try #require(session.selectedOption)
+        #expect(session.preferredOption(for: group) == selected)
+        await session.select(selected)
+        #expect(prepared.count == 1)
+        #expect(session.selectedOption == selected)
+        #expect(session.error == nil)
+        #expect(!session.loading)
+        await session.select(otherQuality)
+        #expect(prepared.count == 2)
+        #expect(session.selectedOption == otherQuality)
+        session.closePlayer()
+    }
+
+    @Test func unavailableVoicesAreHiddenUntilExpanded() async throws {
+        let good = PlaybackOption(id: "good", source: "AnimeGo", label: "AniDUB", location: .direct(URL(string: "https://example.test/good.m3u8")!))
+        let failed = PlaybackOption(id: "failed", source: "YummyAnime", label: "SHIZA Project", location: .direct(URL(string: "https://example.test/failed.m3u8")!))
+        let web = PlaybackOption(id: "web", source: "AnimeGo", label: "Other", location: .website(.init(provider: .animeGo, pageURL: URL(string: "https://animego.me/anime/sample-42"), episode: 1, studio: "Other", player: "Web", embedURL: nil)))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [good, failed, web])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil), prepare: { _, _, _, _ in })
+        await session.load()
+        await session.open(episode)
+        session.failedOptionIDs.insert(failed.id)
+        #expect(session.visibleVoiceGroups.map(\.name) == ["AniDUB"])
+        #expect(session.unavailableVoiceCount == 2)
+        session.showUnavailableVoices = true
+        #expect(Set(session.visibleVoiceGroups.map(\.name)) == Set(["AniDUB", "SHIZA Project", "Other"]))
+        session.showUnavailableVoices = false
+        #expect(session.visibleVoiceGroups.count == 1)
+        session.closePlayer()
+    }
+
+    @Test func untestedDirectStreamWinsOverDeferredSameStudio() throws {
+        let ref = PlaybackReference(resolver: .animeGo, url: URL(string: "https://aniboom.one/example")!)
+        let deferred = PlaybackOption(id: "deferred", source: "AnimeGo", label: "AniDUB", location: .deferred(ref))
+        let direct = PlaybackOption(id: "direct", source: "YummyAnime", label: "AniDUB", location: .direct(URL(string: "https://example.test/direct.m3u8")!))
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let session = PlaybackSession(source: .aniLiberty(release), history: WatchHistory(defaults: nil))
+        session.options = [deferred, direct]
+        let group = try #require(session.voiceGroups.first)
+        #expect(session.preferredOption(for: group) == direct)
+        session.verifiedOptionIDs.insert(deferred.id)
+        #expect(session.preferredOption(for: group) == deferred)
+    }
+
     @Test func currentKodikOriginProducesNativeReferences() throws {
         let html = """
         <button data-provider-title="Kodik" data-player="//kodikplayer.com/seria/1/example/720p" data-translation-title="AniDUB"></button>
