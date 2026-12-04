@@ -2,11 +2,12 @@ import SwiftUI
 
 struct LibraryNavigationBar: View {
     @Binding var page: LibraryPage
+    var onSelect: ((LibraryPage) -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
             ForEach(LibraryPage.allCases, id: \.self) { item in
-                Button { page = item } label: {
+                Button { page = item; onSelect?(item) } label: {
                     Text(item.rawValue.uppercased())
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
@@ -39,7 +40,7 @@ struct FeaturedReleaseView: View {
         VStack(alignment: .leading, spacing: 14) {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
-                    ForEach(Array(releases.prefix(10))) { release in
+                    ForEach(releases) { release in
                         AsyncImage(url: release.posterURL) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {

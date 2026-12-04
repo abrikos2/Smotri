@@ -23,6 +23,29 @@ struct PlaybackOption: Identifiable, Equatable {
     let location: PlaybackLocation
 }
 
+/// Compare studio names conservatively; player names and quality are not studios.
+func dubbingDisplayName(_ label: String) -> String {
+    label.components(separatedBy: " · ").first ?? label
+}
+
+func dubbingIdentity(_ label: String) -> String? {
+    let name = dubbingDisplayName(label)
+    var key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    if key.hasPrefix("озвучка ") { key.removeFirst("озвучка ".count) }
+    key = String(key.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    guard !key.isEmpty, key != "озвучка" else { return nil }
+    if ["anilibria", "aniliberty", "анилибрия", "анилиберти"].contains(key) { return "aniliberty" }
+    return key
+}
+
+func uniqueDubbingOptions(_ options: [PlaybackOption], excluding labels: [String] = []) -> [PlaybackOption] {
+    var known = Set(labels.compactMap(dubbingIdentity))
+    return options.filter { option in
+        guard let key = dubbingIdentity(option.label) else { return true }
+        return known.insert(key).inserted
+    }
+}
+
 struct PlaybackSegment: Equatable {
     let start: Double?
     let stop: Double?

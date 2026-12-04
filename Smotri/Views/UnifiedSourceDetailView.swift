@@ -184,28 +184,18 @@ final class PlaybackSession {
                 guard requestID == request, !Task.isCancelled else { return }
                 if autoplay { player.play() }
             case .embedded(let url):
-                if url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" {
-                    do {
-                        let stream = try await CVHPlaybackAPI.stream(for: url)
-                        guard requestID == request, !Task.isCancelled else { return }
-                        try await DirectPlaybackPreparation.start(stream, player: player, position: position, autoplay: autoplay)
-                        guard requestID == request, !Task.isCancelled else { return }
-                    } catch {
-                        guard requestID == request, !Task.isCancelled else { return }
-                        player.pause()
-                        player.replaceCurrentItem(with: nil)
-                        embeddedURL = url
-                    }
-                } else {
-                    embeddedURL = url
-                }
-                if embeddedURL != nil { rememberEmbeddedSelection() }
+                let stream = try await CVHPlaybackAPI.stream(for: url)
+                guard requestID == request, !Task.isCancelled else { return }
+                try await DirectPlaybackPreparation.start(stream, player: player, position: position, autoplay: autoplay)
+                guard requestID == request, !Task.isCancelled else { return }
             case .deferred:
                 error = "Не удалось открыть выбранный источник."
             }
         } catch {
             guard requestID == request, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            self.error = "Не удалось получить поток для нативного плеера. Попробуйте другую озвучку."
         }
     }
 
@@ -414,8 +404,7 @@ private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
 
     var body: some View {
-        UnifiedPlayerScreen(player: session.player, embeddedURL: session.embeddedURL,
-                            pageURL: session.yummyPageURL, loading: session.loading, error: session.error,
+        UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.error,
                             opening: session.selectedOption?.source == "AniLiberty" ? session.selectedEpisode?.opening : nil,
                             ending: session.selectedOption?.source == "AniLiberty" ? session.selectedEpisode?.ending : nil,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
@@ -423,10 +412,10 @@ private struct UnifiedPlaybackView: View {
                             onBack: { session.closePlayer() }) {
                     Menu {
                         ForEach(session.options) { option in
-                            Button(option.label) { Task { await session.select(option) } }
+                            Button(option.source == "YummyAnime" ? dubbingDisplayName(option.label) : option.label) { Task { await session.select(option) } }
                         }
                     } label: {
-                        Label(session.selectedOption?.label ?? "Озвучка", systemImage: "waveform")
+                        Label(session.selectedOption.map { $0.source == "YummyAnime" ? dubbingDisplayName($0.label) : $0.label } ?? "Озвучка", systemImage: "waveform")
                     }
                     .disabled(session.options.isEmpty)
         }

@@ -101,6 +101,8 @@ enum CVHPlaybackAPI {
         guard let playlistURL = components?.url else { throw URLError(.badURL) }
         let playlist: Playlist = try await request(playlistURL, referer: embedURL)
         guard let videoID = videoID(in: playlist, studio: studio, episode: episode), !playlist.vt.isEmpty else {
+            let count = playlist.items.filter { $0.episode == episode && $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame }.count
+            print("CVH: matching episode and studio entries: \(count), playlist entries: \(playlist.items.count)")
             throw URLError(.resourceUnavailable)
         }
         var videoURL = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/video/\(videoID)")

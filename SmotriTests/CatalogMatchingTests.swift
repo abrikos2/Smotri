@@ -52,9 +52,18 @@ struct CatalogMatchingTests {
     @Test func acceptsYummyProtocolRelativeLinks() throws {
         let video = try JSONDecoder().decode(YummyVideo.self, from: Data(#"{"video_id":1,"number":"1","iframe_url":"//alloha.yani.tv/?episode=1"}"#.utf8))
         #expect(video.url?.absoluteString == "https://alloha.yani.tv/?episode=1")
-        #expect(video.playbackOption?.location == .embedded(try #require(video.url)))
+        #expect(video.playbackOption == nil)
         let title = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"test","title":"Test","poster":{"medium":"//imgproxy.yani.tv/poster.jpg"}}"#.utf8))
         #expect(title.posterURL?.absoluteString == "https://imgproxy.yani.tv/poster.jpg")
+    }
+
+    @Test func removesDuplicateStudiosWithoutMergingDifferentVoices() throws {
+        let url = try #require(URL(string: "https://example.test/stream"))
+        let options = ["Озвучка AniLibria · Плеер CVH", "AniStar · Плеер CVH",
+                       "Озвучка AniStar · Плеер CVH", "Другая студия · Плеер CVH"].enumerated().map {
+            PlaybackOption(id: String($0.offset), source: "YummyAnime", label: $0.element, location: .direct(url))
+        }
+        #expect(uniqueDubbingOptions(options, excluding: ["AniLiberty", "AniStar"]).map(\.label) == ["Другая студия · Плеер CVH"])
     }
 
     @Test func decodesOpeningAndEndingTimes() throws {
@@ -124,7 +133,7 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
-    @Test func opensAndClosesEmbeddedEpisode() async throws {
+    @Test func rejectsUnsupportedEmbeddedEpisode() async throws {
         let url = try #require(URL(string: "https://example.test/player"))
         let option = PlaybackOption(id: "option", source: "YummyAnime", label: "Тест", location: .embedded(url))
         let episode = CatalogEpisode(id: "episode", number: 1, name: nil, options: [option])
@@ -138,9 +147,9 @@ struct PlaybackSessionTests {
         #expect(session.episodes == [episode])
         await session.open(episode)
         #expect(session.showingPlayer)
-        #expect(session.embeddedURL == url)
-        #expect(history.entries.first?.episodeID == episode.id)
-        #expect(history.entries.first?.sourceID == "42")
+        #expect(session.embeddedURL == nil)
+        #expect(session.error != nil)
+        #expect(history.entries.isEmpty)
         session.closePlayer()
         #expect(!session.showingPlayer)
         #expect(session.embeddedURL == nil)

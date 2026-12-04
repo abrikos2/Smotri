@@ -5,13 +5,16 @@ struct UnifiedEpisodeList: View {
     let episodes: [CatalogEpisode]
     let selectedID: String?
     var requireOptions = false
+    var showHeading = true
     let open: (CatalogEpisode) -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 12) {
-            Text("ЭПИЗОДЫ")
-                .font(.headline)
-                .padding(.bottom, 4)
+            if showHeading {
+                Text("ЭПИЗОДЫ")
+                    .font(.headline)
+                    .padding(.bottom, 4)
+            }
             if episodes.isEmpty {
                 ContentUnavailableView("Серии недоступны", systemImage: "play.slash")
             } else {
@@ -93,7 +96,17 @@ struct ReleaseDetailView: View {
         selectedEpisode.map { "aniliberty:\($0.id)" } ?? selectedExternalEpisode?.id
     }
     private var yummyOptions: [PlaybackOption] {
-        yummyEpisodes.first(where: { $0.number == selectedNumber })?.options ?? []
+        let options = yummyEpisodes.first(where: { $0.number == selectedNumber })?.options ?? []
+        let liberty = selectedEpisode?.streams.isEmpty == false ? ["AniLiberty"] : []
+        return uniqueDubbingOptions(options, excluding: liberty + voices.map(\.name))
+    }
+
+    private var availableVoices: [AnimeGoVoice] {
+        var known = Set((selectedEpisode?.streams.isEmpty == false ? ["AniLiberty"] : []).compactMap(dubbingIdentity))
+        return voices.filter { voice in
+            guard let key = dubbingIdentity(voice.name) else { return true }
+            return known.insert(key).inserted
+        }
     }
 
     init(release: Release, animeGo: AnimeGoTitle?, yummyTitle: YummyTitle?,
@@ -243,8 +256,7 @@ struct ReleaseDetailView: View {
     }
 
     private var playerView: some View {
-        UnifiedPlayerScreen(player: player, embeddedURL: embeddedURL, pageURL: matchedYummy?.pageURL,
-                            loading: directLoading || detail == nil, error: error,
+        UnifiedPlayerScreen(player: player, loading: directLoading || detail == nil, error: voiceError ?? error,
                             opening: selectedVoice == nil && embeddedURL == nil ? selectedEpisode?.opening?.playbackSegment : nil,
                             ending: selectedVoice == nil && embeddedURL == nil ? selectedEpisode?.ending?.playbackSegment : nil,
                             episodes: episodes, selectedEpisodeID: selectedCatalogID,
@@ -277,18 +289,18 @@ struct ReleaseDetailView: View {
                 Menu {
                     Button("AniLiberty") { selectLibertyVoice() }
                         .disabled(selectedEpisode?.streams.isEmpty != false)
-                    ForEach(voices) { voice in
+                    ForEach(availableVoices) { voice in
                         Button(voice.name + " · " + voice.source) {
                             Task { await selectVoice(voice) }
                         }
                     }
                     ForEach(yummyOptions) { option in
-                        Button(option.label + " · YummyAnime") { selectYummy(option) }
+                        Button(dubbingDisplayName(option.label) + " · YummyAnime") { selectYummy(option) }
                     }
                     if voiceLoading { Text("Загрузка озвучек…") }
                     if let voiceError { Text(voiceError) }
                 } label: {
-                    Label(selectedYummyOption?.label ?? selectedVoice?.name ?? "AniLiberty", systemImage: "waveform")
+                    Label(selectedYummyOption.map { dubbingDisplayName($0.label) } ?? selectedVoice?.name ?? "AniLiberty", systemImage: "waveform")
                         .lineLimit(1)
                 }
                 .disabled(selectedNumber == nil)
@@ -299,7 +311,7 @@ struct ReleaseDetailView: View {
                 } label: {
                     Label(quality.isEmpty ? "Качество" : quality, systemImage: "gearshape")
                 }
-                .disabled(selectedEpisode == nil || selectedVoice != nil || embeddedURL != nil)
+                .disabled(selectedEpisode == nil || selectedVoice != nil || selectedYummyOption != nil)
         }
     }
 
@@ -339,11 +351,13 @@ struct ReleaseDetailView: View {
             let loaded: Release = try await AniAPI.fetch("/anime/releases/\(id)")
             guard !Task.isCancelled, id == releaseID else { return }
             detail = loaded
-            if let saved = history.progress(for: id), saved.episodeID.hasPrefix("yummy:episode:") {
+            if let saved = history.progress(for: id),
+               saved.episodeID.hasPrefix("yummy:episode:") || saved.voice?.hasPrefix("YummyAnime · ") == true {
                 pendingExternalEpisode = saved.episodeNumber
                 resumeExternalIfReady()
             }
             if let saved = history.progress(for: id),
+               pendingExternalEpisode == nil,
                let episode = loaded.episodes?.first(where: { $0.id == saved.episodeID }),
                !episode.streams.isEmpty {
                 selectEpisode(episode)
@@ -431,7 +445,7 @@ struct ReleaseDetailView: View {
             }
             if let preferredYummy,
                let next = yummyEpisodes.first(where: { $0.number == item.number })?.options.first(where: { $0.label == preferredYummy }) {
-                selectYummy(next, resumePosition: resumePosition)
+                selectYummy(next, resumePosition: resumePosition, saveCurrentProgress: resumePosition == nil)
             }
         } else if let episode = yummyEpisodes.first(where: { $0.number == item.number }),
                   let option = episode.options.first(where: { $0.label == preferredYummy }) ?? episode.options.first {
@@ -474,7 +488,8 @@ struct ReleaseDetailView: View {
             let saved = history.progress(for: releaseID)
             let prefix = "YummyAnime · "
             let label = saved?.voice.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
-            openEpisode(episode, preferredYummyLabel: label, resumePosition: saved?.position)
+            let combinedEpisode = episodes.first(where: { $0.number == number }) ?? episode
+            openEpisode(combinedEpisode, preferredYummyLabel: label, resumePosition: saved?.position)
         } else {
             selectedExternalEpisode = episode
         }
@@ -596,9 +611,10 @@ struct ReleaseDetailView: View {
         }
     }
 
-    private func selectYummy(_ option: PlaybackOption, resumePosition: Double? = nil) {
+    private func selectYummy(_ option: PlaybackOption, resumePosition: Double? = nil,
+                             saveCurrentProgress: Bool = true) {
         guard case .embedded(let url) = option.location else { return }
-        saveProgress()
+        if saveCurrentProgress { saveProgress() }
         let currentTime = player.currentTime().seconds
         let position = resumePosition ?? (currentTime.isFinite && currentTime > 0 ? currentTime : 0)
         let requestID = UUID()
@@ -608,6 +624,7 @@ struct ReleaseDetailView: View {
         player.replaceCurrentItem(with: nil)
         selectedVoice = nil
         selectedYummyOption = option
+        voiceError = nil
         if url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" {
             embeddedURL = nil
             directLoading = true
@@ -623,17 +640,20 @@ struct ReleaseDetailView: View {
                     player.pause()
                     player.replaceCurrentItem(with: nil)
                     directLoading = false
-                    embeddedURL = url
+                    voiceError = "Не удалось получить поток для нативного плеера. Попробуйте другую озвучку."
                 }
             }
         } else {
-            embeddedURL = url
+            voiceError = "Этот источник недоступен в нативном плеере."
         }
         if let detail, let episode = selectedExternalEpisode {
-            let completed = history.progress(for: detail.id)?.completedEpisodeIDs ?? []
+            let previous = history.progress(for: detail.id)
+            let completed = previous?.completedEpisodeIDs ?? []
             history.save(WatchProgress(releaseID: detail.id, title: detail.name.main,
                                        poster: detail.poster?.src, episodeID: episode.id,
-                                       episodeNumber: episode.number, position: 0, duration: 0,
+                                       episodeNumber: episode.number,
+                                       position: resumePosition ?? 0,
+                                       duration: resumePosition == nil ? 0 : (previous?.duration ?? 0),
                                        voice: "YummyAnime · " + option.label,
                                        completedEpisodeIDs: completed, updatedAt: Date()))
         }

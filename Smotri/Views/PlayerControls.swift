@@ -56,6 +56,38 @@ final class EscapeMonitorView: NSView {
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 
+private struct PlayerMouseActivity: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> PlayerMouseMonitor {
+        let view = PlayerMouseMonitor()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: PlayerMouseMonitor, context: Context) { view.action = action }
+}
+
+private final class PlayerMouseMonitor: NSView {
+    var action: (() -> Void)?
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        guard let window else { return }
+        window.acceptsMouseMovedEvents = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+            guard let self, event.window === self.window,
+                  self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
+            self.action?()
+            return event
+        }
+    }
+
+    deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+}
+
 /// A common frame for direct streams and embedded provider players.
 /// The caller owns playback and supplies only the controls supported by its source.
 struct PlayerFrame<Content: View, Toolbar: View, Controls: View>: View {
@@ -99,7 +131,6 @@ struct PlayerToolbar<Content: View>: View {
     var body: some View {
         HStack(spacing: 14) {
             content
-            Spacer(minLength: 0)
         }
         .buttonStyle(.borderless)
         .padding(12)
@@ -108,11 +139,9 @@ struct PlayerToolbar<Content: View>: View {
     }
 }
 
-/// One playback screen for native streams and provider-hosted video.
+/// One playback screen for native streams.
 struct UnifiedPlayerScreen<Toolbar: View>: View {
     let player: AVPlayer
-    var embeddedURL: URL? = nil
-    var pageURL: URL? = nil
     var loading = false
     var error: String? = nil
     var opening: PlaybackSegment? = nil
@@ -123,13 +152,15 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     let onBack: () -> Void
     @ViewBuilder let toolbar: Toolbar
     @State private var showsEpisodes = false
+    @State private var showToolbar = true
+    @State private var hoveringToolbar = false
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .leading) {
+        ZStack(alignment: .top) {
         PlayerFrame {
-            if let embeddedURL {
-                YummyEmbeddedPlayer(url: embeddedURL, pageURL: pageURL).id(embeddedURL)
-            } else if player.currentItem != nil {
+            if player.currentItem != nil {
                 NativePlayerView(player: player)
             } else if loading {
                 ProgressView("Загрузка…")
@@ -140,6 +171,13 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
             }
         } toolbar: {
+            EmptyView()
+        } controls: {
+            if player.currentItem != nil {
+                PlayerSkipControls(player: player, opening: opening, ending: ending)
+            }
+        }
+        if showToolbar || showsEpisodes || player.currentItem == nil {
             PlayerToolbar {
                 Button(action: onBack) { Label("К эпизодам", systemImage: "chevron.left") }
                 Button { showsEpisodes.toggle() } label: {
@@ -148,18 +186,13 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 .disabled(episodes.isEmpty)
                 toolbar
                 Spacer()
-                Button {
-                    NSApplication.shared.keyWindow?.toggleFullScreen(nil)
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .help("Полный экран")
             }
-        } controls: {
-            if embeddedURL == nil && player.currentItem != nil {
-                PlayerSkipControls(player: player, opening: opening, ending: ending)
-            }
+            .onHover { hoveringToolbar = $0; revealToolbar() }
         }
+        }
+        .background(PlayerMouseActivity { revealToolbar() })
+        .onAppear { revealToolbar() }
+        .onDisappear { hideTask?.cancel() }
         if showsEpisodes {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -171,7 +204,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 }
                 Text("Список всех эпизодов релиза").foregroundStyle(.secondary)
                 ScrollView {
-                    UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID) { episode in
+                    UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false) { episode in
                         showsEpisodes = false
                         onEpisode?(episode)
                     }
@@ -184,6 +217,16 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         }
         }
     }
+
+    private func revealToolbar() {
+        showToolbar = true
+        hideTask?.cancel()
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes else { return }
+            showToolbar = false
+        }
+    }
 }
 
 struct NativePlayerView: NSViewRepresentable {
@@ -192,6 +235,7 @@ struct NativePlayerView: NSViewRepresentable {
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.controlsStyle = .floating
+        view.showsFullScreenToggleButton = true
         view.player = player
         return view
     }

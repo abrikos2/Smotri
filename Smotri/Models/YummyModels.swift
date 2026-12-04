@@ -82,7 +82,7 @@ struct YummyVideo: Decodable, Identifiable {
     var url: URL? { yummyHTTPSURL(iframeURL) }
 
     var playbackOption: PlaybackOption? {
-        guard let url else { return nil }
+        guard let url, url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" else { return nil }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Озвучка" : name, location: .embedded(url))
     }
@@ -93,6 +93,6 @@ func yummyCatalogEpisodes(_ videos: [YummyVideo]) -> [CatalogEpisode] {
     let grouped = Dictionary(grouping: numbered, by: \.0)
     return grouped.keys.sorted().map { number in
         CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number), name: nil,
-                       options: grouped[number, default: []].compactMap { $0.1.playbackOption })
+                       options: uniqueDubbingOptions(grouped[number, default: []].compactMap { $0.1.playbackOption }))
     }.filter { !$0.options.isEmpty }
 }

@@ -4,12 +4,14 @@ import AVKit
 
 
 enum LibraryPage: String, CaseIterable {
+    case releases = "Релизы"
     case catalog = "Каталог"
     case favorites = "Избранное"
     case history = "История просмотров"
 
     var icon: String {
         switch self {
+        case .releases: "play.rectangle"
         case .catalog: "square.grid.2x2"
         case .favorites: "bookmark"
         case .history: "clock.arrow.circlepath"
@@ -24,7 +26,7 @@ private indirect enum DetailRoute {
 }
 
 struct AniLibertyView: View {
-    @State private var page: LibraryPage = .catalog
+    @State private var page: LibraryPage = .releases
     @State private var releases: [Release] = []
     @State private var animeGo: [AnimeGoTitle] = []
     @State private var yummy = YummyAnime.shared
@@ -42,6 +44,10 @@ struct AniLibertyView: View {
     @State private var autoStart = false
     @State private var loading = false
     @State private var error: String?
+    @State private var olderPage = 0
+    @State private var loadingOlder = false
+    @State private var hasOlder = true
+    @State private var olderError: String?
 
     var body: some View {
         if case let .yummy(title, parent) = route {
@@ -62,8 +68,18 @@ struct AniLibertyView: View {
             }
         } else {
             VStack(spacing: 0) {
-                LibraryNavigationBar(page: $page)
+                LibraryNavigationBar(page: $page) { item in
+                    if item == .releases {
+                        search = ""
+                        olderPage = 0
+                        hasOlder = true
+                        olderError = nil
+                        Task { await load() }
+                    }
+                }
                 switch page {
+                case .releases:
+                    releaseWheel
                 case .catalog:
                     catalog
                 case .favorites:
@@ -79,6 +95,55 @@ struct AniLibertyView: View {
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
+        }
+    }
+
+    private var releaseWheel: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if loading && releases.isEmpty {
+                    ProgressView("Загрузка релизов…")
+                } else if let error, releases.isEmpty {
+                    ContentUnavailableView("Не удалось загрузить релизы", systemImage: "wifi.exclamationmark",
+                                           description: Text(error))
+                    Button("Повторить") { Task { await load() } }
+                } else if let featured = releases.first {
+                    FeaturedReleaseView(releases: releases, featured: featured) {
+                        autoStart = true
+                        route = .release($0)
+                    }
+                    Button(loadingOlder ? "Загрузка…" : "Загрузить более старые релизы") {
+                        Task { await loadOlderReleases() }
+                    }
+                    .disabled(loadingOlder || !hasOlder)
+                    if let olderError { Text(olderError).foregroundStyle(.secondary) }
+                }
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .task(id: yummy.revision) { await load() }
+    }
+
+    private func loadOlderReleases() async {
+        guard !loadingOlder, hasOlder else { return }
+        loadingOlder = true
+        olderError = nil
+        defer { loadingOlder = false }
+        do {
+            let result: FavoritesPage = try await AniAPI.fetch("/anime/catalog/releases", query: [
+                .init(name: "page", value: String(olderPage + 1)),
+                .init(name: "limit", value: "50"),
+                .init(name: "f[sorting]", value: "YEAR_DESC")
+            ])
+            guard page == .releases else { return }
+            let known = Set(releases.map(\.id))
+            releases.append(contentsOf: result.data.filter { !known.contains($0.id) })
+            olderPage = result.meta.pagination.currentPage
+            hasOlder = !result.data.isEmpty
+        } catch {
+            olderError = "Не удалось загрузить дополнительные релизы."
         }
     }
 
@@ -178,12 +243,6 @@ struct AniLibertyView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
-                        if search.isEmpty, let featured = releases.first {
-                            FeaturedReleaseView(releases: releases, featured: featured) {
-                                autoStart = true
-                                route = .release($0)
-                            }
-                        }
                         ForEach(releases) { release in
                             CatalogTitleRow(title: release.name.main, subtitle: release.name.english,
                                                 year: release.year, posterURL: release.posterURL,
@@ -284,11 +343,13 @@ struct AniLibertyView: View {
                     throw URLError(.resourceUnavailable)
                 }
                 historyError = nil
+                autoStart = true
                 route = .animeGo(match)
                 return
             }
             let release: Release = try await AniAPI.fetch("/anime/releases/\(item.releaseID)")
             historyError = nil
+            autoStart = true
             route = .release(release)
         } catch {
             historyError = "Не удалось открыть сохранённый релиз: \(error.localizedDescription)"
