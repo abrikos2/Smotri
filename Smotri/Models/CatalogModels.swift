@@ -69,10 +69,12 @@ func isAnimeGoWebsiteOrigin(_ url: URL) -> Bool {
 struct PlaybackReference: Equatable {
     enum Resolver: Equatable {
         case animeGo
+        case kodik
     }
 
     let resolver: Resolver
     let url: URL
+    var catalogPage: URL? = nil
 }
 
 /// Display normalization is not a resolver or a host trust decision.
@@ -94,6 +96,7 @@ enum PlaybackEngine: Equatable {
     case directMedia
     case cvh
     case aniBoom
+    case kodik
     case providerEmbed
     case providerWebsite
 }
@@ -142,7 +145,7 @@ struct PlaybackOption: Identifiable, Equatable {
         switch location {
         case .direct: return .directMedia
         case .embedded: return .cvh
-        case .deferred: return .aniBoom
+        case .deferred(let reference): return reference.resolver == .kodik ? .kodik : .aniBoom
         case .website(let reference): return reference.playableEmbedURL == nil ? .providerWebsite : .providerEmbed
         }
     }
