@@ -47,7 +47,6 @@ func isKnownProviderEmbed(_ url: URL) -> Bool {
     return ["kodik.info", "kodik.biz", "video.sibnet.ru", "alloha.yani.tv",
             "aniboom.one", "aniboom.tv"].contains(host)
 }
-}
 
 func isAnimeGoProviderPage(_ url: URL) -> Bool {
     isAnimeGoWebsiteOrigin(url) &&
