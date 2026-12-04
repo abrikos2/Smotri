@@ -25,6 +25,15 @@ struct CatalogMatchingTests {
         #expect(!matches(release(year: 2023, english: "Other transliteration", shikimoriID: nil), title))
     }
 
+    @Test func externalMatchRequiresSameTitleAndYear() throws {
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Восхождение в тени!","year":2022}"#.utf8))
+        let exact = AnimeGoTitle(path: "/anime/test-1", title: "Восхождение в тени", english: nil, year: 2022, posterURL: nil)
+        let sequel = AnimeGoTitle(path: "/anime/test-2", title: "Восхождение в тени 2", english: nil, year: 2023, posterURL: nil)
+        #expect(matchesExternalTitles(exact, yummy))
+        #expect(!matchesExternalTitles(sequel, yummy))
+        #expect(uniqueMatch([exact, exact], where: { matchesExternalTitles($0, yummy) }) == nil)
+    }
+
     @Test func matchesYummyOnlyByKnownShikimoriID() throws {
         let data = Data(#"{"anime_id":42,"anime_url":"sample","title":"Тайтл","year":2024,"remote_ids":{"shikimori_id":123}}"#.utf8)
         let yummy = try JSONDecoder().decode(YummyTitle.self, from: data)
@@ -121,6 +130,8 @@ struct CatalogMatchingTests {
         let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(json.utf8))
         #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "anistar", episode: 2) == "456")
         #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "Missing", episode: 1) == nil)
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "АниСтар", episode: 2) == "456")
+        #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "АниСтар", episode: 3) == nil)
         let ambiguousJSON = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"AniStar","episode":1},{"vkId":"456","voiceStudio":"AniStar","episode":1}]}"#
         let ambiguous = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(ambiguousJSON.utf8))
         #expect(CVHPlaybackAPI.videoID(in: ambiguous, studio: "AniStar", episode: 1) == nil)

@@ -101,28 +101,34 @@ enum CVHPlaybackAPI {
                                   .init(name: "ep", value: String(episode))]
         guard let playlistURL = components?.url else { throw URLError(.badURL) }
         let playlist: Playlist = try await request(playlistURL, referer: embedURL)
-        guard let videoID = videoID(in: playlist, studio: studio, episode: episode), !playlist.vt.isEmpty else {
-            let count = playlist.items.filter { $0.episode == episode && $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame }.count
-            print("CVH: matching episode and studio entries: \(count), playlist entries: \(playlist.items.count)")
-            throw URLError(.resourceUnavailable)
+        guard !playlist.vt.isEmpty else { throw NSError(domain: "CVH.Playlist.MissingToken", code: 1) }
+        guard let videoID = videoID(in: playlist, studio: studio, episode: episode) else {
+            throw NSError(domain: "CVH.Playlist.NoUniqueEpisodeStudio", code: 2)
         }
         var videoURL = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/video/\(videoID)")
         videoURL?.queryItems = [.init(name: "vt", value: playlist.vt)]
         guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
         let video: Video = try await request(endpoint, referer: embedURL)
-        guard video.status == "STATUS_OK", let raw = video.sources?.hlsUrl,
-              let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
+        guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
+        guard let raw = video.sources?.hlsUrl, !raw.isEmpty else {
+            throw NSError(domain: "CVH.Video.MissingHLS", code: 4)
+        }
+        guard let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
               let host = stream.host?.lowercased(),
               host.hasSuffix(".vkuser.net") || host.hasSuffix(".okcdn.ru") else {
-            throw URLError(.resourceUnavailable)
+            throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5)
         }
         return stream
     }
 
     static func videoID(in playlist: Playlist, studio: String, episode: Int) -> String? {
-        let matches = playlist.items.filter {
-            $0.episode == episode && $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame
-        }
+        let items = playlist.items.filter { $0.episode == episode }
+        let exact = items.filter { $0.voiceStudio?.caseInsensitiveCompare(studio) == .orderedSame }
+        let matches: [Playlist.Item]
+        if !exact.isEmpty { matches = exact }
+        else if let key = dubbingIdentity(studio) {
+            matches = items.filter { $0.voiceStudio.flatMap(dubbingIdentity) == key }
+        } else { return nil }
         guard matches.count == 1, let id = matches.first?.vkId,
               !id.isEmpty, id.allSatisfy(\.isNumber) else { return nil }
         return id
@@ -142,6 +148,28 @@ enum CVHPlaybackAPI {
 }
 
 enum AniAPI {
+    /// Quick search is fuzzy and limited. If it misses an exact title, also
+    /// ask the documented paginated catalog search, without assuming the first hit is correct.
+    static func searchReleases(_ query: String) async throws -> [Release] {
+        let quick: [Release]
+        do { quick = try await fetch("/app/search/releases", query: [.init(name: "query", value: query)]) }
+        catch {
+            try Task.checkCancellation()
+            // Only use the catalog for a metadata search; do not retry an access denial.
+            let error = error as NSError
+            if error.domain == "AniLiberty.HTTP", [401, 403, 429, 451].contains(error.code) { throw error }
+            let catalog: FavoritesPage = try await fetch("/anime/catalog/releases",
+                query: [.init(name: "f[search]", value: query), .init(name: "limit", value: "30")])
+            return catalog.data
+        }
+        if quick.contains(where: { titleSearchScore(query: query, names: $0.searchNames) == 10000 }) { return quick }
+        let catalog: FavoritesPage? = try? await fetch("/anime/catalog/releases",
+            query: [.init(name: "f[search]", value: query), .init(name: "limit", value: "30")])
+        try Task.checkCancellation()
+        var ids = Set<Int>()
+        return (quick + (catalog?.data ?? [])).filter { ids.insert($0.id).inserted }
+    }
+
     static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
         var components = URLComponents(string: "https://api.anilibria.app/api/v1" + path)
         components?.queryItems = query.isEmpty ? nil : query

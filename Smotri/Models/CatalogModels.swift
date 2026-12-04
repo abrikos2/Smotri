@@ -150,12 +150,13 @@ struct Release: Decodable, Identifiable {
     struct Genre: Decodable { let id: Int?; let name: String }
     struct ReleaseType: Decodable { let value: String?; let description: String? }
     var type: ReleaseType? = nil
+    var alias: String? = nil
     struct LatestEpisode: Decodable { let ordinal: Double? }
     var genres: [Genre]? = nil
     var latestEpisode: LatestEpisode? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, shikimori, name, year, poster, description, episodes, genres, type
+        case id, shikimori, name, year, poster, description, episodes, genres, type, alias
         case latestEpisode = "latest_episode"
     }
 
@@ -361,4 +362,17 @@ struct CatalogFilter: Hashable {
     }
 
     var active: Bool { !genres.isEmpty || fromYear != nil || toYear != nil || popular }
+}
+
+
+extension Release {
+    var searchNames: [String] { [name.main, name.english, alias].compactMap { $0 } }
+}
+
+extension AnimeGoTitle {
+    var searchNames: [String] { [title, english].compactMap { $0 } }
+}
+
+extension YummyTitle {
+    var searchNames: [String] { [title, alias] }
 }

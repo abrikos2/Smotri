@@ -42,6 +42,7 @@ struct AniLibertyView: View {
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     @State private var searchResults: [SearchSuggestion] = []
+    @State private var nativeSearchItems: [Release] = []
     @State private var searching = false
     @State private var catalogReload = 0
     @State private var catalogState = CatalogBrowserState()
@@ -58,14 +59,19 @@ struct AniLibertyView: View {
             UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, onRelatedYummy: { next in
                 autoStart = false
                 route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
-            }, onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
+            }, animeGo: uniqueMatch(animeGo, where: { matchesExternalTitles($0, title) }),
+               liberty: uniqueMatch(nativeSearchItems, where: { matchesYummy($0, title) }),
+               onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
             .id("yummy:\(title.id)")
         } else if case let .animeGo(title) = route {
-            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart, onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
+            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart,
+                                    yummy: uniqueMatch(yummyItems, where: { matchesExternalTitles(title, $0) }),
+                                    liberty: uniqueMatch(nativeSearchItems, where: { matches($0, title) }),
+                                    onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
                 .id(title.id)
         } else if case let .release(selected) = route {
-            ReleaseDetailView(release: selected, animeGo: animeGo.first { matches(selected, $0) },
-                              yummyTitle: yummyItems.first { matchesYummy(selected, $0) },
+            ReleaseDetailView(release: selected, animeGo: uniqueMatch(animeGo, where: { matches(selected, $0) }),
+                              yummyTitle: uniqueMatch(yummyItems, where: { matchesYummy(selected, $0) }),
                               autoStart: autoStart,
                               onLibraryPage: navigateFromPlayer,
                               onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
@@ -222,6 +228,8 @@ struct AniLibertyView: View {
                                 }
                             }
                             Spacer(minLength: 0)
+                            Text(result.provider.rawValue)
+                                .font(.system(size: 11)).foregroundStyle(SmotriTheme.muted)
                         }
                         .padding(.horizontal, 16).frame(height: 64)
                         .contentShape(Rectangle())
@@ -252,16 +260,25 @@ struct AniLibertyView: View {
         async let liberty = loadLiberty(term)
         async let go = loadAnimeGo(term)
         async let yummyResult = loadYummy(term)
-        let native = (try? await liberty.get()) ?? []
+        let (first, second, third) = await (liberty, go, yummyResult)
         guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        searchResults = native.map(SearchSuggestion.liberty)
-        let (second, third) = await (go, yummyResult)
-        guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        nativeSearchItems = (try? first.get()) ?? []
         animeGo = (try? second.get()) ?? []
         yummyItems = (try? third.get()) ?? []
-        searchResults = native.map(SearchSuggestion.liberty)
-            + yummyItems.filter { item in !native.contains { matchesYummy($0, item) } }.map(SearchSuggestion.yummy)
-            + animeGo.filter { item in !native.contains { matches($0, item) } }.map(SearchSuggestion.animeGo)
+        // Keep individual provider entries selectable. Only confirmed matches
+        // are unified by the player; a fuzzy search score is never a merge key.
+        let all = nativeSearchItems.map(SearchSuggestion.liberty)
+            + yummyItems.map(SearchSuggestion.yummy)
+            + animeGo.map(SearchSuggestion.animeGo)
+        var seen = Set<String>()
+        searchResults = all.filter { seen.insert($0.id).inserted }.enumerated().sorted { lhs, rhs in
+            let a = lhs.element, b = rhs.element
+            let first = titleSearchScore(query: term, names: a.names)
+            let second = titleSearchScore(query: term, names: b.names)
+            if first != second { return first > second }
+            if a.provider.priority != b.provider.priority { return a.provider.priority < b.provider.priority }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
         searching = false
     }
 
@@ -344,7 +361,7 @@ struct AniLibertyView: View {
             if query.isEmpty {
                 values = try await AniAPI.fetch("/anime/releases/latest", query: [.init(name: "limit", value: "30")])
             } else {
-                values = try await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: query)])
+                values = try await AniAPI.searchReleases(query)
             }
             return .success(values)
         } catch { return .failure(error) }
@@ -371,6 +388,22 @@ private enum SearchSuggestion: Identifiable {
         case .yummy(let value): "yummy:\(value.id)"
         }
     }
+    var names: [String] {
+        switch self {
+        case .liberty(let value): value.searchNames
+        case .animeGo(let value): value.searchNames
+        case .yummy(let value): value.searchNames
+        }
+    }
+
+    var provider: PlaybackProviderID {
+        switch self {
+        case .liberty: .aniLiberty
+        case .animeGo: .animeGo
+        case .yummy: .yummy
+        }
+    }
+
     var presentation: TitlePresentation {
         switch self {
         case .liberty(let value): TitlePresentation(value)

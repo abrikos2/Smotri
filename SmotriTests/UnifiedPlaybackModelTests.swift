@@ -102,6 +102,20 @@ struct UnifiedPlaybackModelTests {
         #expect(!BackSwipeHandler.qualifies(horizontal: -90, vertical: 0, horizontalScrollView: false))
     }
 
+    @Test func searchRelevancePrefersExactTitleAcrossProviders() {
+        let query = "Восхождение в тени"
+        let exact = titleSearchScore(query: query, names: ["Восхождение в тени!"])
+        let sequel = titleSearchScore(query: query, names: ["Восхождение в тени! 2"])
+        let spinOff = titleSearchScore(query: query, names: ["Восхождение в тени: Мини-аниме!"])
+        let unrelated = titleSearchScore(query: query, names: ["Охотник"])
+        #expect(exact == 10000)
+        #expect(exact > sequel)
+        #expect(exact > spinOff)
+        #expect(sequel > unrelated)
+        #expect(titleSearchScore(query: "Kage no Jitsuryokusha ni Naritakute", names: ["Восхождение в тени!", "Kage no Jitsuryokusha ni Naritakute!"]) == 10000)
+        #expect(titleSearchScore(query: "Восхождение в тени 2", names: ["Восхождение в тени! 2"]) > titleSearchScore(query: "Восхождение в тени 2", names: ["Восхождение в тени!"]))
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

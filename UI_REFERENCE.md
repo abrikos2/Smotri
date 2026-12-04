@@ -47,3 +47,10 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Catalog state persists across detail navigation; autocomplete results are rendered at the root overlay for reliable selection. Initial native stream verification now also checks advancing playback; retry refreshes provider data and stream links, and runtime failure-to-end notifications trigger fallback.
 
 - Retry bypasses cached AniLiberty detail responses, uses refreshed metadata for cross-provider matching, retains playback position, and reports sanitized per-variant error domain/code without temporary stream URLs. Exact localized title and year provide a conservative alternate AnimeGo match. Added deterministic stale-link refresh regression test.
+
+## Search relevance and source discovery
+
+- Global autocomplete ranks all three providers by normalized exact title/alias, prefix, substring, word coverage and edit-distance similarity, with native provider priority only as a tie-breaker. Provider labels are shown and individual results remain selectable. Fuzzy search scores never authorize playback merges.
+- Quick AniLiberty search falls back to documented catalog metadata search if no exact match is found. Confirmed hints, exact title/year and alias/year matching help identify correct releases; AnimeGo and YummyAnime can match directly without an AniLiberty intermediary. Ambiguous matches remain unmerged.
+- CVH distinguishes missing token, ambiguous/missing episode-studio, unavailable video, missing HLS and unsupported stream host; canonical studio aliases are used only when an exact match is absent and the candidate is unique. No new stream hosts or access bypasses are introduced.
+- Public AniLiberty web page lists the 2022 release of Восхождение в тени, but real API/video access was not confirmed in the editing environment.

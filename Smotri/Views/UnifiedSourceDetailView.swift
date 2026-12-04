@@ -15,11 +15,13 @@ protocol PlaybackProviding {
 final class CatalogPlaybackProvider: PlaybackProviding {
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
+    private let hintedLiberty: Release?
     private var sources: [(source: CatalogPlaybackSource, episodes: [CatalogEpisode])] = []
 
-    init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil) {
+    init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil) {
         hintedAnimeGo = animeGo
         hintedYummy = yummy
+        hintedLiberty = liberty
     }
 
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
@@ -44,13 +46,27 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         case .aniLiberty(let release):
             liberty = freshLiberty ?? release
         case .animeGo(let title):
-            let candidates: [Release] = (try? await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: title.english ?? title.title)])) ?? []
-            let matchesFound = candidates.filter { matches($0, title) }
-            if matchesFound.count == 1 { liberty = matchesFound.first }
+            if let hintedLiberty, matches(hintedLiberty, title) { liberty = hintedLiberty }
+            else {
+                var candidates = (try? await AniAPI.searchReleases(title.title)) ?? []
+                if let english = title.english, candidates.filter({ matches($0, title) }).isEmpty {
+                    try Task.checkCancellation()
+                    candidates += (try? await AniAPI.searchReleases(english)) ?? []
+                }
+                var seen = Set<Int>()
+                liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matches($0, title) })
+            }
         case .yummy(let title):
-            let candidates: [Release] = (try? await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: title.title)])) ?? []
-            let matchesFound = candidates.filter { matchesYummy($0, title) }
-            if matchesFound.count == 1 { liberty = matchesFound.first }
+            if let hintedLiberty, matchesYummy(hintedLiberty, title) { liberty = hintedLiberty }
+            else {
+                var candidates = (try? await AniAPI.searchReleases(title.title)) ?? []
+                if candidates.filter({ matchesYummy($0, title) }).isEmpty {
+                    try Task.checkCancellation()
+                    candidates += (try? await AniAPI.searchReleases(title.alias)) ?? []
+                }
+                var seen = Set<Int>()
+                liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matchesYummy($0, title) })
+            }
         }
         try Task.checkCancellation()
         var additional: [CatalogPlaybackSource] = []
@@ -84,6 +100,33 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                     if found.count == 1, let title = found.first { additional.append(.yummy(title)) }
                 }
             }
+        }
+        // External sources can be matched directly if AniLiberty has no
+        // confirmed counterpart. Never require AniLiberty as a bridge.
+        switch source {
+        case .yummy(let title):
+            if !additional.contains(where: { if case .animeGo = $0 { return true }; return false }) {
+                if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) {
+                    additional.append(.animeGo(hintedAnimeGo))
+                } else {
+                    let candidates = (try? await AnimeGoSearch.search(title.title)) ?? []
+                    if let match = uniqueMatch(candidates, where: { matchesExternalTitles($0, title) }) {
+                        additional.append(.animeGo(match))
+                    }
+                }
+            }
+        case .animeGo(let title):
+            if YummyAnime.shared.hasKey, !additional.contains(where: { if case .yummy = $0 { return true }; return false }) {
+                if let hintedYummy, matchesExternalTitles(title, hintedYummy) {
+                    additional.append(.yummy(hintedYummy))
+                } else {
+                    let candidates = (try? await YummyAnime.shared.search(title.title)) ?? []
+                    if let match = uniqueMatch(candidates, where: { matchesExternalTitles(title, $0) }) {
+                        additional.append(.yummy(match))
+                    }
+                }
+            }
+        case .aniLiberty: break
         }
         var merged = primary
         for candidate in additional {
@@ -492,9 +535,9 @@ struct UnifiedSourceDetailView: View {
     @State private var relatedError: String?
 
     init(source: CatalogPlaybackSource, autoStart: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
-         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
+         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
          onBack: @escaping () -> Void) {
-        _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy)))
+        _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty)))
         self.onLibraryPage = onLibraryPage
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
