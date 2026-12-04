@@ -8,10 +8,12 @@ protocol PlaybackProviding {
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     var discoveryDiagnostics: [String] { get }
+    var yummyWebsiteURL: URL? { get }
 }
 
 extension PlaybackProviding {
     var discoveryDiagnostics: [String] { [] }
+    var yummyWebsiteURL: URL? { nil }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
@@ -25,6 +27,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let loadEpisodes: @MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode]
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
+    private(set) var yummyWebsiteURL: URL?
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
          loadEpisodes: (@MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode])? = nil,
@@ -70,6 +73,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
         discoveryDiagnostics = []
+        yummyWebsiteURL = nil
+        if case .yummy(let title) = source { yummyWebsiteURL = title.pageURL }
         var primaryError: Error?
         let primary: [CatalogEpisode]
         do {
@@ -184,6 +189,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var merged = primary
         for candidate in additional {
             try Task.checkCancellation()
+            if case .yummy(let title) = candidate { yummyWebsiteURL = title.pageURL }
             do {
                 let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
@@ -286,8 +292,15 @@ final class PlaybackSession {
     }
 
     var yummyPageURL: URL? {
-        guard case .yummy(let title) = source else { return nil }
-        return title.pageURL
+        if case .yummy(let title) = source { return title.pageURL }
+        return provider.yummyWebsiteURL
+    }
+
+    var playbackErrorSummary: String? {
+        guard let error else { return nil }
+        return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics,
+                                      webPlayers: selectedEpisode?.webPlayerLabels ?? [],
+                                      hasWebsite: yummyPageURL != nil)
     }
 
     var bookmark: BookmarkTitle {
@@ -376,7 +389,7 @@ final class PlaybackSession {
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true)
             } else {
-                error = "Для этой серии нет доступных вариантов воспроизведения."
+                error = "Для этой серии нет доступных вариантов нативного воспроизведения."
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -437,11 +450,9 @@ final class PlaybackSession {
             if let match = refreshed.first(where: { $0.number == episode.number }) {
                 let freshOptions = try await provider.options(for: match, source: source)
                 guard requestID == current, !Task.isCancelled else { return }
-                if !freshOptions.isEmpty {
-                    episodes = refreshed
-                    selectedEpisode = match
-                    options = orderedPlaybackOptions(freshOptions)
-                }
+                episodes = refreshed
+                selectedEpisode = match
+                options = orderedPlaybackOptions(freshOptions)
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -641,6 +652,10 @@ struct UnifiedSourceDetailView: View {
                                     .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.episodes.isEmpty)
                                 Text("\(session.episodes.count) эпизодов").foregroundStyle(.secondary)
+                                if let url = session.yummyPageURL {
+                                    Link(destination: url) { Label("YummyAnime в браузере", systemImage: "safari") }
+                                        .buttonStyle(LibrixButtonStyle())
+                                }
                             }
                             if let onRelatedRelease, !relatedReleases.isEmpty {
                                 Text("Связанные релизы").font(.headline)
@@ -792,6 +807,9 @@ private struct UnifiedPlaybackView: View {
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
                             notice: session.playbackNotice,
+                            errorSummary: session.playbackErrorSummary,
+                            websiteURL: session.yummyPageURL,
+                            webPlayerLabels: session.selectedEpisode?.webPlayerLabels ?? [],
                             onRetry: { Task { await session.retryUnavailable() } },
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
@@ -811,6 +829,10 @@ private struct UnifiedPlaybackView: View {
                         Label(group.name + " — недоступна", systemImage: "exclamationmark.triangle")
                     }
                 }
+                if let url = session.yummyPageURL {
+                    Divider()
+                    Link("Открыть YummyAnime в браузере", destination: url)
+                }
                 if !session.failedOptionIDs.isEmpty {
                     Divider()
                     Button("Повторить проверку") { Task { await session.retryUnavailable() } }
@@ -820,7 +842,7 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty)
+            .disabled(session.options.isEmpty && session.yummyPageURL == nil)
             Menu {
                 let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? session.options
                 ForEach(variants) { option in

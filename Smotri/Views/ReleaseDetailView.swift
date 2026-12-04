@@ -45,7 +45,10 @@ struct UnifiedEpisodeList: View {
                                             Text("\(quality)p").font(.system(size: 11, weight: .medium))
                                                 .foregroundStyle(.secondary)
                                         }
-                                        if qualities.isEmpty { Text("Авто").font(.caption).foregroundStyle(.secondary) }
+                                        if qualities.isEmpty {
+                                            Text(episode.options.isEmpty && !episode.webPlayerLabels.isEmpty ? "На сайте" : "Авто")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                                 Spacer()

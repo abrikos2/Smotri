@@ -167,6 +167,9 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var title: String = ""
     var posterURL: URL? = nil
     var notice: String? = nil
+    var errorSummary: String? = nil
+    var websiteURL: URL? = nil
+    var webPlayerLabels: [String] = []
     var onRetry: (() -> Void)? = nil
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
@@ -186,6 +189,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var feedbackIcon: String?
     @State private var feedbackTask: Task<Void, Never>?
     @State private var speedMenu = false
+    @State private var showsDiagnostics = false
     @State private var pipController: AVPictureInPictureController?
     @State private var pipPossible = false
 
@@ -210,11 +214,45 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 ContentUnavailableView {
                     Label("Не удалось открыть видео", systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(error)
+                    Text(errorSummary ?? "Сейчас ни один нативный поток не доступен.")
+                        .frame(maxWidth: 480)
                 } actions: {
-                    if let onRetry { Button("Повторить проверку", action: onRetry) }
+                    VStack(spacing: 10) {
+                        if let websiteURL {
+                            Link(destination: websiteURL) {
+                                Label("Открыть YummyAnime в браузере", systemImage: "safari")
+                            }
+                            .buttonStyle(LibrixButtonStyle())
+                            if !webPlayerLabels.isEmpty {
+                                Text("Веб-варианты: " + webPlayerLabels.joined(separator: " · "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(3).frame(maxWidth: 480)
+                            }
+                            Text("Выбери серию и озвучку на сайте. Прогресс браузера не синхронизируется.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .frame(maxWidth: 440)
+                        }
+                        if let onRetry { Button("Повторить проверку", action: onRetry) }
+                        Button("Диагностика") { showsDiagnostics = true }
+                            .popover(isPresented: $showsDiagnostics) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("Диагностика воспроизведения").font(.headline)
+                                    ScrollView { Text(error).font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                                    HStack {
+                                        Button("Копировать") {
+                                            NSPasteboard.general.clearContents()
+                                            NSPasteboard.general.setString(error, forType: .string)
+                                        }
+                                        Spacer()
+                                        Button("Закрыть") { showsDiagnostics = false }
+                                    }
+                                }.padding(16).frame(width: 440, height: 300)
+                            }
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: error) { _, _ in showsDiagnostics = false }
             } else if player.currentItem == nil {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

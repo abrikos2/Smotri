@@ -27,7 +27,11 @@ struct YummyTitle: Decodable, Identifiable {
         case remoteIDs = "remote_ids"
     }
     var posterURL: URL? { yummyHTTPSURL(poster?.medium ?? poster?.fullsize) }
-    var pageURL: URL? { URL(string: "https://old.yummyani.me/catalog/item/" + alias) }
+    var pageURL: URL? {
+        guard !alias.isEmpty, alias.count <= 250,
+              alias.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*$", options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://old.yummyani.me/catalog/item/" + alias)
+    }
 }
 
 struct YummyListItem: Decodable {
@@ -81,6 +85,11 @@ struct YummyVideo: Decodable, Identifiable {
     }
     var url: URL? { yummyHTTPSURL(iframeURL) }
 
+    var webPlayerLabel: String? {
+        guard url != nil, playbackOption == nil else { return nil }
+        return name.isEmpty ? "Веб-плеер YummyAnime" : name
+    }
+
     var playbackOption: PlaybackOption? {
         guard let url, url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" else { return nil }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
@@ -92,7 +101,9 @@ func yummyCatalogEpisodes(_ videos: [YummyVideo]) -> [CatalogEpisode] {
     let numbered = videos.compactMap { video in video.episode.map { ($0, video) } }
     let grouped = Dictionary(grouping: numbered, by: \.0)
     return grouped.keys.sorted().map { number in
-        CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number),
-                       options: orderedPlaybackOptions(grouped[number, default: []].compactMap { $0.1.playbackOption }))
-    }.filter { !$0.options.isEmpty }
+        let entries = grouped[number, default: []].map(\.1)
+        return CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number),
+                       options: orderedPlaybackOptions(entries.compactMap(\.playbackOption)),
+                       webPlayerLabels: Array(Set(entries.compactMap(\.webPlayerLabel))).sorted())
+    }.filter { !$0.options.isEmpty || !$0.webPlayerLabels.isEmpty }
 }

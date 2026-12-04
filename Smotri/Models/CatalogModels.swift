@@ -78,6 +78,9 @@ struct CatalogEpisode: Identifiable, Equatable {
     var displayTitle: String { episodeDisplayTitle(number) }
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
+    // Browser-only entries are not native stream candidates. Retain their labels
+    // so the UI can explain why a provider offers more players than AVPlayer.
+    var webPlayerLabels: [String] = []
 }
 
 /// Merge only episodes from titles already established to be the same release.
@@ -89,7 +92,8 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             var knownIDs = Set(current.options.map(\.id))
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
-                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending)
+                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
+                                           webPlayerLabels: Array(Set(current.webPlayerLabels + episode.webPlayerLabels)).sorted())
         } else {
             result.append(episode)
         }
@@ -390,4 +394,22 @@ extension AnimeGoTitle {
 
 extension YummyTitle {
     var searchNames: [String] { [title, alias] }
+}
+
+/// User-facing summary never asserts a region restriction from a generic 404.
+func playbackFailureSummary(error: String, diagnostics: [String], webPlayers: [String], hasWebsite: Bool) -> String {
+    let details = ([error] + diagnostics).joined(separator: "\n")
+    if details.contains("AniLiberty.RegionUnavailable") {
+        return "AniLiberty сообщает, что релиз недоступен в текущем регионе."
+    }
+    if details.contains("AniLiberty.CopyrightUnavailable") {
+        return "AniLiberty сообщает об ограничении правообладателя."
+    }
+    if details.contains("AniLiberty.HTTP (404)") || details.contains("AniLiberty: точное соответствие релиза не найдено") {
+        return "AniLiberty не предоставил этот релиз. Доступность может зависеть от региона или каталога. Другие нативные потоки не открылись."
+    }
+    if !webPlayers.isEmpty && hasWebsite {
+        return "Серия доступна в каталоге веб-плееров YummyAnime, но совместимый нативный поток не найден."
+    }
+    return "Не удалось открыть нативные потоки. Проверь подключение или выбери другой доступный вариант."
 }

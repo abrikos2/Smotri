@@ -222,6 +222,34 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func retainsBrowserOnlyEpisodesWithoutCreatingFakeNativeStreams() throws {
+        let json = #"[{"video_id":1,"number":"1","iframe_url":"https://player.example.test/1","data":{"dubbing":"AniLibria","player":"Kodik"}},{"video_id":2,"number":"2","iframe_url":"https://ru.yummyani.me/iframeCVH.html?episode=2","data":{"dubbing":"AniLibria","player":"CVH"}}]"#
+        let videos = try JSONDecoder().decode([YummyVideo].self, from: Data(json.utf8))
+        let episodes = yummyCatalogEpisodes(videos)
+        #expect(episodes.map(\.number) == [1, 2])
+        #expect(episodes.first?.options.isEmpty == true)
+        #expect(episodes.first?.webPlayerLabels == ["AniLibria · Kodik"])
+        #expect(episodes.last?.options.count == 1)
+        let native = CatalogEpisode(id: "native", number: 1, options: [])
+        #expect(mergeCatalogEpisodes(primary: [native], additional: episodes).first?.webPlayerLabels == ["AniLibria · Kodik"])
+    }
+
+    @Test func browserFallbackUsesOnlyProviderTitlePage() throws {
+        let good = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"voshozhdenie-v-teni-2026-12-03","title":"Test"}"#.utf8))
+        #expect(good.pageURL?.absoluteString == "https://old.yummyani.me/catalog/item/voshozhdenie-v-teni-2026-12-03")
+        let bad = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"../other?token=secret","title":"Test"}"#.utf8))
+        #expect(bad.pageURL == nil)
+    }
+
+    @Test func availabilitySummaryDistinguishesConfirmedRestrictionFrom404() {
+        let missing = playbackFailureSummary(error: "AniLiberty.HTTP (404)", diagnostics: [], webPlayers: [], hasWebsite: false)
+        #expect(missing.contains("может"))
+        let restricted = playbackFailureSummary(error: "error", diagnostics: ["AniLiberty.RegionUnavailable (1)"], webPlayers: [], hasWebsite: false)
+        #expect(restricted.contains("сообщает"))
+        let web = playbackFailureSummary(error: "CVH.Playlist.NoUniqueEpisodeStudio (2)", diagnostics: [], webPlayers: ["Kodik"], hasWebsite: true)
+        #expect(web.contains("веб-плееров"))
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
