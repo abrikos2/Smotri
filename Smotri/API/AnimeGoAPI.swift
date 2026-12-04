@@ -59,7 +59,7 @@ enum AnimeGoAPI {
                   let url = URL(string: raw.hasPrefix("//") ? "https:" + raw : raw),
                   url.scheme == "https",
                   ["aniboom.one", "aniboom.tv"].contains(url.host ?? ""),
-                  seen.insert(name).inserted else { return nil }
+                  seen.insert(name + "|" + url.absoluteString).inserted else { return nil }
             return AnimeGoVoice(name: name, embedURL: url)
         }
     }

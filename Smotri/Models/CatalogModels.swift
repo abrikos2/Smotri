@@ -24,18 +24,33 @@ struct PlaybackOption: Identifiable, Equatable {
 }
 
 /// Compare studio names conservatively; player names and quality are not studios.
+private func cleanedDubbingName(_ label: String) -> String {
+    var name = (label.components(separatedBy: " · ").first ?? label)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    name = name.replacingOccurrences(of: #"(?i)^\s*(?:озвучка|озвучивание|студия озвучки|dubbing)\s*[:–—-]?\s+"#, with: "", options: .regularExpression)
+    name = name.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    return name.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 func dubbingDisplayName(_ label: String) -> String {
-    label.components(separatedBy: " · ").first ?? label
+    let name = cleanedDubbingName(label)
+    let key = String(name.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    let aliases: [String: String] = [
+        "anilibria": "AniLiberty", "aniliberty": "AniLiberty", "анилибрия": "AniLiberty", "анилиберти": "AniLiberty",
+        "anistar": "AniStar", "анистар": "AniStar", "anidub": "AniDUB", "анидаб": "AniDUB",
+        "anifilm": "AniFilm", "анифильм": "AniFilm", "animevost": "AnimeVost", "анимевост": "AnimeVost",
+        "studio band": "Studio Band", "studioband": "Studio Band", "shiza project": "SHIZA Project",
+        "shizaproject": "SHIZA Project", "shiza": "SHIZA Project", "dreamcast": "Dream Cast",
+        "субтитры": "Субтитры", "subtitles": "Субтитры"
+    ]
+    if let canonical = aliases[key] { return canonical }
+    return name.isEmpty || ["озвучка", "dubbing", "плеер", "cvh"].contains(key) ? "Неизвестная озвучка" : name
 }
 
 func dubbingIdentity(_ label: String) -> String? {
     let name = dubbingDisplayName(label)
-    var key = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    if key.hasPrefix("озвучка ") { key.removeFirst("озвучка ".count) }
-    key = String(key.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
-    guard !key.isEmpty, key != "озвучка" else { return nil }
-    if ["anilibria", "aniliberty", "анилибрия", "анилиберти"].contains(key) { return "aniliberty" }
-    return key
+    guard name != "Неизвестная озвучка" else { return nil }
+    return String(name.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
 }
 
 func uniqueDubbingOptions(_ options: [PlaybackOption], excluding labels: [String] = []) -> [PlaybackOption] {
@@ -308,5 +323,18 @@ func playbackVoiceGroups(_ options: [PlaybackOption]) -> [PlaybackVoiceGroup] {
     return keys.compactMap { key in
         guard let variants = grouped[key], let first = variants.first else { return nil }
         return PlaybackVoiceGroup(id: key, name: first.studio, variants: variants)
+    }
+}
+
+
+/// Failed variants are scoped to the current episode and never persisted.
+func playbackCandidates(preferred: PlaybackOption, options: [PlaybackOption],
+                        failedIDs: Set<String>, allowOtherVoices: Bool) -> [PlaybackOption] {
+    let ordered = orderedPlaybackOptions(options)
+    let same = ordered.filter { $0.voiceKey == preferred.voiceKey }
+    let rest = allowOtherVoices ? ordered.filter { $0.voiceKey != preferred.voiceKey } : []
+    var seen = Set<String>()
+    return ([preferred] + same + rest).filter {
+        !failedIDs.contains($0.id) && seen.insert($0.id).inserted
     }
 }

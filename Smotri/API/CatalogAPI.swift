@@ -12,7 +12,8 @@ enum CatalogPlaybackAPI {
         switch source {
         case .aniLiberty(let release):
             let detail: Release
-            if release.episodes != nil {
+            if let episodes = release.episodes, !episodes.isEmpty,
+               episodes.allSatisfy({ !$0.streams.isEmpty }) {
                 detail = release
             } else {
                 detail = try await AniAPI.fetch("/anime/releases/\(release.id)")

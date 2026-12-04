@@ -75,6 +75,19 @@ struct UnifiedPlaybackModelTests {
         #expect(SmotriTheme.playbackValue(-0.2, maximum: 200) == 0)
     }
 
+    @Test func canonicalStudioLabelsAndFallbackPolicy() throws {
+        #expect(dubbingDisplayName("Озвучка AniLibria · Плеер CVH") == "AniLiberty")
+        #expect(dubbingDisplayName("озвучка:  АниСтар") == "AniStar")
+        #expect(dubbingDisplayName(" ANIDUB ") == "AniDUB")
+        #expect(dubbingDisplayName("Другая студия · Плеер CVH") == "Другая студия")
+        let url = try #require(URL(string: "https://example.test/video.m3u8"))
+        let a = PlaybackOption(id: "aniliberty:a", source: "AniLiberty", label: "1080p", location: .direct(url))
+        let b = PlaybackOption(id: "aniliberty:b", source: "AniLiberty", label: "720p", location: .direct(url))
+        let c = PlaybackOption(id: "animego:c", source: "AnimeGo", label: "AniStar", location: .direct(url))
+        #expect(playbackCandidates(preferred: a, options: [a,b,c], failedIDs: [a.id], allowOtherVoices: true) == [b,c])
+        #expect(playbackCandidates(preferred: a, options: [a,b,c], failedIDs: [a.id], allowOtherVoices: false) == [b])
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

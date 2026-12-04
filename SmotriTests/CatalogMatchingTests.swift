@@ -149,9 +149,33 @@ struct PlaybackSessionTests {
         #expect(session.showingPlayer)
         #expect(session.embeddedURL == nil)
         #expect(session.error != nil)
+        #expect(session.failedOptionIDs == [option.id])
         #expect(history.entries.isEmpty)
         session.closePlayer()
         #expect(!session.showingPlayer)
         #expect(session.embeddedURL == nil)
+    }
+}
+
+
+@MainActor
+struct PlaybackFallbackTests {
+    @Test func fallsBackToWorkingQualityAndMarksFailedOption() async throws {
+        let bad = PlaybackOption(id: "aniliberty:bad", source: "AniLiberty", label: "1080p", location: .direct(URL(string: "https://example.test/bad")!))
+        let good = PlaybackOption(id: "aniliberty:good", source: "AniLiberty", label: "720p", location: .direct(URL(string: "https://example.test/good")!))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [bad, good])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
+            if url.lastPathComponent == "bad" { throw URLError(.resourceUnavailable) }
+        })
+        await session.load()
+        await session.open(episode)
+        #expect(session.selectedOption == good)
+        #expect(session.failedOptionIDs == [bad.id])
+        #expect(session.verifiedOptionIDs == [good.id])
+        #expect(session.error == nil)
+        #expect(session.playbackNotice != nil)
+        session.closePlayer()
     }
 }

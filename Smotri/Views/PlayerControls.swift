@@ -11,7 +11,7 @@ enum DirectPlaybackPreparation {
         for _ in 0..<120 {
             try Task.checkCancellation()
             guard player.currentItem === item else { throw CancellationError() }
-            if item.status == .failed { throw URLError(.cannotDecodeContentData) }
+            if item.status == .failed { throw item.error ?? URLError(.cannotDecodeContentData) }
             if item.status == .readyToPlay {
                 if position.isFinite, position > 0 {
                     await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
@@ -152,6 +152,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var selectedEpisodeID: String? = nil
     var title: String = ""
     var posterURL: URL? = nil
+    var notice: String? = nil
+    var onRetry: (() -> Void)? = nil
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
     let onBack: () -> Void
@@ -191,8 +193,14 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             if loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error {
-                ContentUnavailableView("Не удалось открыть видео", systemImage: "exclamationmark.triangle", description: Text(error))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("Не удалось открыть видео", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    if let onRetry { Button("Повторить проверку", action: onRetry) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if player.currentItem == nil {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -208,6 +216,10 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             }
             if showToolbar || showsEpisodes || player.currentItem == nil || loading {
                 VStack(spacing: 8) {
+                    if let notice {
+                        Text(notice).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(.system(size: 16, weight: .bold)).lineLimit(1)
