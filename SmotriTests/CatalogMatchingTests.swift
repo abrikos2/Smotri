@@ -358,6 +358,37 @@ struct PlaybackSessionTests {
         }
     }
 
+    @Test func kodikIdentifiesProviderErrorPagesWithoutTryingToResolveMedia() throws {
+        let embed = try #require(URL(string: "https://kodikplayer.com/seria/1/example/720p"))
+        let cases = [
+            ("<div>Извините, но данной <b>страницы</b> не существует</div>", "Kodik.PlayerPageNotFound", 404),
+            ("<div>Доступ&nbsp;запрещён</div>", "Kodik.PlayerAccessDenied", 403),
+            ("<html>Unexpected response</html>", "Kodik.PlayerParametersMissing", 11),
+            ("<script>var urlParams = '{bad}';</script>", "Kodik.PlayerParametersInvalid", 12),
+            (#"<script>var urlParams = '{"d":"animego.me"}';</script>"#, "Kodik.PlayerScriptMissing", 13)
+        ]
+        for (html, domain, code) in cases {
+            do {
+                _ = try KodikPlaybackAPI.parsePlayerPage(Data(html.utf8), embed: embed)
+                Issue.record("Expected provider response error")
+            } catch {
+                #expect((error as NSError).domain == domain)
+                #expect((error as NSError).code == code)
+            }
+        }
+    }
+
+    @Test func kodikAcceptsExtraMetadataAndSameOriginScript() throws {
+        let embed = try #require(URL(string: "https://kodikplayer.com/seria/1/example/720p"))
+        let html = #"<script>var urlParams = '{"d":"animego.me","version":2,"flag":true}';</script><script src='https://kodikplayer.com/assets/js/app.player.demo.js?v=2'></script>"#
+        let parsed = try KodikPlaybackAPI.parsePlayerPage(Data(html.utf8), embed: embed)
+        #expect(parsed.parameters["d"] == "animego.me")
+        #expect(parsed.parameters["version"] == nil)
+        #expect(parsed.scriptURL.host == "kodikplayer.com")
+        let foreign = html.replacingOccurrences(of: "https://kodikplayer.com/assets", with: "https://evil.example/assets")
+        #expect(throws: (any Error).self) { try KodikPlaybackAPI.parsePlayerPage(Data(foreign.utf8), embed: embed) }
+    }
+
     @Test func kodikMediaResponseSelectsHighestValidHLS() throws {
         let data = Data(#"{"links":{"1080":[{"src":"https://evil.example/1080.m3u8"}],"720":[{"src":"//cloud.solodcdn.com/720.mp4:hls:manifest.m3u8"}],"360":[{"src":"https://cloud.kodik-storage.com/360.m3u8"}]}}"#.utf8)
         let url = try KodikPlaybackAPI.mediaURL(from: data)
