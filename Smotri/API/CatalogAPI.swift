@@ -58,11 +58,29 @@ enum CatalogPlaybackAPI {
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
         let animeID = try animeGoID(title)
         let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number))
-        return voices.map { voice in
-            PlaybackOption(id: "animego:\(animeID):episode:\(Int(episode.number)):\(voice.id)",
+        return nativeOptions(for: voices, animeID: animeID, episode: Int(episode.number))
+    }
+
+    static func nativeOptions(for voices: [AnimeGoVoice], animeID: String, episode: Int) -> [PlaybackOption] {
+        voices.filter(\.supportsNative).map { voice in
+            PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
                            source: voice.source, label: voice.name,
                            location: .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL)))
         }
+    }
+
+    static func animeGoVoices(for episode: CatalogEpisode, title: AnimeGoTitle) async throws -> [AnimeGoVoice] {
+        guard episode.number.isFinite, episode.number > 0,
+              episode.number.rounded() == episode.number,
+              episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
+        return try await AnimeGoAPI.voices(animeID: animeGoID(title), episode: Int(episode.number))
+    }
+
+    static func animeGoNativeOptions(for voices: [AnimeGoVoice], episode: CatalogEpisode, title: AnimeGoTitle) throws -> [PlaybackOption] {
+        guard episode.number.isFinite, episode.number > 0,
+              episode.number.rounded() == episode.number,
+              episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
+        return nativeOptions(for: voices, animeID: try animeGoID(title), episode: Int(episode.number))
     }
 
     static func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
@@ -493,10 +511,14 @@ enum AnimeGoSearch {
             // this exact path; never attach text from a different result.
             let escaped = NSRegularExpression.escapedPattern(for: path)
             let titleAnchor = capture(#"(?is)(<a\b(?=[^>]*\bhref\s*=\s*["']"# + escaped + #"["'])(?=[^>]*\btitle\s*=)[^>]*>)"#, in: block)
-            guard let title = titleAnchor.flatMap({ capture(#"(?i)\btitle\s*=\s*["']([^"']+)["']"#, in: $0) }),
+            // Prefer visible text in the title container over tooltip attributes.
+            let visible = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bani-grid__item-title\b[^"']*["'][^>]*>\s*<a\b[^>]*>(.*?)</a>"#, in: block)
+                .map { $0.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) }
+            let fallback = titleAnchor.flatMap { capture(#"(?i)\btitle\s*=\s*["']([^"']+)["']"#, in: $0) }
+            guard let title = visible.flatMap({ $0.isEmpty ? nil : $0 }) ?? fallback,
                   !title.isEmpty, seen.insert(path).inserted else { return nil }
             let image = capture(#"(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#, in: block)
-            let english = capture(#"(?is)style\s*=\s*["'][^"']*--lines-to-show\s*:\s*1\s*;?[^"']*["'][^>]*>\s*([^<]+)"#, in: block)
+            let english = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bfw-lighter\b[^"']*["'][^>]*>\s*([^<]+)"#, in: block) ?? capture(#"(?is)style\s*=\s*["'][^"']*--lines-to-show\s*:\s*1\s*;?[^"']*["'][^>]*>\s*([^<]+)"#, in: block)
             let year = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bani-grid__item-genres__link\b[^"']*["'][^>]*>\s*(?:<[^>]+>\s*)*(\d{4})\s*<"#, in: block).flatMap(Int.init)
             return AnimeGoTitle(path: path, title: decode(title),
                                 english: english.map(decode), year: year,

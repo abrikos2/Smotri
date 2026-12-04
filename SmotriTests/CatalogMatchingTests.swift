@@ -32,6 +32,37 @@ struct CatalogMatchingTests {
         #expect(results.last?.year == 2024)
     }
 
+    @Test func animeGoParserPrefersVisibleTitleAndOriginalNameClass() throws {
+        let html = """
+        <div class="ani-grid__item g-col-6">
+          <a href="/anime/sample-42" title="Poster tooltip">Poster</a>
+          <div class="ani-grid__item-title"><a href="/anime/sample-42">Visible <b>Title</b></a></div>
+          <div class="fw-lighter text-muted">Original Name</div>
+          <span class="ani-grid__item-genres__link">2010</span>
+        </div>
+        """
+        let item = try #require(AnimeGoSearch.parseResults(html).first)
+        #expect(item.title == "Visible Title")
+        #expect(item.english == "Original Name")
+        #expect(item.year == 2010)
+    }
+
+    @Test func animeGoKeepsAllAdvertisedVoicesButOnlyResolvesSupportedProviders() throws {
+        let html = """
+        <button data-provider-title='AniBoom' data-player='https://aniboom.one/example' data-translation-title='Studio A'></button>
+        <button data-translation-title="AniDUB" data-player="https://embed.example.test/1" data-provider-title="Other Player"></button>
+        <button data-translation-title="AniDUB" data-player="https://embed.example.test/1" data-provider-title="Other Player"></button>
+        <button data-provider-title="AniBoom" data-player="https://unknown.example.test/1" data-translation-title="Studio B"></button>
+        """
+        let voices = AnimeGoAPI.parseVoices(html)
+        #expect(voices.count == 3)
+        #expect(voices.contains { $0.name == "AniDUB" })
+        #expect(voices.filter(\.supportsNative).count == 1)
+        let options = CatalogPlaybackAPI.nativeOptions(for: voices, animeID: "42", episode: 1)
+        #expect(options.count == 1)
+        #expect(options.first?.label == "Studio A")
+    }
+
     @Test func animeGoParserDoesNotInventMissingYearOrUseNextCardYear() {
         let html = """
         <div class="ani-grid__item g-col-6">

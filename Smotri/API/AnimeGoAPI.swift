@@ -4,7 +4,12 @@ struct AnimeGoVoice: Identifiable, Equatable {
     let name: String
     let embedURL: URL
     var source: String = "AnimeGo"
-    var id: String { source + name + embedURL.absoluteString }
+    var playerName: String = "AniBoom"
+    var supportsNative: Bool {
+        playerName.caseInsensitiveCompare("AniBoom") == .orderedSame &&
+        ["aniboom.one", "aniboom.tv"].contains(embedURL.host?.lowercased() ?? "")
+    }
+    var id: String { source + "|" + name + "|" + playerName + "|" + embedURL.absoluteString }
     var savedName: String { source == "AnimeGo" ? name : source + " · " + name }
 }
 
@@ -49,22 +54,34 @@ enum AnimeGoAPI {
             path = "/player/videos/\(id)"
         }
         let html = try await playerHTML(path)
-        let buttons = captures(#"<button\b([^>]*data-player="[^"]+"[^>]*)>"#, in: html)
+        return parseVoices(html)
+    }
+
+    /// Keep every provider's advertised voice, but don't treat unsupported
+    /// embeds as direct media URLs or route them through AniBoom's resolver.
+    static func parseVoices(_ html: String) -> [AnimeGoVoice] {
+        let buttons = captures(#"(?is)<button\b([^>]*)>"#, in: html)
         var seen = Set<String>()
+        func attribute(_ name: String, _ tag: String) -> String? {
+            first(#"(?i)(?:^|\s)"# + name + #"\s*=\s*["']([^"']+)["']"#, in: tag).map(decode)
+        }
         return buttons.compactMap { parts in
             let tag = parts[0]
-            guard first(#"data-provider-title="([^"]+)""#, in: tag) == "AniBoom",
-                  let name = first(#"data-translation-title="([^"]+)""#, in: tag).map(decode),
-                  let raw = first(#"data-player="([^"]+)""#, in: tag).map(decode),
+            guard let provider = attribute("data-provider-title", tag),
+                  let name = attribute("data-translation-title", tag),
+                  let raw = attribute("data-player", tag),
                   let url = URL(string: raw.hasPrefix("//") ? "https:" + raw : raw),
-                  url.scheme == "https",
-                  ["aniboom.one", "aniboom.tv"].contains(url.host ?? ""),
-                  seen.insert(name + "|" + url.absoluteString).inserted else { return nil }
-            return AnimeGoVoice(name: name, embedURL: url)
+                  url.scheme?.lowercased() == "https", url.host != nil,
+                  url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+                  !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let voice = AnimeGoVoice(name: name, embedURL: url, playerName: provider)
+            return seen.insert(voice.id).inserted ? voice : nil
         }
     }
 
     static func stream(for voice: AnimeGoVoice) async throws -> URL {
+        guard voice.supportsNative else { throw URLError(.unsupportedURL) }
         var request = URLRequest(url: voice.embedURL)
         request.setValue("https://animego.me/", forHTTPHeaderField: "Referer")
         let (data, response) = try await CatalogNetwork.data(for: request)

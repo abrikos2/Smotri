@@ -9,11 +9,15 @@ protocol PlaybackProviding {
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     var discoveryDiagnostics: [String] { get }
     var yummyWebsiteURL: URL? { get }
+    var animeGoWebsiteURL: URL? { get }
+    var animeGoWebVoices: [String] { get }
 }
 
 extension PlaybackProviding {
     var discoveryDiagnostics: [String] { [] }
     var yummyWebsiteURL: URL? { nil }
+    var animeGoWebsiteURL: URL? { nil }
+    var animeGoWebVoices: [String] { [] }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
@@ -28,6 +32,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
     private(set) var yummyWebsiteURL: URL?
+    private(set) var animeGoWebsiteURL: URL?
+    private(set) var animeGoWebVoices: [String] = []
     private var allowHappDiscovery = true
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
@@ -127,6 +133,9 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         allowHappDiscovery = true
         discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси: включён · " + HappProxySettings.endpointLabel : "Прокси: выключен")
         yummyWebsiteURL = nil
+        animeGoWebsiteURL = nil
+        animeGoWebVoices = []
+        if case .animeGo(let title) = requestedSource { animeGoWebsiteURL = title.pageURL }
         var source = requestedSource
         if case .yummy(let title) = requestedSource {
             yummyWebsiteURL = title.pageURL
@@ -261,6 +270,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         for candidate in additional {
             try Task.checkCancellation()
             if case .yummy(let title) = candidate { yummyWebsiteURL = title.pageURL }
+            if case .animeGo(let title) = candidate { animeGoWebsiteURL = title.pageURL }
             do {
                 let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
@@ -289,13 +299,19 @@ final class CatalogPlaybackProvider: PlaybackProviding {
 
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
         var result = episode.options
+        animeGoWebVoices = []
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
         for candidate in candidates {
-            guard case .animeGo = candidate.source,
+            guard case .animeGo(let title) = candidate.source,
                   let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else { continue }
             do {
-                result += try await CatalogPlaybackAPI.options(for: matchedEpisode, source: candidate.source)
+                let voices = try await CatalogPlaybackAPI.animeGoVoices(for: matchedEpisode, title: title)
+                try Task.checkCancellation()
+                let labels = voices.filter { !$0.supportsNative }.map { "\($0.name) · \($0.playerName)" }
+                animeGoWebVoices = Array(Set(animeGoWebVoices + labels)).sorted()
+                discoveryDiagnostics.append("AnimeGo / серия \(episode.number): озвучек \(voices.count), нативных \(voices.filter(\.supportsNative).count), веб-вариантов \(labels.count)")
+                result += try CatalogPlaybackAPI.animeGoNativeOptions(for: voices, episode: matchedEpisode, title: title)
             } catch {
                 try Task.checkCancellation()
                 recordFailure("AnimeGo / озвучки", error)
@@ -369,6 +385,9 @@ final class PlaybackSession {
         if case .yummy(let title) = source { return title.pageURL }
         return provider.yummyWebsiteURL
     }
+
+    var animeGoPageURL: URL? { provider.animeGoWebsiteURL }
+    var animeGoWebVoices: [String] { provider.animeGoWebVoices }
 
     var playbackDiagnosticReport: String? {
         guard let error else { return nil }
@@ -913,6 +932,12 @@ private struct UnifiedPlaybackView: View {
                         Label(group.name + " — недоступна", systemImage: "exclamationmark.triangle")
                     }
                 }
+                if let url = session.animeGoPageURL, !session.animeGoWebVoices.isEmpty {
+                    Divider()
+                    ForEach(session.animeGoWebVoices, id: \.self) { label in
+                        Link(label + " — на сайте AnimeGo", destination: url)
+                    }
+                }
                 if let url = session.yummyPageURL {
                     Divider()
                     Link("Открыть YummyAnime в браузере", destination: url)
@@ -926,7 +951,7 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty && session.yummyPageURL == nil)
+            .disabled(session.options.isEmpty && session.yummyPageURL == nil && session.animeGoWebVoices.isEmpty)
             Menu {
                 let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? session.options
                 ForEach(variants) { option in
