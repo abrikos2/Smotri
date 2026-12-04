@@ -80,3 +80,127 @@ func matchesExternalTitles(_ go: AnimeGoTitle, _ yummy: YummyTitle) -> Bool {
     let key = matchKey(go.title)
     return key.count >= 5 && key == matchKey(yummy.title)
 }
+
+enum SearchSuggestion: Identifiable {
+    case liberty(Release)
+    case animeGo(AnimeGoTitle)
+    case yummy(YummyTitle)
+
+    var id: String {
+        switch self {
+        case .liberty(let value): "liberty:\(value.id)"
+        case .animeGo(let value): "animego:\(value.id)"
+        case .yummy(let value): "yummy:\(value.id)"
+        }
+    }
+    var names: [String] {
+        switch self {
+        case .liberty(let value): value.searchNames
+        case .animeGo(let value): value.searchNames
+        case .yummy(let value): value.searchNames
+        }
+    }
+
+    var provider: PlaybackProviderID {
+        switch self {
+        case .liberty: .aniLiberty
+        case .animeGo: .animeGo
+        case .yummy: .yummy
+        }
+    }
+
+    var presentation: TitlePresentation {
+        switch self {
+        case .liberty(let value): TitlePresentation(value)
+        case .animeGo(let value): TitlePresentation(value)
+        case .yummy(let value): TitlePresentation(value)
+        }
+    }
+}
+
+extension SearchSuggestion {
+    var year: Int? { presentation.year }
+    var shikimoriID: Int? {
+        switch self {
+        case .liberty(let value): value.shikimori?.id
+        case .yummy(let value): value.remoteIDs?.shikimoriID
+        case .animeGo: nil
+        }
+    }
+
+    /// The search UI may hide an exact-name duplicate with missing metadata,
+    /// but must never equate conflicting years or known external identifiers.
+    /// This is presentation-only: the player still requires confirmed matching.
+    func representsSameSearchTitle(as other: SearchSuggestion) -> Bool {
+        guard provider != other.provider else { return false }
+        if let a = shikimoriID, let b = other.shikimoriID { return a == b }
+        if let a = year, let b = other.year, a != b { return false }
+        if year != nil, other.year != nil {
+            switch (self, other) {
+            case (.liberty(let a), .animeGo(let b)), (.animeGo(let b), .liberty(let a)):
+                if matches(a, b) { return true }
+            case (.liberty(let a), .yummy(let b)), (.yummy(let b), .liberty(let a)):
+                if matchesYummy(a, b) { return true }
+            case (.animeGo(let a), .yummy(let b)), (.yummy(let b), .animeGo(let a)):
+                if matchesExternalTitles(a, b) { return true }
+            default: break
+            }
+        }
+        let title = matchKey(presentation.title)
+        return title.count >= 5 && title == matchKey(other.presentation.title)
+    }
+}
+
+/// A result groups only unambiguous cross-provider duplicates, not fuzzy matches.
+struct GroupedSearchSuggestion: Identifiable {
+    let primary: SearchSuggestion
+    let members: [SearchSuggestion]
+    var id: String { primary.id }
+    var providersLabel: String {
+        members.sorted { $0.provider.priority < $1.provider.priority }
+            .map { $0.provider.rawValue }.joined(separator: " · ")
+    }
+}
+
+func groupedSearchSuggestions(_ results: [SearchSuggestion], query: String) -> [GroupedSearchSuggestion] {
+    var seen = Set<String>()
+    let ranked = results.filter { seen.insert($0.id).inserted }.enumerated().map { entry in
+        (result: entry.element, score: titleSearchScore(query: query, names: entry.element.names), index: entry.offset)
+    }.sorted { a, b in
+        if a.score != b.score { return a.score > b.score }
+        if a.result.provider.priority != b.result.provider.priority { return a.result.provider.priority < b.result.provider.priority }
+        return a.index < b.index
+    }.map(\.result)
+
+    func uniquePair(_ a: SearchSuggestion, _ b: SearchSuggestion) -> Bool {
+        guard a.representsSameSearchTitle(as: b) else { return false }
+        return ranked.filter { $0.provider == b.provider && a.representsSameSearchTitle(as: $0) }.count == 1
+            && ranked.filter { $0.provider == a.provider && b.representsSameSearchTitle(as: $0) }.count == 1
+    }
+    var used = Set<String>()
+    var groups: [GroupedSearchSuggestion] = []
+    for primary in ranked where !used.contains(primary.id) {
+        var members = [primary]
+        used.insert(primary.id)
+        for candidate in ranked where !used.contains(candidate.id) {
+            // Require every pair to agree: a third provider must not bridge
+            // two incompatible seasons or remakes.
+            if members.allSatisfy({ uniquePair($0, candidate) }) {
+                members.append(candidate)
+                used.insert(candidate.id)
+            }
+        }
+        groups.append(GroupedSearchSuggestion(primary: primary, members: members))
+    }
+    return groups
+}
+
+/// Some upstream search indexes are sensitive to case and terminal punctuation.
+func releaseSearchQueries(_ query: String) -> [String] {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plain = trimmed.trimmingCharacters(in: .punctuationCharacters)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let sentenceCase = plain.prefix(1).uppercased() + plain.dropFirst()
+    var seen = Set<String>()
+    return [trimmed, sentenceCase, plain].filter { !$0.isEmpty && seen.insert($0).inserted }
+}

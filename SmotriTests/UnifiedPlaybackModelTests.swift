@@ -116,6 +116,35 @@ struct UnifiedPlaybackModelTests {
         #expect(titleSearchScore(query: "Восхождение в тени 2", names: ["Восхождение в тени! 2"]) > titleSearchScore(query: "Восхождение в тени 2", names: ["Восхождение в тени!"]))
     }
 
+    @Test func searchGroupsDuplicateProvidersAndPreservesSeasons() throws {
+        let native = Release(id: 9265, shikimori: nil, name: .init(main: "Восхождение в тени!", english: nil), year: 2022, poster: nil, description: nil, episodes: nil)
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Восхождение в тени!","year":2022}"#.utf8))
+        let sequel = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":43,"anime_url":"sample2","title":"Восхождение в тени! 2","year":2023}"#.utf8))
+        let mini = Release(id: 9266, shikimori: nil, name: .init(main: "Восхождение в тени: Мини-аниме!", english: nil), year: 2022, poster: nil, description: nil, episodes: nil)
+        let miniYummy = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":44,"anime_url":"mini","title":"Восхождение в тени: Мини-аниме!"}"#.utf8))
+        let groups = groupedSearchSuggestions([.yummy(yummy), .liberty(mini), .yummy(miniYummy), .yummy(sequel), .liberty(native)], query: "восхождение в тени")
+        #expect(groups.count == 3)
+        #expect(groups.first?.primary.id == "liberty:9265")
+        #expect(groups.first?.members.count == 2)
+        #expect(groups.first?.providersLabel == "AniLiberty · YummyAnime")
+        #expect(groups.contains { $0.primary.id == "liberty:9266" && $0.members.count == 2 })
+        #expect(groups.contains { $0.primary.id == "yummy:43" && $0.members.count == 1 })
+    }
+
+    @Test func searchDoesNotMergeAmbiguousRemakesOrConflictingIDs() throws {
+        let one = Release(id: 1, shikimori: .init(id: 10), name: .init(main: "Одинаковое название", english: nil), year: 2000, poster: nil, description: nil, episodes: nil)
+        let two = Release(id: 2, shikimori: .init(id: 20), name: one.name, year: 2020, poster: nil, description: nil, episodes: nil)
+        let unknown = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Одинаковое название"}"#.utf8))
+        let conflict = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":43,"anime_url":"sample2","title":"Одинаковое название","year":2000,"remote_ids":{"shikimori_id":99}}"#.utf8))
+        #expect(groupedSearchSuggestions([.liberty(one), .liberty(two), .yummy(unknown)], query: one.name.main).count == 3)
+        #expect(groupedSearchSuggestions([.liberty(one), .yummy(conflict)], query: one.name.main).count == 2)
+    }
+
+    @Test func searchQueryVariantsPreserveSeasonAndNormalizeCase() {
+        #expect(releaseSearchQueries("восхождение в тени! 2") == ["восхождение в тени! 2", "Восхождение в тени! 2"])
+        #expect(releaseSearchQueries("восхождение в тени!") == ["восхождение в тени!", "Восхождение в тени", "восхождение в тени"])
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

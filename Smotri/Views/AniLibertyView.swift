@@ -41,7 +41,7 @@ struct AniLibertyView: View {
     @Environment(\.openURL) private var openURL
     @State private var search = ""
     @FocusState private var searchFocused: Bool
-    @State private var searchResults: [SearchSuggestion] = []
+    @State private var searchResults: [GroupedSearchSuggestion] = []
     @State private var nativeSearchItems: [Release] = []
     @State private var searching = false
     @State private var catalogReload = 0
@@ -217,18 +217,18 @@ struct AniLibertyView: View {
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
                         HStack(spacing: 16) {
-                            AsyncImage(url: result.presentation.posterURL) { image in
+                            AsyncImage(url: result.primary.presentation.posterURL) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Circle().fill(Color(white: 0.25)) }
                             .frame(width: 40, height: 40).clipShape(Circle())
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(result.presentation.title).font(.system(size: 16)).lineLimit(1)
-                                if let subtitle = result.presentation.subtitle {
+                                Text(result.primary.presentation.title).font(.system(size: 16)).lineLimit(1)
+                                if let subtitle = result.primary.presentation.subtitle {
                                     Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
                                 }
                             }
                             Spacer(minLength: 0)
-                            Text(result.provider.rawValue)
+                            Text(result.providersLabel)
                                 .font(.system(size: 11)).foregroundStyle(SmotriTheme.muted)
                         }
                         .padding(.horizontal, 16).frame(height: 64)
@@ -242,9 +242,9 @@ struct AniLibertyView: View {
         .shadow(color: .black.opacity(0.55), radius: 8, y: 4)
     }
 
-    private func openSuggestion(_ suggestion: SearchSuggestion) {
+    private func openSuggestion(_ suggestion: GroupedSearchSuggestion) {
         autoStart = false
-        route = suggestion.route
+        route = suggestion.primary.route
         searchFocused = false
         search = ""
         searchResults = []
@@ -265,20 +265,8 @@ struct AniLibertyView: View {
         nativeSearchItems = (try? first.get()) ?? []
         animeGo = (try? second.get()) ?? []
         yummyItems = (try? third.get()) ?? []
-        // Keep individual provider entries selectable. Only confirmed matches
-        // are unified by the player; a fuzzy search score is never a merge key.
-        let all = nativeSearchItems.map(SearchSuggestion.liberty)
-            + yummyItems.map(SearchSuggestion.yummy)
-            + animeGo.map(SearchSuggestion.animeGo)
-        var seen = Set<String>()
-        let ranked = all.filter { seen.insert($0.id).inserted }.enumerated().map { entry in
-            (result: entry.element, score: titleSearchScore(query: term, names: entry.element.names), index: entry.offset)
-        }
-        searchResults = ranked.sorted { a, b in
-            if a.score != b.score { return a.score > b.score }
-            if a.result.provider.priority != b.result.provider.priority { return a.result.provider.priority < b.result.provider.priority }
-            return a.index < b.index
-        }.map(\.result)
+        searchResults = groupedSearchSuggestions(nativeSearchItems.map(SearchSuggestion.liberty)
+            + animeGo.map(SearchSuggestion.animeGo) + yummyItems.map(SearchSuggestion.yummy), query: term)
         searching = false
     }
 
@@ -376,41 +364,7 @@ struct AniLibertyView: View {
 
 
 
-private enum SearchSuggestion: Identifiable {
-    case liberty(Release)
-    case animeGo(AnimeGoTitle)
-    case yummy(YummyTitle)
-
-    var id: String {
-        switch self {
-        case .liberty(let value): "liberty:\(value.id)"
-        case .animeGo(let value): "animego:\(value.id)"
-        case .yummy(let value): "yummy:\(value.id)"
-        }
-    }
-    var names: [String] {
-        switch self {
-        case .liberty(let value): value.searchNames
-        case .animeGo(let value): value.searchNames
-        case .yummy(let value): value.searchNames
-        }
-    }
-
-    var provider: PlaybackProviderID {
-        switch self {
-        case .liberty: .aniLiberty
-        case .animeGo: .animeGo
-        case .yummy: .yummy
-        }
-    }
-
-    var presentation: TitlePresentation {
-        switch self {
-        case .liberty(let value): TitlePresentation(value)
-        case .animeGo(let value): TitlePresentation(value)
-        case .yummy(let value): TitlePresentation(value)
-        }
-    }
+private extension SearchSuggestion {
     var route: DetailRoute {
         switch self {
         case .liberty(let value): .release(value)

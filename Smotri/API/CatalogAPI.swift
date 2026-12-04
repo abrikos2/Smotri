@@ -151,23 +151,39 @@ enum AniAPI {
     /// Quick search is fuzzy and limited. If it misses an exact title, also
     /// ask the documented paginated catalog search, without assuming the first hit is correct.
     static func searchReleases(_ query: String) async throws -> [Release] {
-        let quick: [Release]
-        do { quick = try await fetch("/app/search/releases", query: [.init(name: "query", value: query)]) }
-        catch {
-            try Task.checkCancellation()
-            // Only use the catalog for a metadata search; do not retry an access denial.
-            let error = error as NSError
-            if error.domain == "AniLiberty.HTTP", [401, 403, 429, 451].contains(error.code) { throw error }
-            let catalog: FavoritesPage = try await fetch("/anime/catalog/releases",
-                query: [.init(name: "f[search]", value: query), .init(name: "limit", value: "30")])
-            return catalog.data
-        }
-        if quick.contains(where: { titleSearchScore(query: query, names: $0.searchNames) == 10000 }) { return quick }
-        let catalog: FavoritesPage? = try? await fetch("/anime/catalog/releases",
-            query: [.init(name: "f[search]", value: query), .init(name: "limit", value: "30")])
-        try Task.checkCancellation()
+        let variants = releaseSearchQueries(query)
+        guard let original = variants.first else { return [] }
+        var results: [Release] = []
         var ids = Set<Int>()
-        return (quick + (catalog?.data ?? [])).filter { ids.insert($0.id).inserted }
+        var lastError: Error?
+        var receivedResponse = false
+        for variant in variants {
+            do {
+                let quick: [Release] = try await fetch("/app/search/releases",
+                    query: [.init(name: "query", value: variant)])
+                receivedResponse = true
+                results += quick.filter { ids.insert($0.id).inserted }
+                if results.contains(where: { titleSearchScore(query: original, names: $0.searchNames) == 10000 }) {
+                    return results
+                }
+            } catch {
+                try Task.checkCancellation()
+                let failure = error as NSError
+                if failure.domain == "AniLiberty.HTTP", [401, 403, 429, 451].contains(failure.code) { throw error }
+                lastError = error
+            }
+        }
+        do {
+            let catalog: FavoritesPage = try await fetch("/anime/catalog/releases",
+                query: [.init(name: "f[search]", value: variants.last ?? original), .init(name: "limit", value: "30")])
+            receivedResponse = true
+            results += catalog.data.filter { ids.insert($0.id).inserted }
+        } catch {
+            try Task.checkCancellation()
+            lastError = error
+        }
+        if !receivedResponse, let lastError { throw lastError }
+        return results
     }
 
     static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {

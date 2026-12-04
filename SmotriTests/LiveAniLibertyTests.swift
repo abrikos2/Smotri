@@ -11,7 +11,7 @@ final class LiveAniLibertyTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["SMOTRI_LIVE_CHECK"] == "1" else {
             throw XCTSkip("Live provider check is enabled only in the dedicated CI step.")
         }
-        let query = "Восхождение в тени"
+        let query = "восхождение в тени"
         let results: [Release]
         do {
             results = try await AniAPI.searchReleases(query)
@@ -24,7 +24,7 @@ final class LiveAniLibertyTests: XCTestCase {
             XCTFail("Expected one exact 2022 release; found \(matches.count)")
             return
         }
-        print("SMOTRI_LIVE_METADATA: exact title decoded; ID \(release.id)")
+        print("SMOTRI_LIVE_METADATA: lowercase search exact title decoded; ID \(release.id)")
         let detail: Release
         do {
             detail = try await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true)
