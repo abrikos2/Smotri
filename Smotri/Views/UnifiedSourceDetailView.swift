@@ -276,8 +276,18 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 lastError = error
             }
         }
+        let siblings = candidates.filter { candidate in
+            if case .yummy = candidate.source { return true }
+            return false
+        }.flatMap { $0.episodes }
+        do {
+            result += try await CVHPlaybackAPI.additionalVoices(result, episode: episode.number, siblings: siblings)
+        } catch {
+            try Task.checkCancellation()
+            recordFailure("CVH / озвучки", error)
+            lastError = error
+        }
         if result.isEmpty, let lastError { throw lastError }
-        if let extra = try? await CVHPlaybackAPI.additionalVoices(result, episode: episode.number) { result += extra }
         try Task.checkCancellation()
         return orderedPlaybackOptions(result.filter(\.isNative))
     }

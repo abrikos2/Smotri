@@ -335,6 +335,14 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func prefersDirectMediaOverWebPage() throws {
+        let json = #"{"id":9,"number":1,"iframe_url":"https://kodik.info/page","hls_url":"https://cdn.yani.tv/video.m3u8"}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        #expect(video.playbackOption?.isNative == true)
+        #expect(video.url?.host == "cdn.yani.tv")
+        #expect(!YummyVideo.isMedia(URL(string:"https://yani.tv.example.com/video.mp4")!))
+    }
+
     @Test func playbackErrorsSuggestExternalVPN() {
         #expect(playbackFailureSummary(error: "CVH.RegionUnavailable", diagnostics: []).contains("вашем регионе"))
         #expect(playbackFailureSummary(error: "404", diagnostics: []).contains("Возможны"))

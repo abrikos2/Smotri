@@ -63,7 +63,7 @@ enum CatalogPlaybackAPI {
 
     static func unifiedOptions(for voices: [AnimeGoVoice], animeID: String, episode: Int, pageURL: URL?) -> [PlaybackOption] {
         voices.map { voice in
-            let location: PlaybackLocation = voice.supportsNative
+            let location: PlaybackLocation = YummyVideo.isMedia(voice.embedURL) ? .direct(voice.embedURL) : voice.supportsNative
                 ? .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
                 : .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
                                  studio: voice.name, player: voice.playerName, embedURL: voice.embedURL))
@@ -195,7 +195,7 @@ enum CVHPlaybackAPI {
     }
 
     // Promote only studios confirmed by the same title's CVH playlist.
-    static func additionalVoices(_ options: [PlaybackOption], episode: Double) async throws -> [PlaybackOption] {
+    static func additionalVoices(_ options: [PlaybackOption], episode: Double, siblings: [CatalogEpisode]) async throws -> [PlaybackOption] {
         guard let number = Int(exactly: episode), number > 0 else { return [] }
         for option in options {
             guard case .embedded(let url) = option.location, url.scheme == "https",
@@ -208,7 +208,26 @@ enum CVHPlaybackAPI {
             let playlist = try await loadPlaylist(anime: anime, episode: number, embedURL: url)
             return voices(in: playlist, reference: url, episode: number, existing: options)
         }
-        return []
+        // A catalog may omit CVH on a single episode. Use only an unambiguous
+        // provider title ID, and require the requested episode in the response.
+        var ids = Set<String>()
+        for sibling in siblings {
+            for option in sibling.options {
+                guard case .embedded(let url) = option.location, url.scheme == "https",
+                      url.host == "ru.yummyani.me", url.path == "/iframeCVH.html",
+                      let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                      let raw = items.first(where: { $0.name == "episode" })?.value,
+                      Double(raw) == sibling.number,
+                      let id = items.first(where: { $0.name == "anime_id" })?.value,
+                      !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }) else { continue }
+                ids.insert(id)
+            }
+        }
+        guard ids.count == 1, let id = ids.first,
+              let ref = URL(string: "https://ru.yummyani.me/iframeCVH.html?anime_id=\(id)&episode=\(number)") else { return [] }
+        let playlist = try await loadPlaylist(anime: id, episode: number, embedURL: ref)
+        if playlist.tags?.contains(5) == true { throw NSError(domain: "CVH.RegionUnavailable", code: 5) }
+        return voices(in: playlist, reference: ref, episode: number, existing: options)
     }
 
     static func voices(in playlist: Playlist, reference: URL, episode: Int, existing: [PlaybackOption]) -> [PlaybackOption] {

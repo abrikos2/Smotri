@@ -181,8 +181,8 @@ struct YummyVideo: Decodable, Identifiable {
     }
     var url: URL? { yummyHTTPSURL(iframeURL) }
 
-    private static func isMedia(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased(), url.user == nil, url.password == nil,
+    static func isMedia(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host?.lowercased(), url.user == nil, url.password == nil,
               url.port == nil || url.port == 443,
               ["m3u8", "mp4"].contains(url.pathExtension.lowercased()) else { return false }
         return ["yani.tv", "yummyani.me", "vkuser.net", "okcdn.ru", "sibnet.ru", "aniboom.tv", "aniboom.one"]
