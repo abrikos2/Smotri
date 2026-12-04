@@ -298,6 +298,36 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func allowsVerifiedProviderEmbedButNeverPassesItToNativePlayer() async throws {
+        let media = try #require(URL(string: "https://example.test/video.m3u8"))
+        let page = try #require(URL(string: "https://animego.me/anime/test-42"))
+        let embed = try #require(URL(string: "https://kodik.info/video/example"))
+        let firstParty = try #require(URL(string: "https://animego.me/cdn-iframe/42/1/2"))
+        let native = PlaybackOption(id: "native", source: "AnimeGo", label: "JAM CLUB", location: .direct(media))
+        let web = PlaybackOption(id: "web", source: "AnimeGo", label: "AniDUB",
+            location: .website(.init(provider: .animeGo, pageURL: page, episode: 1,
+                                    studio: "AniDUB", player: "Kodik", embedURL: embed)))
+        let other = PlaybackOption(id: "other", source: "AnimeGo", label: "AniStar",
+            location: .website(.init(provider: .animeGo, pageURL: page, episode: 1,
+                                    studio: "AniStar", player: "Other", embedURL: firstParty)))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [native, web, other])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        var prepared: [URL] = []
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in prepared.append(url) })
+        await session.load()
+        await session.open(episode)
+        for option in [web, other] {
+            let group = try #require(session.voiceGroups.first { $0.id == option.voiceKey })
+            #expect(session.preferredOption(for: group) == option)
+            await session.select(option)
+        }
+        #expect(prepared == [media])
+        #expect(session.selectedOption == native)
+        #expect(session.embeddedURL == nil)
+        session.closePlayer()
+    }
+
     @Test func listsAdvertisedStudiosWithoutOfferingWebsitePlayback() async throws {
         let media = try #require(URL(string: "https://example.test/video.m3u8"))
         let page = try #require(URL(string: "https://animego.me/anime/test-42"))
