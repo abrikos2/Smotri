@@ -411,6 +411,8 @@ private struct HappNetworkSettingsView: View {
     @State private var connectionResult: String?
     @State private var releaseID = ""
     @State private var releaseResult: String?
+    @ObservedObject private var managedXray = ManagedXray.shared
+    @State private var subscriptionInput = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -420,8 +422,31 @@ private struct HappNetworkSettingsView: View {
             Picker("Локальный прокси", selection: $transport) {
                 Text("HTTP · 127.0.0.1:10809").tag("http")
                 Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
-                Text("Независимый Xray · 127.0.0.1:17809").tag("xray")
+                Text("Встроенное управление Xray · 127.0.0.1:17809").tag("xray")
             }.disabled(!enabled || checking)
+            if transport == "xray" {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(managedXray.status).font(.caption).textSelection(.enabled)
+                    HStack {
+                        Button(managedXray.hasBinary ? "Заменить ядро Xray" : "Импортировать Xray") {
+                            managedXray.importBinary()
+                        }
+                        Button("Перезапустить") { managedXray.restart() }
+                            .disabled(!enabled || !managedXray.hasBinary || !managedXray.hasSubscription)
+                    }
+                    SecureField(managedXray.hasSubscription ? "Новая ссылка подписки (сохранена в Keychain)" : "HTTPS-ссылка подписки", text: $subscriptionInput)
+                        .textFieldStyle(.roundedBorder)
+                    HStack {
+                        Button("Сохранить подписку") {
+                            managedXray.saveSubscription(subscriptionInput)
+                            subscriptionInput = ""
+                        }.disabled(subscriptionInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if managedXray.hasSubscription {
+                            Button("Удалить подписку", role: .destructive) { managedXray.forgetSubscription() }
+                        }
+                    }
+                }
+            }
             HStack(spacing: 10) {
                 Button("Проверить прокси") {
                     checking = true
@@ -467,14 +492,15 @@ private struct HappNetworkSettingsView: View {
             Text("Сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(transport == "xray" ? "Запусти обновлённый scripts/smotri-xray.py. Happ не требуется. Встроенный веб-плеер имеет отдельный выбор маршрута. AVPlayer пока использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+            Text(transport == "xray" ? "Импортируй установленное ядро Xray и сохрани подписку один раз. Smotri запускает ядро автоматически и останавливает при обычном выходе. Python и Happ не нужны. AVPlayer использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
         .padding(24).frame(width: 440)
-        .onChange(of: enabled) { _, _ in connectionResult = nil; releaseResult = nil }
-        .onChange(of: transport) { _, _ in connectionResult = nil; releaseResult = nil }
+        .onAppear { managedXray.refresh(); managedXray.synchronize() }
+        .onChange(of: enabled) { _, _ in connectionResult = nil; releaseResult = nil; managedXray.synchronize() }
+        .onChange(of: transport) { _, _ in connectionResult = nil; releaseResult = nil; managedXray.synchronize() }
         .onChange(of: releaseID) { _, _ in releaseResult = nil }
     }
 }

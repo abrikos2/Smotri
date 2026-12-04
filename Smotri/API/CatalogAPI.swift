@@ -400,6 +400,7 @@ enum CatalogNetwork {
             case .system:
                 result = try await URLSession.shared.data(for: request, delegate: CatalogRedirectGuard())
             case .happ:
+                if HappProxySettings.usesStandaloneXray { try await ManagedXray.shared.ensureReady() }
                 var retry = request
                 retry.timeoutInterval = 8
                 retry.cachePolicy = .reloadIgnoringLocalCacheData
@@ -523,6 +524,7 @@ enum AniAPI {
                   request.url?.host == "api.anilibria.app",
                   path.hasPrefix("/anime/releases/") || path == "/app/search/releases" || path == "/anime/catalog/releases"
             else { throw URLError(.unsupportedURL) }
+            if HappProxySettings.usesStandaloneXray { try await ManagedXray.shared.ensureReady() }
             request.timeoutInterval = 8
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let session = URLSession(configuration: HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray))
