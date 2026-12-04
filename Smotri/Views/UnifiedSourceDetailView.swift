@@ -896,7 +896,11 @@ private struct UnifiedPlaybackView: View {
                             }
                         }.disabled(session.loading)
                     } else {
-                        Label(group.name + " — недоступна (" + (group.variants.first?.playerName ?? "нет плеера") + ")", systemImage: "exclamationmark.triangle")
+                        let variant = group.variants.first
+                        let host = variant?.webReference?.embedURL?.host
+                        let player = variant?.playerName ?? "нет плеера"
+                        let detail = [player, host].compactMap { $0 }.joined(separator: " · ")
+                        Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
                     }
                 }
                 if !session.failedOptionIDs.isEmpty {
@@ -1043,6 +1047,18 @@ private struct ProviderEmbedView: NSViewRepresentable {
                 return
             }
             if frame.isMainFrame && (target.host?.lowercased() != url.host?.lowercased() || target.path != url.path) {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.isForMainFrame,
+               let response = navigationResponse.response as? HTTPURLResponse,
+               !(200..<400).contains(response.statusCode) {
+                onFailure("Сервер плеера вернул HTTP \(response.statusCode).")
                 decisionHandler(.cancel)
                 return
             }
