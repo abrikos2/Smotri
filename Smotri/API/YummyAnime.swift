@@ -113,11 +113,13 @@ final class YummyAnime {
         guard result.success, let token = result.token, !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
         UserDefaults.standard.set(token, forKey: userAccount)
         isSignedIn = true
+        revision += 1
     }
 
     func logout() throws {
         UserDefaults.standard.removeObject(forKey: userAccount)
         isSignedIn = false
+        revision += 1
     }
 
     func listItems() async throws -> [YummyListItem] {
