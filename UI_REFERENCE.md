@@ -56,3 +56,5 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Public AniLiberty web page lists the 2022 release of Восхождение в тени, but real API/video access was not confirmed in the editing environment.
 
 - CI also performs a non-blocking public metadata smoke check for the 2022 regression title Восхождение в тени, records search/detail response status and counts of HTTPS stream fields, and never logs media URLs or tokens. This check is not a real playback test. Search scores are precomputed once per result before sorting.
+
+- Dedicated, non-blocking macOS CI live smoke test uses the actual Swift metadata decoder and native AVPlayer startup for episode 1 of release 9265; muted playback is stopped immediately after startup. It tries normal provider quality variants and reports sanitized stage/error codes. The test is skipped by default, enabled only in the separate CI step, and does not treat network-dependent failures as deterministic build failures.

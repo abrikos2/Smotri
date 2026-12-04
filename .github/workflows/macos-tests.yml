@@ -45,6 +45,22 @@ jobs:
           set -o pipefail
           mkdir -p TestResults
           python3 scripts/check-aniliberty-metadata.py | tee TestResults/aniliberty-metadata.log
+      - name: Verify native AniLiberty playback startup (live smoke)
+        continue-on-error: true
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_LIVE_CHECK: "1"
+        run: |
+          set -o pipefail
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/LivePlayback.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/live-playback.log
+          grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
