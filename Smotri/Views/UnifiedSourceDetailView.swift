@@ -262,6 +262,13 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var result = episode.options
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
+        // CVH uses only Yummy episode references, not AnimeGo's result.
+        // Discover the two providers concurrently instead of adding their network delays.
+        let siblings = candidates.filter { candidate in
+            if case .yummy = candidate.source { return true }
+            return false
+        }.flatMap { $0.episodes }
+        async let cvhOptions = CVHPlaybackAPI.additionalVoices(episode.options, episode: episode.number, siblings: siblings)
         for candidate in candidates {
             guard candidate.source.metadata.provider == .animeGo,
                   let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else { continue }
@@ -277,12 +284,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 lastError = error
             }
         }
-        let siblings = candidates.filter { candidate in
-            if case .yummy = candidate.source { return true }
-            return false
-        }.flatMap { $0.episodes }
         do {
-            result += try await CVHPlaybackAPI.additionalVoices(result, episode: episode.number, siblings: siblings)
+            result += try await cvhOptions
         } catch {
             try Task.checkCancellation()
             recordFailure("CVH / озвучки", error)
@@ -917,7 +920,7 @@ private struct UnifiedPlaybackView: View {
                             } else {
                                 Text(group.name)
                             }
-                        }.disabled(session.loading || session.selectedOption?.voiceKey == group.id)
+                        }.disabled(session.loading)
                     } else {
                         let variant = group.variants.first
                         let host = variant?.webReference?.embedURL?.host
@@ -976,7 +979,7 @@ private struct UnifiedPlaybackView: View {
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
-                    .disabled(session.loading || session.failedOptionIDs.contains(option.id) || session.selectedOption?.id == option.id)
+                    .disabled(session.loading || session.failedOptionIDs.contains(option.id))
                         }
                     }
                 }
