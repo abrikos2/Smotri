@@ -9,10 +9,47 @@ protocol PlaybackProviding {
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     var discoveryDiagnostics: [String] { get }
+    func invalidateCache()
 }
 
 extension PlaybackProviding {
     var discoveryDiagnostics: [String] { [] }
+    func invalidateCache() {}
+}
+
+/// In-memory, bounded metadata cache. No resolved stream URLs or credentials
+/// are persisted. Expired entries are removed rather than used on failures.
+struct PlaybackMetadataCache<Key: Hashable, Value> {
+    private struct Entry {
+        let value: Value
+        let expires: Date
+    }
+    private var entries: [Key: Entry] = [:]
+    let capacity: Int
+
+    mutating func value(for key: Key, now: Date = Date()) -> Value? {
+        guard let entry = entries[key] else { return nil }
+        guard entry.expires > now else {
+            entries[key] = nil
+            return nil
+        }
+        return entry.value
+    }
+
+    mutating func insert(_ value: Value, for key: Key, ttl: TimeInterval, now: Date = Date()) {
+        entries = entries.filter { $0.value.expires > now }
+        entries[key] = Entry(value: value, expires: now.addingTimeInterval(ttl))
+        if entries.count > capacity {
+            let overflow = entries.count - capacity
+            for key in entries.sorted(by: { $0.value.expires < $1.value.expires }).prefix(overflow).map(\.key) {
+                entries[key] = nil
+            }
+        }
+    }
+
+    mutating func remove(where predicate: (Key) -> Bool) {
+        entries = entries.filter { !predicate($0.key) }
+    }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
@@ -27,6 +64,44 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
     private var allowLibertySearch = true
+    private struct CacheKey: Hashable {
+        let provider: String
+        let id: String
+        let animeGoHint: String?
+        let yummyHint: Int?
+        let libertyHint: Int?
+        let accountRevision: Int
+    }
+    private struct EpisodeKey: Hashable {
+        let title: CacheKey
+        let episodeID: String
+        let number: Double
+    }
+    private struct Snapshot {
+        let episodes: [CatalogEpisode]
+        let sources: [(source: CatalogPlaybackSource, episodes: [CatalogEpisode])]
+        let diagnostics: [String]
+    }
+    private static var titles = PlaybackMetadataCache<CacheKey, Snapshot>(capacity: 24)
+    private static var voices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
+    private var activeKey: CacheKey?
+    private var hadDiscoveryFailure = false
+    private var hadExplicitDenial = false
+    private let useSharedCache: Bool
+
+    private func cacheKey(_ source: CatalogPlaybackSource) -> CacheKey {
+        CacheKey(provider: source.metadata.provider.rawValue, id: source.metadata.providerID,
+                 animeGoHint: hintedAnimeGo?.path, yummyHint: hintedYummy?.id,
+                 libertyHint: hintedLiberty?.id, accountRevision: YummyAnime.shared.revision)
+    }
+
+    func invalidateCache() {
+        guard let key = activeKey else { return }
+        Self.titles.remove { $0 == key }
+        Self.voices.remove { $0.title == key }
+        sources = []
+        activeKey = nil
+    }
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
          loadEpisodes: (@MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode])? = nil,
@@ -34,11 +109,20 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         hintedAnimeGo = animeGo
         hintedYummy = yummy
         hintedLiberty = liberty
+        useSharedCache = loadEpisodes == nil && searchAnimeGo == nil
         self.loadEpisodes = loadEpisodes ?? { try await CatalogPlaybackAPI.episodes(for: $0) }
         self.searchAnimeGo = searchAnimeGo ?? { try await AnimeGoSearch.search($0) }
     }
 
     private func recordFailure(_ stage: String, _ error: Error) {
+        hadDiscoveryFailure = true
+        if CatalogNetwork.isExplicitDenial(error) {
+            hadExplicitDenial = true
+            if let key = activeKey {
+                Self.titles.remove { $0 == key }
+                Self.voices.remove { $0.title == key }
+            }
+        }
         let code = error as NSError
         let path = code.userInfo["AniLibertyPath"] as? String
         let type = code.userInfo["AniLibertyResponseType"] as? String
@@ -109,6 +193,20 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func episodes(for requestedSource: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        if case .aniLiberty(let release) = requestedSource, let error = release.availabilityError {
+            invalidateCache()
+            throw error
+        }
+        let key = cacheKey(requestedSource)
+        activeKey = key
+        hadDiscoveryFailure = false
+        hadExplicitDenial = false
+        if useSharedCache, let cached = Self.titles.value(for: key) {
+            sources = cached.sources
+            discoveryDiagnostics = cached.diagnostics
+            return cached.episodes
+        }
+        Self.voices.remove { $0.title == key }
         sources = []
         discoveryDiagnostics = []
         allowLibertySearch = true
@@ -255,10 +353,20 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             }
         }
         if merged.isEmpty, let primaryError { throw primaryError }
+        try Task.checkCancellation()
+        if useSharedCache, !merged.isEmpty, !hadExplicitDenial,
+           cacheKey(requestedSource) == key {
+            let snapshot = Snapshot(episodes: merged, sources: sources, diagnostics: discoveryDiagnostics)
+            Self.titles.insert(snapshot, for: key, ttl: hadDiscoveryFailure ? 15 : 90)
+        }
         return merged
     }
 
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        let key = cacheKey(source)
+        let episodeKey = EpisodeKey(title: key, episodeID: episode.id, number: episode.number)
+        if useSharedCache, activeKey == key, !hadExplicitDenial,
+           let cached = Self.voices.value(for: episodeKey) { return cached }
         var result = episode.options
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
@@ -294,7 +402,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         if result.isEmpty, let lastError { throw lastError }
         try Task.checkCancellation()
         // Keep advertised studios in the catalog even if no native stream is available.
-        return orderedPlaybackOptions(result)
+        let ordered = orderedPlaybackOptions(result)
+        if useSharedCache, activeKey == key, cacheKey(source) == key, !hadExplicitDenial, !ordered.isEmpty {
+            Self.voices.insert(ordered, for: episodeKey, ttl: lastError == nil ? 90 : 15)
+        }
+        return ordered
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
@@ -541,6 +653,7 @@ final class PlaybackSession {
         failedOptionIDs.removeAll()
         verifiedOptionIDs.removeAll()
         optionFailures.removeAll()
+        provider.invalidateCache()
         do {
             let refreshed = try await provider.episodes(for: source)
             guard requestID == current, !Task.isCancelled else { return }
@@ -910,18 +1023,23 @@ private struct UnifiedPlaybackView: View {
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: { session.closePlayer() }) {
             Menu {
-                ForEach(session.visibleVoiceGroups) { group in
-                    if let preferred = session.preferredOption(for: group) {
-                        Button {
-                            Task { await session.select(preferred) }
-                        } label: {
-                            if session.selectedOption?.voiceKey == group.id {
-                                Label(group.name, systemImage: "checkmark")
-                            } else {
-                                Text(group.name)
-                            }
-                        }.disabled(session.loading)
-                    } else {
+                Picker("Озвучка", selection: Binding(
+                    get: { session.selectedOption?.voiceKey ?? "" },
+                    set: { key in
+                        guard key != session.selectedOption?.voiceKey,
+                              let group = session.voiceGroups.first(where: { $0.id == key }),
+                              let option = session.preferredOption(for: group) else { return }
+                        Task { await session.select(option) }
+                    }
+                )) {
+                    ForEach(session.visibleVoiceGroups.filter { session.preferredOption(for: $0) != nil }) { group in
+                        Text(group.name).tag(group.id)
+                    }
+                }
+                .pickerStyle(.inline)
+                .disabled(session.loading)
+                if session.showUnavailableVoices {
+                    ForEach(session.visibleVoiceGroups.filter { session.preferredOption(for: $0) == nil }) { group in
                         let variant = group.variants.first
                         let host = variant?.webReference?.embedURL?.host
                         let player = variant?.playerName ?? "нет плеера"
@@ -946,10 +1064,10 @@ private struct UnifiedPlaybackView: View {
                         session.showUnavailableVoices.toggle()
                     }
                 }
+                Divider()
+                Button("Обновить список озвучек") { Task { await session.retryUnavailable() } }
+                    .disabled(session.loading)
                 if !session.failedOptionIDs.isEmpty {
-                    Divider()
-                    Button("Повторить проверку") { Task { await session.retryUnavailable() } }
-                        .disabled(session.loading)
                     Button("Скопировать причины ошибок") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(session.voiceFailureReport, forType: .string)
