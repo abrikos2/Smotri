@@ -177,7 +177,14 @@ enum HappProxySettings {
     static let protocolKey = "happSelectiveProxyProtocol"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
     static var usesSOCKS: Bool { UserDefaults.standard.string(forKey: protocolKey) == "socks5" }
-    static var endpointLabel: String { usesSOCKS ? "SOCKS5 127.0.0.1:10808" : "HTTP 127.0.0.1:10809" }
+    static var usesStandaloneXray: Bool { UserDefaults.standard.string(forKey: protocolKey) == "xray" }
+    static func localPort(socks: Bool, standalone: Bool) -> UInt16 {
+        standalone ? 17809 : (socks ? 10808 : 10809)
+    }
+    static var endpointLabel: String {
+        if usesStandaloneXray { return "Xray HTTP 127.0.0.1:17809" }
+        return usesSOCKS ? "SOCKS5 127.0.0.1:10808" : "HTTP 127.0.0.1:10809"
+    }
 
     // Only on explicit user action in Settings. Tests a public metadata endpoint,
     // not the availability of a particular title or its media segments.
@@ -189,11 +196,11 @@ enum HappProxySettings {
 
     // Only public AniLiberty metadata uses this isolated session. No cookies,
     // account credentials, global network preferences or automatic direct failover.
-    static func configuration(socks: Bool) -> URLSessionConfiguration {
+    static func configuration(socks: Bool, standalone: Bool = false) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
-        let port = NWEndpoint.Port(rawValue: socks ? 10808 : 10809)!
+        let port = NWEndpoint.Port(rawValue: localPort(socks: socks, standalone: standalone))!
         let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
-        var proxy = socks ? ProxyConfiguration(socksv5Proxy: endpoint)
+        var proxy = socks && !standalone ? ProxyConfiguration(socksv5Proxy: endpoint)
                           : ProxyConfiguration(httpCONNECTProxy: endpoint)
         proxy.allowFailover = false
         config.proxyConfigurations = [proxy]
@@ -236,7 +243,7 @@ enum HappMetadataFallback {
                 // without logging URLs, credentials or response bodies.
                 if isExplicitDenial(error) { throw error }
                 throw NSError(domain: "Happ.MetadataUnavailable", code: failure.code,
-                              userInfo: ["NSLocalizedDescription": "Резервный маршрут Happ не вернул данные релиза.",
+                              userInfo: ["NSLocalizedDescription": "Резервный прокси не вернул данные релиза.",
                                          "AniLibertyResponseType": failure.domain,
                                          "AniLibertyPath": failure.userInfo["AniLibertyPath"] as? String ?? directFailure.userInfo["AniLibertyPath"] as? String ?? "release detail",
                                          "HappDirectFailure": "\(directFailure.domain) (\(directFailure.code))"])
@@ -335,7 +342,7 @@ enum AniAPI {
             else { throw URLError(.unsupportedURL) }
             request.timeoutInterval = 8
             request.cachePolicy = .reloadIgnoringLocalCacheData
-            let session = URLSession(configuration: HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS))
+            let session = URLSession(configuration: HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray))
             defer { session.finishTasksAndInvalidate() }
             (data, response) = try await session.data(for: request)
         }

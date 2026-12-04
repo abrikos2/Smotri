@@ -414,23 +414,24 @@ private struct HappNetworkSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Сетевые настройки").font(.title2.bold())
-            Toggle("Резервный маршрут через Happ", isOn: $enabled).disabled(checking)
+            Toggle("Резервный маршрут через локальный прокси", isOn: $enabled).disabled(checking)
             Picker("Локальный прокси", selection: $transport) {
                 Text("HTTP · 127.0.0.1:10809").tag("http")
                 Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
+                Text("Независимый Xray · 127.0.0.1:17809").tag("xray")
             }.disabled(!enabled || checking)
             HStack(spacing: 10) {
-                Button("Проверить Happ") {
+                Button("Проверить прокси") {
                     checking = true
                     connectionResult = nil
                     Task {
                         defer { checking = false }
                         do {
                             let count = try await HappProxySettings.checkConnection()
-                            connectionResult = "API отвечает через Happ (HTTP 2xx, результатов: \(count)). Видео не проверялось."
+                            connectionResult = "API отвечает через выбранный прокси (HTTP 2xx, результатов: \(count)). Видео не проверялось."
                         } catch {
                             let failure = error as NSError
-                            connectionResult = "Запрос через Happ не удался: \(failure.domain) (\(failure.code))."
+                            connectionResult = "Запрос через прокси не удался: \(failure.domain) (\(failure.code))."
                         }
                     }
                 }.disabled(!enabled || checking)
@@ -440,10 +441,10 @@ private struct HappNetworkSettingsView: View {
                 Text(connectionResult).font(.caption).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Сначала используется системное подключение. Happ запрашивается только для данных выбранного релиза AniLiberty при ошибке соединения, 404 или отсутствии точного соответствия. Явные ограничения сервиса сохраняются.")
+            Text("Сначала используется системное подключение. Резервный прокси запрашивается только для данных выбранного релиза AniLiberty при ошибке соединения, 404 или отсутствии точного соответствия. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+            Text(transport == "xray" ? "Запусти локальный помощник scripts/smotri-xray.py. Happ не требуется. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }

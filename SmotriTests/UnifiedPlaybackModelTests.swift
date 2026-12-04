@@ -341,6 +341,13 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func standaloneXrayHasSeparateLoopbackPort() {
+        #expect(HappProxySettings.localPort(socks: false, standalone: true) == 17809)
+        #expect(HappProxySettings.localPort(socks: true, standalone: true) == 17809)
+        #expect(HappProxySettings.localPort(socks: false, standalone: false) == 10809)
+        #expect(HappProxySettings.localPort(socks: true, standalone: false) == 10808)
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

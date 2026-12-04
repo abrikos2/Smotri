@@ -68,27 +68,27 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         catch {
             try Task.checkCancellation()
             if HappMetadataFallback.isExplicitDenial(error) { allowHappDiscovery = false }
-            recordFailure(route == .happ ? "AniLiberty / Happ / поиск" : "AniLiberty / поиск", error)
+            recordFailure(route == .happ ? "AniLiberty / прокси / поиск" : "AniLiberty / поиск", error)
             return []
         }
     }
 
     private func discoverViaHapp(_ query: String, matching: (Release) -> Bool) async throws -> Release? {
         guard HappProxySettings.enabled else {
-            discoveryDiagnostics.append("Happ: резервный маршрут выключен в настройках")
+            discoveryDiagnostics.append("Прокси: резервный маршрут выключен в настройках")
             return nil
         }
         guard allowHappDiscovery else {
-            discoveryDiagnostics.append("Happ: повторный поиск не выполнялся после явного отказа сервиса")
+            discoveryDiagnostics.append("Прокси: повторный поиск не выполнялся после явного отказа сервиса")
             return nil
         }
-        discoveryDiagnostics.append("Happ: поиск выбранного релиза через " + HappProxySettings.endpointLabel)
+        discoveryDiagnostics.append("Прокси: поиск выбранного релиза через " + HappProxySettings.endpointLabel)
         let candidates = try await libertySearch(query, route: .happ)
         let matched = candidates.filter(matching)
         let exactName = candidates.filter { titleSearchScore(query: query, names: $0.searchNames) == 10000 }.count
-        discoveryDiagnostics.append("Happ: результатов \(candidates.count), точных названий \(exactName), подтверждённых соответствий \(matched.count)")
+        discoveryDiagnostics.append("Прокси: результатов \(candidates.count), точных названий \(exactName), подтверждённых соответствий \(matched.count)")
         guard matched.count == 1, let release = matched.first else { return nil }
-        discoveryDiagnostics.append("AniLiberty: соответствие найдено через Happ")
+        discoveryDiagnostics.append("AniLiberty: соответствие найдено через резервный прокси")
         return release
     }
 
@@ -96,7 +96,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         sources = []
         discoveryDiagnostics = []
         allowHappDiscovery = true
-        discoveryDiagnostics.append(HappProxySettings.enabled ? "Happ: включён · " + HappProxySettings.endpointLabel : "Happ: выключен")
+        discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси: включён · " + HappProxySettings.endpointLabel : "Прокси: выключен")
         yummyWebsiteURL = nil
         if case .yummy(let title) = source { yummyWebsiteURL = title.pageURL }
         var primaryError: Error?
@@ -114,7 +114,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         try Task.checkCancellation()
         sources = [(source, primary)]
         if primary.contains(where: { $0.metadataViaHapp }) {
-            discoveryDiagnostics.append("AniLiberty: данные релиза получены через Happ")
+            discoveryDiagnostics.append("AniLiberty: данные релиза получены через резервный прокси")
         }
         var liberty: Release?
         switch source {
@@ -231,7 +231,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 try Task.checkCancellation()
                 sources.append((candidate, episodes))
                 if episodes.contains(where: { $0.metadataViaHapp }) {
-                    discoveryDiagnostics.append("AniLiberty: данные релиза получены через Happ")
+                    discoveryDiagnostics.append("AniLiberty: данные релиза получены через резервный прокси")
                 }
                 merged = mergeCatalogEpisodes(primary: merged, additional: episodes)
                 if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
@@ -340,7 +340,7 @@ final class PlaybackSession {
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
         return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
                                             providers: providers, optionCount: options.count,
-                                            viaHapp: selectedEpisode?.metadataViaHapp == true)
+                                            viaПрокси: selectedEpisode?.metadataViaHapp == true)
     }
 
     var playbackErrorSummary: String? {
@@ -571,7 +571,7 @@ final class PlaybackSession {
                 optionFailures[option.id] = nil
                 error = nil
                 if option.providerID == .aniLiberty, selectedEpisode?.metadataViaHapp == true {
-                    playbackNotice = "Данные AniLiberty получены через Happ. Видео — системное подключение."
+                    playbackNotice = "Данные AniLiberty получены через резервный прокси. Видео — системное подключение."
                 } else if option.id != preferred.id {
                     playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
                 }
@@ -933,11 +933,11 @@ private struct UnifiedPlaybackView: View {
 
 /// Include discovery even when playback never obtained a native option.
 func makePlaybackDiagnosticReport(error: String, discovery: [String], providers: String,
-                                  optionCount: Int, viaHapp: Bool) -> String {
+                                  optionCount: Int, viaПрокси: Bool) -> String {
     let details = [
         "Нативных вариантов: \(optionCount)",
         "Источники: " + (providers.isEmpty ? "нет" : providers),
-        "Метаданные серии через Happ: " + (viaHapp ? "да" : "нет"),
+        "Метаданные серии через резервный прокси: " + (viaHapp ? "да" : "нет"),
         "Маршрут AVPlayer: системный"
     ] + discovery
     var seen = Set<String>()
