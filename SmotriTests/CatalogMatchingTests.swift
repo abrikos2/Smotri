@@ -466,6 +466,9 @@ struct PlaybackFallbackTests {
         #expect(session.verifiedOptionIDs == [good.id])
         #expect(session.error == nil)
         #expect(session.playbackNotice != nil)
+        let group = try #require(session.voiceGroups.first)
+        #expect(session.voiceFailureDetail(for: group)?.contains("AVPlayer:") == true)
+        #expect(session.voiceFailureReport.contains("AniLiberty"))
         session.closePlayer()
     }
 }
