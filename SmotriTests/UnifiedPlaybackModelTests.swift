@@ -234,6 +234,20 @@ struct UnifiedPlaybackModelTests {
         #expect(mergeCatalogEpisodes(primary: [native], additional: episodes).first?.webPlayerLabels == ["AniLibria · Kodik"])
     }
 
+    @Test func yummyVideoDecodesAlternateProviderMetadataFormats() throws {
+        // Shapes documented by the official YummyAnime Lampa plugin's
+        // anonymized tests/fixtures/yani-api/videos.json fixture.
+        let json = #"[{"video_id":50001,"number":"1","iframe_url":"https://kodik.example/serial/10001/episode/1","data":{"dubbing":"Studio Example","player":"Kodik"}},{"video_id":50002,"number":"1","url":"https://video.example/shell.php?videoid=900001","data":{"dubbing":"Studio Example","player":"Sibnet"}},{"video_id":50003,"index":2,"player_url":"https://alloha.example/embed/10001/2","data":{"translation":"Subtitles Team","player":"Alloha"}},{"id":50004,"episode":3,"data":"{\"dubbing\":\"Studio\",\"player\":\"Kodik\",\"iframe_url\":\"https://kodik.example/episode/3\"}"}]"#
+        let videos = try JSONDecoder().decode([YummyVideo].self, from: Data(json.utf8))
+        #expect(videos.map(\.episode) == [1, 1, 2, 3])
+        #expect(videos.allSatisfy { $0.url != nil })
+        #expect(videos.allSatisfy { $0.playbackOption == nil })
+        let episodes = yummyCatalogEpisodes(videos)
+        #expect(episodes.count == 3)
+        #expect(episodes.first?.webPlayerLabels == ["Studio Example · Kodik", "Studio Example · Sibnet"])
+        #expect(episodes.last?.webPlayerLabels == ["Studio · Kodik"])
+    }
+
     @Test func browserFallbackUsesOnlyProviderTitlePage() throws {
         let good = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"voshozhdenie-v-teni-2026-12-03","title":"Test"}"#.utf8))
         #expect(good.pageURL?.absoluteString == "https://old.yummyani.me/catalog/item/voshozhdenie-v-teni-2026-12-03")

@@ -69,14 +69,60 @@ struct YummyVideo: Decodable, Identifiable {
     struct Information: Decodable {
         let dubbing: String?
         let player: String?
+        let iframeURL: String?
+
+        enum CodingKeys: String, CodingKey {
+            case dubbing, translation, player, source, service
+            case iframeURL = "iframe_url"
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            dubbing = (try? fields.decode(String.self, forKey: .dubbing))
+                ?? (try? fields.decode(String.self, forKey: .translation))
+            player = (try? fields.decode(String.self, forKey: .player))
+                ?? (try? fields.decode(String.self, forKey: .source))
+                ?? (try? fields.decode(String.self, forKey: .service))
+            iframeURL = try? fields.decode(String.self, forKey: .iframeURL)
+        }
     }
+
     let id: Int
     let number: String?
     let iframeURL: String?
     let data: Information?
 
     enum CodingKeys: String, CodingKey {
-        case id = "video_id", number, iframeURL = "iframe_url", data
+        case videoID = "video_id", id, number, episode, index, iframeURL = "iframe_url", data
+        case url, playerURL = "player_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        func string(_ key: CodingKeys) -> String? {
+            if let value = try? fields.decode(String.self, forKey: key), !value.isEmpty { return value }
+            if let value = try? fields.decode(Int.self, forKey: key) { return String(value) }
+            return nil
+        }
+        guard let rawID = string(.videoID) ?? string(.id), let identifier = Int(rawID) else {
+            throw DecodingError.keyNotFound(CodingKeys.videoID, .init(codingPath: decoder.codingPath,
+                                                                     debugDescription: "Missing video identifier"))
+        }
+        id = identifier
+        number = string(.number) ?? string(.episode) ?? string(.index)
+        let info: Information?
+        if let object = try? fields.decode(Information.self, forKey: .data) {
+            info = object
+        } else if let raw = try? fields.decode(String.self, forKey: .data) {
+            info = try? JSONDecoder().decode(Information.self, from: Data(raw.utf8))
+        } else {
+            info = nil
+        }
+        data = info
+        // The provider exposes alternate URL keys for some players. Accept a
+        // valid HTTPS reference for metadata; unsupported embeds remain web-only.
+        iframeURL = [string(.iframeURL), info?.iframeURL, string(.url), string(.playerURL)]
+            .compactMap { $0 }.first { yummyHTTPSURL($0) != nil }
     }
 
     var episode: Int? { number.flatMap(Int.init) }
