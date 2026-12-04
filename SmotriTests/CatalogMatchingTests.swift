@@ -43,6 +43,25 @@ struct CatalogMatchingTests {
         }
     }
 
+    @Test func optionalCVHDiscoveryHasShortTimeoutAndNoRetry() async throws {
+        let session = CVHPlaybackAPI.freshSession(discoveryOnly: true)
+        defer { session.invalidateAndCancel() }
+        #expect(session.configuration.timeoutIntervalForRequest == 6)
+        #expect(session.configuration.timeoutIntervalForResource == 8)
+        let request = URLRequest(url: try #require(URL(string: "https://example.test/playlist")))
+        var attempts = 0
+        do {
+            _ = try await CVHPlaybackAPI.getResponse(request, retryTransient: false) { _ in
+                attempts += 1
+                throw URLError(.timedOut)
+            }
+            Issue.record("Expected timeout")
+        } catch {
+            #expect((error as NSError).domain == "CVH.Playlist.Timeout")
+        }
+        #expect(attempts == 1)
+    }
+
     @Test func cvhRetriesTimeoutOnceButNeverRetriesProviderDenial() async throws {
         let url = try #require(URL(string: "https://example.test/playlist"))
         let request = URLRequest(url: url)
