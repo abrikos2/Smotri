@@ -7,44 +7,63 @@ struct UnifiedEpisodeList: View {
     var requireOptions = false
     var showHeading = true
     let open: (CatalogEpisode) -> Void
+    @State private var query = ""
+    @State private var ascending = true
+
+    private var visible: [CatalogEpisode] {
+        let matches = episodes.filter { query.isEmpty || ("Серия " + $0.number.formatted() + " " + ($0.name ?? "")).localizedCaseInsensitiveContains(query) }
+        return matches.sorted { ascending ? $0.number < $1.number : $0.number > $1.number }
+    }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             if showHeading {
-                Text("ЭПИЗОДЫ")
-                    .font(.headline)
-                    .padding(.bottom, 4)
+                Text("Эпизоды").font(.system(size: 14, weight: .medium))
+                    .padding(.vertical, 12)
+                    .overlay(alignment: .bottom) { Rectangle().fill(.white).frame(height: 2) }
+                Divider()
             }
-            if episodes.isEmpty {
+            HStack {
+                TextField("Поиск эпизода ...", text: $query).textFieldStyle(.plain)
+                    .padding(.horizontal, 12).frame(height: 36)
+                    .background(Color(white: 0.24), in: RoundedRectangle(cornerRadius: 4))
+                Button { ascending.toggle() } label: { Image(systemName: ascending ? "arrow.down" : "arrow.up") }
+                    .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Сортировка эпизодов")
+            }
+            if visible.isEmpty {
                 ContentUnavailableView("Серии недоступны", systemImage: "play.slash")
             } else {
-                ForEach(episodes) { episode in
-                    Button { open(episode) } label: {
-                        HStack(spacing: 16) {
-                            Image(systemName: "play.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(SmotriTheme.accent)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Серия \(episode.number.formatted())")
-                                    .font(.headline)
-                                if let name = episode.name, !name.isEmpty {
-                                    Text(name).foregroundStyle(.secondary)
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { episode in
+                        Button { open(episode) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(episode.name ?? "Серия \(episode.number.formatted())").font(.system(size: 14, weight: .medium))
+                                    HStack(spacing: 4) {
+                                        let qualities = Array(Set(episode.options.compactMap(\.quality))).sorted(by: >)
+                                        ForEach(qualities, id: \.self) { quality in
+                                            Text("\(quality)p").font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if qualities.isEmpty { Text("Авто").font(.caption).foregroundStyle(.secondary) }
+                                    }
                                 }
+                                Spacer()
+                                if episode.id == selectedID { Image(systemName: "waveform").foregroundStyle(SmotriTheme.accent) }
+                                Image(systemName: "play.fill").font(.system(size: 18))
+                                    .frame(width: 40)
                             }
-                            Spacer()
-                            if episode.id == selectedID {
-                                Text("Выбрано").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 64)
+                            .background(episode.id == selectedID ? .white.opacity(0.09) : .clear)
+                            .contentShape(Rectangle())
                         }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(episode.id == selectedID ? SmotriTheme.accent.opacity(0.20) : .white.opacity(0.045), in: RoundedRectangle(cornerRadius: 4))
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .disabled(requireOptions && episode.options.isEmpty)
+                        Divider().overlay(.white.opacity(0.05))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(requireOptions && episode.options.isEmpty)
                 }
+                .background(SmotriTheme.surface)
             }
         }
     }

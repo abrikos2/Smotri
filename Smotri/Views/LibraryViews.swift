@@ -5,88 +5,104 @@ struct LibraryNavigationBar: View {
     var onSelect: ((LibraryPage) -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
-            ForEach(LibraryPage.allCases, id: \.self) { item in
+        HStack(spacing: 4) {
+            ForEach([LibraryPage.releases, .catalog, .favorites], id: \.self) { item in
                 Button { page = item; onSelect?(item) } label: {
                     Label(item.rawValue, systemImage: item.icon)
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .foregroundStyle(page == item ? Color.white : Color.white.opacity(0.65))
-                        .background(page == item ? SmotriTheme.accent.opacity(0.35) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 3))
+                        .font(.system(size: 14, weight: .bold))
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .background(page == item ? Color.white.opacity(0.10) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 22)
-        .background(SmotriTheme.background)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
 struct FeaturedReleaseView: View {
     let releases: [Release]
     let featured: Release
+    var viewport: CGSize = CGSize(width: 1000, height: 680)
     let openDetail: (Release) -> Void
     let open: (Release) -> Void
     @State private var selectedID: Int?
 
-    private var selected: Release {
-        releases.first(where: { $0.id == selectedID }) ?? featured
-    }
-
+    private var selected: Release { releases.first { $0.id == selectedID } ?? featured }
     private var selectedIndex: Int { releases.firstIndex { $0.id == selected.id } ?? 0 }
+    private var posterSize: CGSize { SmotriTheme.carouselPoster(viewport) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Последние релизы").font(.title2.bold())
-            HStack(spacing: 12) {
-                Button { move(-1) } label: { Image(systemName: "chevron.left").font(.title2) }
-                    .buttonStyle(.plain).disabled(selectedIndex == 0).help("Предыдущий релиз")
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 10) {
-                            ForEach(releases) { release in
-                                AsyncImage(url: release.posterURL) { image in image.resizable().scaledToFill() } placeholder: {
-                                    Rectangle().fill(SmotriTheme.surface).overlay { Image(systemName: "film").foregroundStyle(.secondary) }
-                                }
-                                .frame(width: 170, height: 240).clipped()
-                                .overlay { Color.black.opacity(selected.id == release.id ? 0 : 0.48) }
-                                .overlay(alignment: .bottom) {
-                                    if selected.id == release.id { Rectangle().fill(SmotriTheme.accent).frame(height: 4) }
-                                }
-                                .contentShape(Rectangle())
-                                .gesture(TapGesture(count: 2).onEnded { open(release) }
-                                    .exclusively(before: TapGesture().onEnded { selectedID = release.id }))
-                                .accessibilityLabel(release.name.main)
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { selectedID = release.id }
-                                .id(release.id)
+        VStack(alignment: .leading, spacing: 16) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(releases) { release in
+                            AsyncImage(url: release.posterURL) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Rectangle().fill(SmotriTheme.surface)
                             }
+                            .frame(width: posterSize.width, height: posterSize.height)
+                            .clipped()
+                            .overlay { Color.black.opacity(selected.id == release.id ? 0 : 0.75) }
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .contentShape(Rectangle())
+                            .gesture(TapGesture(count: 2).onEnded { open(release) }
+                                .exclusively(before: TapGesture().onEnded { selectedID = release.id }))
+                            .accessibilityLabel(release.name.main)
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { selectedID = release.id }
+                            .id(release.id)
                         }
                     }
-                    .onChange(of: selectedID) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
                 }
-                Button { move(1) } label: { Image(systemName: "chevron.right").font(.title2) }
-                    .buttonStyle(.plain).disabled(selectedIndex + 1 >= releases.count).help("Следующий релиз")
+                .scrollIndicators(.hidden)
+                .onChange(of: selectedID) { _, id in if let id { withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } } }
             }
-            Text(selected.name.main).font(.system(size: 36, weight: .black)).lineLimit(2)
-            if let english = selected.name.english, !english.isEmpty { Text(english).font(.title3).foregroundStyle(.secondary) }
-            HStack {
-                BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
-                if let year = selected.year { Text(String(year)).padding(8).background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4)) }
-                Text("\(selectedIndex + 1) / \(releases.count)").font(.caption).foregroundStyle(.secondary)
+            .overlay(alignment: .leading) {
+                Button { move(-1) } label: { Image(systemName: "arrow.left").font(.system(size: 22)) }
+                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex == 0)
+                    .offset(x: -43)
             }
-            if let description = selected.description, !description.isEmpty { Text(description).foregroundStyle(.secondary).lineLimit(3) }
-            HStack(spacing: 12) {
-                Button { open(selected) } label: { Label("СМОТРЕТЬ", systemImage: "play.fill").font(.headline).padding(5) }
-                    .buttonStyle(.borderedProminent).tint(SmotriTheme.accent)
-                Button { openDetail(selected) } label: { Label("О РЕЛИЗЕ", systemImage: "info.circle").font(.headline).padding(5) }
-                    .buttonStyle(.bordered)
+            .overlay(alignment: .trailing) {
+                Button { move(1) } label: { Image(systemName: "arrow.right").font(.system(size: 22)) }
+                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex + 1 >= releases.count)
+                    .offset(x: 43)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(selected.name.main).font(.system(size: 45, weight: .black)).lineLimit(1)
+                if let english = selected.name.english, !english.isEmpty {
+                    Text(english).font(.system(size: 16))
+                }
+                HStack(spacing: 4) {
+                    BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
+                    if let episode = selected.episodes?.max(by: { $0.ordinal < $1.ordinal }) {
+                        Text("Серия \(episode.ordinal.formatted())").font(.system(size: 14, weight: .black))
+                            .padding(.horizontal, 12).frame(height: 36)
+                            .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .padding(.vertical, 8)
+                if let description = selected.description, !description.isEmpty {
+                    Text(description).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
+                        .lineLimit(3).frame(maxHeight: 75, alignment: .topLeading)
+                }
+            }
+            HStack(spacing: 4) {
+                Button("Смотреть") { open(selected) }.buttonStyle(LibrixButtonStyle())
+                Button("Релиз") { openDetail(selected) }.buttonStyle(LibrixButtonStyle())
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.leftArrow) { move(-1); return .handled }
+        .onKeyPress(.rightArrow) { move(1); return .handled }
+        .onKeyPress(.return) { open(selected); return .handled }
+        .onKeyPress(.space) { open(selected); return .handled }
     }
 
     private func move(_ step: Int) {

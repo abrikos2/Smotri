@@ -11,9 +11,9 @@ enum LibraryPage: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .releases: "play.rectangle"
-        case .catalog: "square.grid.2x2"
-        case .favorites: "bookmark"
+        case .releases: "rectangle.split.3x1"
+        case .catalog: "folder"
+        case .favorites: "star.fill"
         case .history: "clock.arrow.circlepath"
         }
     }
@@ -68,42 +68,58 @@ struct AniLibertyView: View {
                 route = nil
             }
         } else {
-            VStack(spacing: 0) {
-                LibraryNavigationBar(page: $page) { item in
-                    if item == .releases {
-                        search = ""
-                        olderPage = 0
-                        hasOlder = true
-                        olderError = nil
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    HStack(spacing: 16) {
+                        LibraryNavigationBar(page: $page) { item in
+                            if item == .releases {
+                                search = ""
+                                olderPage = 0
+                                hasOlder = true
+                                olderError = nil
+                                Task { await load() }
+                            }
+                        }
+                        HStack(spacing: 6) {
+                            TextField("Поиск релиза ...", text: $search)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 16))
+                                .onChange(of: search) { _, value in if !value.isEmpty { page = .catalog } }
+                            if !search.isEmpty {
+                                Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .background(Color(white: 0.38), in: RoundedRectangle(cornerRadius: 4))
+                        HStack(spacing: 0) {
+                            Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.help("Обновить")
+                            Button { page = .history } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
+                            Button { showYummySettings = true } label: { Image(systemName: "gearshape.fill") }.help("Настройки YummyAnime")
+                            Menu {
+                                Button("Аккаунт AniLiberty") { showAccount = true }
+                                Button("Вход AnimeGo") { if let url = URL(string: "https://animego.org/login") { openURL(url) } }
+                            } label: { Image(systemName: "person.crop.circle.fill").font(.system(size: 22)) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        }
+                        .font(.system(size: 20))
+                        .buttonStyle(LibrixIconButtonStyle(size: 38))
                     }
-                }
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Поиск по каталогу…", text: $search)
-                        .textFieldStyle(.plain)
-                        .onChange(of: search) { _, value in if !value.isEmpty { page = .catalog } }
-                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
-                    Spacer()
-                    Button { showYummySettings = true } label: { Image(systemName: "gearshape") }.help("Настройки YummyAnime")
-                    Button { if let url = URL(string: "https://animego.org/login") { openURL(url) } } label: { Image(systemName: "person.crop.circle") }.help("Вход AnimeGo")
-                    Button { showAccount = true } label: { Image(systemName: "person.crop.circle.badge.checkmark") }.help("Аккаунт AniLiberty")
-                }
-                .buttonStyle(.borderless)
-                .padding(12)
-                .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
-                .padding(.horizontal, 28).padding(.vertical, 12)
-                switch page {
-                case .releases:
-                    releaseWheel
-                case .catalog:
-                    catalog
-                case .favorites:
-                    BookmarksPage(account: account, openRelease: { route = .release($0) }) { item in
-                        Task { await openBookmark(item) }
-                    }
-                case .history:
-                    HistoryPage(history: history, openError: historyError) { item in
-                        Task { await openHistory(item) }
+                    .frame(height: SmotriTheme.toolbarHeight)
+                    .padding(.horizontal, SmotriTheme.sideInset(geometry.size.width))
+                    switch page {
+                    case .releases:
+                        releaseWheel(viewport: geometry.size)
+                    case .catalog:
+                        catalog
+                    case .favorites:
+                        BookmarksPage(account: account, openRelease: { route = .release($0) }) { item in
+                            Task { await openBookmark(item) }
+                        }
+                    case .history:
+                        HistoryPage(history: history, openError: historyError) { item in
+                            Task { await openHistory(item) }
+                        }
                     }
                 }
             }
@@ -116,7 +132,7 @@ struct AniLibertyView: View {
         }
     }
 
-    private var releaseWheel: some View {
+    private func releaseWheel(viewport: CGSize) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if loading && releases.isEmpty {
@@ -126,7 +142,7 @@ struct AniLibertyView: View {
                                            description: Text(error))
                     Button("Повторить") { Task { await load() } }
                 } else if let featured = releases.first {
-                    FeaturedReleaseView(releases: releases, featured: featured, openDetail: {
+                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, openDetail: {
                         autoStart = false; route = .release($0)
                     }) {
                         autoStart = true
@@ -139,8 +155,9 @@ struct AniLibertyView: View {
                     if let olderError { Text(olderError).foregroundStyle(.secondary) }
                 }
             }
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
+            .padding(.vertical, 15)
+            .frame(maxWidth: .infinity, minHeight: max(0, viewport.height - SmotriTheme.toolbarHeight), alignment: .leading)
         }
         .background(SmotriTheme.background)
         .task(id: yummy.revision) { await load() }
@@ -169,7 +186,10 @@ struct AniLibertyView: View {
 
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text(search.isEmpty ? "Каталог" : "Результаты поиска").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 8) {
+                Text(search.isEmpty ? "Каталог релизов" : "Результаты поиска").font(.system(size: 20, weight: .medium))
+                Text("Выберите релиз для просмотра").font(.system(size: 14)).foregroundStyle(.secondary)
+            }
 
             if let historyError = historyError ?? history.syncError {
                 Text(historyError).font(.caption).foregroundStyle(.secondary)

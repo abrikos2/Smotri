@@ -34,28 +34,30 @@ struct BookmarkMenu: View {
 
 struct UniversalTitleHeader: View {
     let content: TitlePresentation
+    var bookmark: BookmarkTitle? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .center, spacing: 26) {
+            HStack(alignment: .center, spacing: 32) {
                 AsyncImage(url: content.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Rectangle().fill(SmotriTheme.surface)
                 }
-                .frame(width: 160, height: 240)
+                .frame(width: SmotriTheme.releaseAvatar, height: SmotriTheme.releaseAvatar)
                 .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(content.title).font(.largeTitle.weight(.black))
+                    Text(content.title).font(.system(size: 34, weight: .black))
                     if let subtitle = content.subtitle, !subtitle.isEmpty {
                         Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                     }
-                    if let year = content.year {
-                        Text(String(year))
-                            .font(.subheadline)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
+                    HStack(spacing: 4) {
+                        if let bookmark { BookmarkMenu(title: bookmark) }
+                        if let year = content.year {
+                            Text(String(year)).font(.system(size: 14)).padding(.horizontal, 12).frame(height: 36)
+                                .background(Color(white: 0.26), in: RoundedRectangle(cornerRadius: 4))
+                        }
                     }
                 }
                 Spacer(minLength: 0)
@@ -89,7 +91,7 @@ struct CatalogTitleRow: View {
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 4))
             VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.title2.bold()).lineLimit(2)
+                Text(title).font(.system(size: 20, weight: .medium)).lineLimit(2)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -109,8 +111,6 @@ struct CatalogTitleRow: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(SmotriTheme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
     }
 }

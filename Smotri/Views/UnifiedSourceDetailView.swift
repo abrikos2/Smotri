@@ -358,16 +358,16 @@ struct UnifiedSourceDetailView: View {
                         Button(action: onBack) { Label("Назад", systemImage: "chevron.left") }
                             .buttonStyle(.plain)
                         Spacer()
-                        BookmarkMenu(title: session.bookmark)
+                        EmptyView()
                     }
                     .padding(.horizontal, 28)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 8)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 26) {
-                            UniversalTitleHeader(content: session.presentation)
+                            UniversalTitleHeader(content: session.presentation, bookmark: session.bookmark)
                             HStack {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
-                                    .buttonStyle(.borderedProminent).tint(SmotriTheme.accent)
+                                    .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.episodes.isEmpty)
                                 Text("\(session.episodes.count) эпизодов").foregroundStyle(.secondary)
                             }
@@ -515,6 +515,7 @@ private struct UnifiedPlaybackView: View {
                             ending: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.ending : nil,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
                             title: session.presentation.title,
+                            posterURL: session.presentation.posterURL,
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: { session.closePlayer() }) {
             Menu {
@@ -530,8 +531,9 @@ private struct UnifiedPlaybackView: View {
                     }
                 }
             } label: {
-                Label(session.selectedOption?.studio ?? "Озвучка", systemImage: "waveform")
+                Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .disabled(session.options.isEmpty)
             Menu {
                 let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? []
@@ -545,8 +547,9 @@ private struct UnifiedPlaybackView: View {
                     }
                 }
             } label: {
-                Label(session.selectedOption?.qualityLabel ?? "Качество", systemImage: "gearshape")
+                Text(session.selectedOption?.qualityLabel ?? "Авто").font(.system(size: 13, weight: .bold))
             }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .disabled(session.selectedOption == nil)
         }
     }

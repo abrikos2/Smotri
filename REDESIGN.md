@@ -12,3 +12,7 @@ Validation:
 ```sh
 xcodebuild -project Smotri.xcodeproj -scheme Smotri -destination 'platform=macOS' test
 ```
+
+## Second pass: native layout parity
+
+The shared Xcode scheme explicitly includes SmotriTests (BuildAction + Testables), fixing the empty TestAction. Native layout metrics now follow the Vue sources: one 64-point toolbar, 5% base margin, responsive carousel min 175×250 and opacity 0.75, 220-point circular release avatar, 160×240 catalog posters, dense episode list with search and sort, player headline/time above the timeline and three control groups below with 90-point center play button. See UI_REFERENCE.md. Native fonts, SF Symbols and window chrome differ from Electron; pixel-perfect parity is not verified. Comments, downloads, PiP and unsupported reference features are not simulated.

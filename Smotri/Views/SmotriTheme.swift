@@ -1,8 +1,44 @@
 import SwiftUI
 
-/// Original SwiftUI styling, inspired by the dark/red AniLibrix desktop interface.
+/// Layout values transcribed from the AniLibrix Vue/Vuetify renderer.
+/// Source: pavloniym/anilibrix (MIT), master dfb96174.
 enum SmotriTheme {
-    static let background = Color(red: 0.067, green: 0.067, blue: 0.067)
-    static let surface = Color(red: 0.13, green: 0.13, blue: 0.13)
-    static let accent = Color(red: 0.70, green: 0.13, blue: 0.13)
+    static let background = Color(red: 0.071, green: 0.071, blue: 0.071)
+    static let surface = Color(white: 0.118)
+    static let button = Color(white: 0.149)
+    static let muted = Color(white: 0.62)
+    static let accent = Color(red: 179 / 255, green: 33 / 255, blue: 33 / 255)
+    static let catalogPoster = CGSize(width: 160, height: 240)
+    static let releaseAvatar: CGFloat = 220
+    static let playerInset: CGFloat = 32
+    static let toolbarHeight: CGFloat = 64
+    static func sideInset(_ width: CGFloat) -> CGFloat { width * 0.05 }
+    static func carouselPoster(_ size: CGSize) -> CGSize {
+        CGSize(width: max(175, size.width * 0.145), height: max(250, size.height * 0.345))
+    }
+}
+
+struct LibrixButtonStyle: ButtonStyle {
+    var filled = true
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .medium))
+            .padding(.horizontal, 16)
+            .frame(height: 36)
+            .background(filled ? SmotriTheme.button : .clear, in: RoundedRectangle(cornerRadius: 4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(.white.opacity(configuration.isPressed ? 0.16 : 0))
+            }
+    }
+}
+
+struct LibrixIconButtonStyle: ButtonStyle {
+    var size: CGFloat = 44
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: size, height: size)
+            .contentShape(Circle())
+            .background(.white.opacity(configuration.isPressed ? 0.18 : 0), in: Circle())
+    }
 }
