@@ -23,7 +23,7 @@ enum CatalogPlaybackAPI {
             return try await nativeEpisodes(for: release)
         case .animeGo(let title):
             let animeID = try animeGoID(title)
-            return try await AnimeGoAPI.episodes(animeID: animeID).map { number in
+            return try await AnimeGoAPI.episodes(animeID: animeID, catalogPage: title.pageURL).map { number in
                 CatalogEpisode(id: "animego:\(animeID):episode:\(number)", number: Double(number),
                                options: [])
             }
@@ -57,7 +57,7 @@ enum CatalogPlaybackAPI {
               episode.number.rounded() == episode.number,
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
         let animeID = try animeGoID(title)
-        let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number))
+        let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number), catalogPage: title.pageURL)
         return unifiedOptions(for: voices, animeID: animeID, episode: Int(episode.number), pageURL: title.pageURL)
     }
 
@@ -89,7 +89,7 @@ enum CatalogPlaybackAPI {
         guard episode.number.isFinite, episode.number > 0,
               episode.number.rounded() == episode.number,
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
-        return try await AnimeGoAPI.voices(animeID: animeGoID(title), episode: Int(episode.number))
+        return try await AnimeGoAPI.voices(animeID: animeGoID(title), episode: Int(episode.number), catalogPage: title.pageURL)
     }
 
     static func animeGoOptions(for voices: [AnimeGoVoice], episode: CatalogEpisode, title: AnimeGoTitle) throws -> [PlaybackOption] {
@@ -315,7 +315,7 @@ enum CatalogNetwork {
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
         if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
-        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
+        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
     }
 
     static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
