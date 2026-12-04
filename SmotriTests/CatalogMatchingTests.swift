@@ -27,6 +27,22 @@ struct CatalogMatchingTests {
         #expect(requests.last?.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
     }
 
+    @Test func cvhAcceptsOnlyProviderIssuedMediaAndSuccessfulStatus() throws {
+        let json = #"{"status":"STATUS_OK","sources":{"mpegHighUrl":"https://media.okcdn.ru/720.mp4","mpegFullHdUrl":"https://media.vkuser.net/1080.mp4"}}"#
+        let video = try JSONDecoder().decode(CVHPlaybackAPI.Video.self, from: Data(json.utf8))
+        #expect(try CVHPlaybackAPI.mediaURL(in: video).path == "/1080.mp4")
+        let hls = #"{"status":"STATUS_OK","sources":{"hlsUrl":"https://media.okcdn.ru/master.m3u8","mpegHighUrl":"https://media.okcdn.ru/720.mp4"}}"#
+        #expect(try CVHPlaybackAPI.mediaURL(in: JSONDecoder().decode(CVHPlaybackAPI.Video.self, from: Data(hls.utf8))).path == "/master.m3u8")
+        for raw in [
+            #"{"status":"STATUS_BLOCKED","sources":{"mpegHighUrl":"https://media.okcdn.ru/720.mp4"}}"#,
+            #"{"status":"STATUS_OK","sources":{"mpegHighUrl":"https://okcdn.ru.evil.example/720.mp4"}}"#,
+            #"{"status":"STATUS_OK","sources":{}}"#
+        ] {
+            let video = try JSONDecoder().decode(CVHPlaybackAPI.Video.self, from: Data(raw.utf8))
+            #expect(throws: (any Error).self) { try CVHPlaybackAPI.mediaURL(in: video) }
+        }
+    }
+
     @Test func cvhRetriesTimeoutOnceButNeverRetriesProviderDenial() async throws {
         let url = try #require(URL(string: "https://example.test/playlist"))
         let request = URLRequest(url: url)
@@ -340,9 +356,15 @@ struct CatalogMatchingTests {
     }
 
     @Test func cvhDoesNotSelectRestrictedOrAmbiguousEntries() throws {
-        let restricted = #"{"tags":[5],"items":[{"vkId":"123","voiceStudio":"SHIZA Project","episode":1}]}"#
+        let restricted = #"{"tags":[5],"items":[]}"#
         let blocked = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(restricted.utf8))
+        #expect(blocked.isRegionDenied)
         #expect(CVHPlaybackAPI.videoID(in: blocked, studio: "SHIZA Project", episode: 1) == nil)
+        let available = #"{"tags":[5],"items":[{"vkId":"123","voiceStudio":"SHIZA Project","episode":1}]}"#
+        let populated = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(available.utf8))
+        #expect(!populated.isRegionDenied)
+        #expect(CVHPlaybackAPI.videoID(in: populated, studio: "SHIZA Project", episode: 1) == "123")
+        #expect(CVHPlaybackAPI.videoID(in: populated, studio: "SHIZA Project", episode: 2) == nil)
         let ambiguous = #"{"vt":"temporary","items":[{"vkId":"123","voiceStudio":"SHIZA Project","episode":1},{"vkId":"456","voiceStudio":"SHIZA Project","episode":1},{"vkId":"789","voiceStudio":"Other"}]}"#
         let playlist = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(ambiguous.utf8))
         #expect(CVHPlaybackAPI.videoID(in: playlist, studio: "code", episode: 1, label: "SHIZA Project") == nil)
