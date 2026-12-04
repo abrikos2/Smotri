@@ -343,6 +343,14 @@ struct UnifiedPlaybackModelTests {
         #expect(!YummyVideo.isMedia(URL(string:"https://yani.tv.example.com/video.mp4")!))
     }
 
+    @Test func explicitDirectMediaWinsOverCVHReferenceForSameRecord() throws {
+        let json = #"{"id":10,"number":1,"iframe_url":"https://ru.yummyani.me/iframeCVH.html?anime_id=1&episode=1","data":{"dubbing":"SHIZA Project","player":"CVH","hls_url":"https://cdn.yani.tv/video.m3u8"}}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        #expect(video.playbackOption?.engine == .directMedia)
+        #expect(video.playbackOption?.studio == "SHIZA Project")
+        #expect(video.url?.absoluteString == "https://cdn.yani.tv/video.m3u8")
+    }
+
     @Test func playbackErrorsDistinguishProviderFlagFromRegionDenial() {
         let cvh = playbackFailureSummary(error: "CVH.RegionUnavailable", diagnostics: [])
         #expect(cvh.contains("флаг 5"))
