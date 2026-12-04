@@ -135,6 +135,71 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 
+    /// Uses an application key explicitly configured for CI. It is not stored
+    /// in preferences or printed in logs. The catalogue must confirm the title.
+    @MainActor
+    func testYummyCVHNativeStartup() async throws {
+        guard let key = ProcessInfo.processInfo.environment["SMOTRI_YUMMY_APP_KEY"], !key.isEmpty else {
+            throw XCTSkip("No YummyAnime application key configured for live CI.")
+        }
+        struct Response<T: Decodable>: Decodable { let response: T }
+        func request<T: Decodable>(_ url: URL, type: T.Type) async throws -> T {
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue(key, forHTTPHeaderField: "X-Application")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("ru", forHTTPHeaderField: "Lang")
+            let (data, response) = try await CatalogNetwork.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200..<300).contains(http.statusCode) else {
+                throw NSError(domain: "YummyAnime.LiveHTTP", code: http.statusCode)
+            }
+            return try JSONDecoder().decode(Response<T>.self, from: data).response
+        }
+        let titleName = "Одиночество на двоих"
+        var search = URLComponents(string: "https://api.yani.tv/anime")!
+        search.queryItems = [.init(name: "q", value: titleName), .init(name: "limit", value: "30")]
+        do {
+            let titles = try await request(try XCTUnwrap(search.url), type: [YummyTitle].self)
+            let matches = titles.filter { $0.title.caseInsensitiveCompare(titleName) == .orderedSame }
+            guard matches.count == 1, let title = matches.first else {
+                XCTFail("YummyAnime live test requires one exact title; found \(matches.count)")
+                return
+            }
+            let url = try XCTUnwrap(URL(string: "https://api.yani.tv/anime/\(title.id)/videos"))
+            let videos = try await request(url, type: [YummyVideo].self)
+            let episodes = yummyCatalogEpisodes(videos, pageURL: title.pageURL)
+            let episode = try XCTUnwrap(episodes.first { $0.number == 1 })
+            let player = AVPlayer()
+            player.isMuted = true
+            defer { player.pause(); player.replaceCurrentItem(with: nil) }
+            for studio in ["SHIZA Project", "Animedia", "Persona99", "Get Smart Group"] {
+                let candidates = episode.options.filter {
+                    $0.voiceKey == dubbingIdentity(studio) && $0.isNative
+                }
+                var started = false
+                var failures: [String] = []
+                for option in candidates {
+                    do {
+                        guard case .direct(let url) = try await CatalogPlaybackAPI.resolve(option) else {
+                            throw URLError(.unsupportedURL)
+                        }
+                        try await DirectPlaybackPreparation.start(url, player: player)
+                        started = true
+                        print("SMOTRI_CVH_LIVE: started " + studio)
+                        break
+                    } catch {
+                        failures.append(safeCode(error))
+                    }
+                }
+                if !started {
+                    XCTFail(studio + ": " + (failures.isEmpty ? "no native option" : failures.joined(separator: "; ")))
+                }
+            }
+        } catch {
+            XCTFail("YummyAnime live catalogue: " + safeCode(error))
+        }
+    }
+
     private func safeCode(_ error: Error) -> String {
         switch error {
         case DecodingError.typeMismatch(_, let context),
