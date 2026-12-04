@@ -149,12 +149,42 @@ enum CVHPlaybackAPI {
         let vt: String?
         let tags: [Int]?
         let isSerial: Bool?
+
+        // The provider's own YummyAnime Lampa integration treats tag 5 as
+        // a region denial only when the playlist contains no video items.
+        var isRegionDenied: Bool { items.isEmpty && tags?.contains(5) == true }
     }
 
-    private struct Video: Decodable {
-        struct Sources: Decodable { let hlsUrl: String? }
+    struct Video: Decodable {
+        struct Sources: Decodable {
+            let hlsUrl: String?
+            let mpegLowestUrl: String?
+            let mpegLowUrl: String?
+            let mpegMediumUrl: String?
+            let mpegHighUrl: String?
+            let mpegFullHdUrl: String?
+        }
         let status: String?
         let sources: Sources?
+    }
+
+    /// Use only media links explicitly returned by the provider.
+    static func mediaURL(in video: Video) throws -> URL {
+        guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
+        guard let sources = video.sources else { throw NSError(domain: "CVH.Video.MissingMedia", code: 4) }
+        let candidates = [sources.hlsUrl, sources.mpegFullHdUrl, sources.mpegHighUrl,
+                          sources.mpegMediumUrl, sources.mpegLowUrl, sources.mpegLowestUrl]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !candidates.isEmpty else { throw NSError(domain: "CVH.Video.MissingMedia", code: 4) }
+        for raw in candidates {
+            guard let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
+                  stream.user == nil, stream.password == nil, stream.port == nil || stream.port == 443,
+                  let host = stream.host?.lowercased(),
+                  ["vkuser.net", "okcdn.ru"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { continue }
+            return stream
+        }
+        throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5)
     }
 
     static func stream(for embedURL: URL) async throws -> URL {
@@ -175,7 +205,7 @@ enum CVHPlaybackAPI {
         let label = query.first(where: { $0.name == "dubbing" })?.value ?? ""
         guard !studio.isEmpty || !label.isEmpty else { throw URLError(.unsupportedURL) }
         let playlist = try await loadPlaylist(anime: anime, episode: episode, embedURL: embedURL, session: session)
-        if playlist.tags?.contains(5) == true {
+        if playlist.isRegionDenied {
             throw NSError(domain: "CVH.RegionUnavailable", code: 5)
         }
         guard let token = playlist.vt, !token.isEmpty else { throw NSError(domain: "CVH.Playlist.MissingToken", code: 1) }
@@ -186,16 +216,7 @@ enum CVHPlaybackAPI {
         videoURL?.queryItems = [.init(name: "vt", value: token)]
         guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
         let video: Video = try await request(endpoint, referer: embedURL, session: session)
-        guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
-        guard let raw = video.sources?.hlsUrl, !raw.isEmpty else {
-            throw NSError(domain: "CVH.Video.MissingHLS", code: 4)
-        }
-        guard let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
-              let host = stream.host?.lowercased(),
-              host.hasSuffix(".vkuser.net") || host.hasSuffix(".okcdn.ru") else {
-            throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5)
-        }
-        return stream
+        return try mediaURL(in: video)
     }
 
     private static func loadPlaylist(anime: String, episode: Int, embedURL: URL, session: URLSession) async throws -> Playlist {
@@ -242,13 +263,13 @@ enum CVHPlaybackAPI {
         guard ids.count == 1, let id = ids.first,
               let ref = URL(string: "https://ru.yummyani.me/iframeCVH.html?anime_id=\(id)&episode=\(number)") else { return [] }
         let playlist = try await loadPlaylist(anime: id, episode: number, embedURL: ref, session: session)
-        if playlist.tags?.contains(5) == true { throw NSError(domain: "CVH.RegionUnavailable", code: 5) }
+        if playlist.isRegionDenied { throw NSError(domain: "CVH.RegionUnavailable", code: 5) }
         return voices(in: playlist, reference: ref, episode: number, existing: options)
     }
 
     static func voices(in playlist: Playlist, reference: URL, episode: Int, existing: [PlaybackOption]) -> [PlaybackOption] {
         guard var parts = URLComponents(url: reference, resolvingAgainstBaseURL: false),
-              let items = parts.queryItems, playlist.tags?.contains(5) != true else { return [] }
+              let items = parts.queryItems, !playlist.isRegionDenied else { return [] }
         let base = items.filter { !["dubbing", "dubbing_code"].contains($0.name) }
         var seen = Set<String>()
         for option in existing {
@@ -273,7 +294,7 @@ enum CVHPlaybackAPI {
     }
 
     static func videoID(in playlist: Playlist, studio: String, episode: Int, label: String = "") -> String? {
-        guard playlist.tags?.contains(5) != true else { return nil }
+        guard !playlist.isRegionDenied else { return nil }
         // Never treat an unspecified serial episode as the requested episode.
         let items = playlist.items.filter {
             $0.episode == episode || (playlist.isSerial == false && episode == 1 && $0.episode == nil)
