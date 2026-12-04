@@ -564,6 +564,31 @@ private final class RefreshingPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackRetryTests {
+    @Test func targetedRetryKeepsRequestedStudio() async throws {
+        let good = PlaybackOption(id: "good", source: "AnimeGo", label: "Other", location: .direct(URL(string: "https://example.test/good")!))
+        let bad = PlaybackOption(id: "bad", source: "YummyAnime", label: "SHIZA Project", location: .direct(URL(string: "https://example.test/expired")!))
+        let fresh = PlaybackOption(id: "fresh", source: "YummyAnime", label: "SHIZA Project", location: .direct(URL(string: "https://example.test/current")!))
+        let first = CatalogEpisode(id: "episode", number: 1, options: [good, bad])
+        let updated = CatalogEpisode(id: first.id, number: 1, options: [good, fresh])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        var attempted: [URL] = []
+        let session = PlaybackSession(source: .aniLiberty(release),
+                                      provider: RefreshingPlaybackProvider(stale: first, fresh: updated),
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
+            attempted.append(url)
+            if url.lastPathComponent == "expired" { throw URLError(.timedOut) }
+        })
+        await session.load()
+        await session.open(first)
+        #expect(session.selectedOption == good)
+        await session.select(bad)
+        #expect(session.failedOptionIDs.contains(bad.id))
+        await session.retryUnavailable(voiceKey: bad.voiceKey)
+        #expect(session.selectedOption == fresh)
+        #expect(attempted.map(\.lastPathComponent) == ["good", "expired", "current"])
+        session.closePlayer()
+    }
+
     @Test func refreshReplacesExpiredLinkAndClearsFailure() async throws {
         let staleURL = try #require(URL(string: "https://example.test/expired"))
         let freshURL = try #require(URL(string: "https://example.test/current"))
