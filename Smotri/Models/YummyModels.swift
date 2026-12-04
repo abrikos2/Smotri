@@ -116,10 +116,14 @@ struct YummyVideo: Decodable, Identifiable {
         let dubbing: String?
         let player: String?
         let iframeURL: String?
+        let hlsURL: String?
+        let videoURL: String?
+        let url: String?
+        let playerURL: String?
 
         enum CodingKeys: String, CodingKey {
-            case dubbing, translation, player, source, service
-            case iframeURL = "iframe_url"
+            case dubbing, translation, player, source, service, url
+            case iframeURL = "iframe_url", hlsURL = "hls_url", videoURL = "video_url", playerURL = "player_url"
         }
 
         init(from decoder: Decoder) throws {
@@ -130,6 +134,10 @@ struct YummyVideo: Decodable, Identifiable {
                 ?? (try? fields.decode(String.self, forKey: .source))
                 ?? (try? fields.decode(String.self, forKey: .service))
             iframeURL = try? fields.decode(String.self, forKey: .iframeURL)
+            hlsURL = try? fields.decode(String.self, forKey: .hlsURL)
+            videoURL = try? fields.decode(String.self, forKey: .videoURL)
+            url = try? fields.decode(String.self, forKey: .url)
+            playerURL = try? fields.decode(String.self, forKey: .playerURL)
         }
     }
 
@@ -167,11 +175,17 @@ struct YummyVideo: Decodable, Identifiable {
         data = info
         // The provider exposes alternate URL keys for some players. Accept a
         // valid HTTPS reference for metadata; unsupported embeds remain web-only.
-        let candidates = [string(.iframeURL), info?.iframeURL, string(.hlsURL), string(.videoURL),
-                          string(.url), string(.playerURL)].compactMap { $0 }
+        let candidates = [string(.hlsURL), info?.hlsURL, string(.videoURL), info?.videoURL,
+                          string(.iframeURL), info?.iframeURL, string(.url), info?.url,
+                          string(.playerURL), info?.playerURL].compactMap { $0 }
+        // A genuine media URL supplied by the catalogue takes priority over an
+        // iframe in the same record; do not infer a media URL from an iframe.
         iframeURL = candidates.first { raw in
             guard let url = yummyHTTPSURL(raw) else { return false }
-            return Self.isMedia(url) || (url.host == "ru.yummyani.me" && url.path == "/iframeCVH.html")
+            return Self.isMedia(url)
+        } ?? candidates.first { raw in
+            guard let url = yummyHTTPSURL(raw) else { return false }
+            return url.host == "ru.yummyani.me" && url.path == "/iframeCVH.html"
         } ?? candidates.first { yummyHTTPSURL($0) != nil }
     }
 
