@@ -316,6 +316,31 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func diagnosticsRetainDiscoveryWhenNoNativeOptionExists() {
+        let report = makePlaybackDiagnosticReport(error: "Нет вариантов", discovery: [
+            "Happ: включён", "Happ: результатов 1, точных названий 1, подтверждённых соответствий 0"
+        ], providers: "", optionCount: 0, viaHapp: false)
+        #expect(report.contains("Нативных вариантов: 0"))
+        #expect(report.contains("Happ: включён"))
+        #expect(report.contains("подтверждённых соответствий 0"))
+        #expect(report.contains("Маршрут AVPlayer: системный"))
+    }
+
+    @Test func happFailurePreservesBothRouteCodes() async throws {
+        do {
+            let _: (Int, AniRequestRoute) = try await HappMetadataFallback.load(enabled: true) { route in
+                if route == .system { throw NSError(domain: "AniLiberty.HTTP", code: 404) }
+                throw URLError(.cannotConnectToHost)
+            }
+            Issue.record("Expected failure on both routes")
+        } catch {
+            let failure = error as NSError
+            #expect(failure.domain == "Happ.MetadataUnavailable")
+            #expect(failure.code == URLError.cannotConnectToHost.rawValue)
+            #expect(failure.userInfo["HappDirectFailure"] as? String == "AniLiberty.HTTP (404)")
+        }
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

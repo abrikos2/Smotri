@@ -177,6 +177,15 @@ enum HappProxySettings {
     static let protocolKey = "happSelectiveProxyProtocol"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
     static var usesSOCKS: Bool { UserDefaults.standard.string(forKey: protocolKey) == "socks5" }
+    static var endpointLabel: String { usesSOCKS ? "SOCKS5 127.0.0.1:10808" : "HTTP 127.0.0.1:10809" }
+
+    // Only on explicit user action in Settings. Tests a public metadata endpoint,
+    // not the availability of a particular title or its media segments.
+    static func checkConnection() async throws -> Int {
+        let releases: [Release] = try await AniAPI.fetch("/app/search/releases",
+            query: [.init(name: "query", value: "Ночь дурака")], fresh: true, route: .happ)
+        return releases.count
+    }
 
     // Only public AniLiberty metadata uses this isolated session. No cookies,
     // account credentials, global network preferences or automatic direct failover.
@@ -218,6 +227,7 @@ enum HappMetadataFallback {
         catch {
             try Task.checkCancellation()
             guard enabled, canRetry(error) else { throw error }
+            let directFailure = error as NSError
             do { return (try await operation(.happ), .happ) }
             catch {
                 try Task.checkCancellation()
@@ -227,7 +237,9 @@ enum HappMetadataFallback {
                 if isExplicitDenial(error) { throw error }
                 throw NSError(domain: "Happ.MetadataUnavailable", code: failure.code,
                               userInfo: ["NSLocalizedDescription": "Резервный маршрут Happ не вернул данные релиза.",
-                                         "AniLibertyResponseType": failure.domain])
+                                         "AniLibertyResponseType": failure.domain,
+                                         "AniLibertyPath": failure.userInfo["AniLibertyPath"] as? String ?? directFailure.userInfo["AniLibertyPath"] as? String ?? "release detail",
+                                         "HappDirectFailure": "\(directFailure.domain) (\(directFailure.code))"])
             }
         }
     }

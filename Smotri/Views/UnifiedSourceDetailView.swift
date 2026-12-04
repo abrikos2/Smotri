@@ -59,7 +59,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         default:
             explanation = ""
         }
-        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation)
+        let original = (code.userInfo["HappDirectFailure"] as? String).map { " · исходный запрос: " + $0 } ?? ""
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation + original)
     }
 
     private func libertySearch(_ query: String, route: AniRequestRoute = .system) async throws -> [Release] {
@@ -73,9 +74,20 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     private func discoverViaHapp(_ query: String, matching: (Release) -> Bool) async throws -> Release? {
-        guard HappProxySettings.enabled, allowHappDiscovery else { return nil }
+        guard HappProxySettings.enabled else {
+            discoveryDiagnostics.append("Happ: резервный маршрут выключен в настройках")
+            return nil
+        }
+        guard allowHappDiscovery else {
+            discoveryDiagnostics.append("Happ: повторный поиск не выполнялся после явного отказа сервиса")
+            return nil
+        }
+        discoveryDiagnostics.append("Happ: поиск выбранного релиза через " + HappProxySettings.endpointLabel)
         let candidates = try await libertySearch(query, route: .happ)
-        guard let release = uniqueMatch(candidates, where: matching) else { return nil }
+        let matched = candidates.filter(matching)
+        let exactName = candidates.filter { titleSearchScore(query: query, names: $0.searchNames) == 10000 }.count
+        discoveryDiagnostics.append("Happ: результатов \(candidates.count), точных названий \(exactName), подтверждённых соответствий \(matched.count)")
+        guard matched.count == 1, let release = matched.first else { return nil }
         discoveryDiagnostics.append("AniLiberty: соответствие найдено через Happ")
         return release
     }
@@ -84,6 +96,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         sources = []
         discoveryDiagnostics = []
         allowHappDiscovery = true
+        discoveryDiagnostics.append(HappProxySettings.enabled ? "Happ: включён · " + HappProxySettings.endpointLabel : "Happ: выключен")
         yummyWebsiteURL = nil
         if case .yummy(let title) = source { yummyWebsiteURL = title.pageURL }
         var primaryError: Error?
@@ -320,6 +333,14 @@ final class PlaybackSession {
     var yummyPageURL: URL? {
         if case .yummy(let title) = source { return title.pageURL }
         return provider.yummyWebsiteURL
+    }
+
+    var playbackDiagnosticReport: String? {
+        guard let error else { return nil }
+        let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
+        return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
+                                            providers: providers, optionCount: options.count,
+                                            viaHapp: selectedEpisode?.metadataViaHapp == true)
     }
 
     var playbackErrorSummary: String? {
@@ -828,7 +849,7 @@ private struct UnifiedPlaybackView: View {
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
 
     var body: some View {
-        UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.error,
+        UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
                             opening: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.opening : nil,
                             ending: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.ending : nil,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
@@ -907,4 +928,19 @@ private struct UnifiedPlaybackView: View {
             }
         }
     }
+}
+
+
+/// Include discovery even when playback never obtained a native option.
+func makePlaybackDiagnosticReport(error: String, discovery: [String], providers: String,
+                                  optionCount: Int, viaHapp: Bool) -> String {
+    let details = [
+        "Нативных вариантов: \(optionCount)",
+        "Источники: " + (providers.isEmpty ? "нет" : providers),
+        "Метаданные серии через Happ: " + (viaHapp ? "да" : "нет"),
+        "Маршрут AVPlayer: системный"
+    ] + discovery
+    var seen = Set<String>()
+    return (error.components(separatedBy: "\n") + details)
+        .filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: "\n")
 }
