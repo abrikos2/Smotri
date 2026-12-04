@@ -229,7 +229,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         HStack(spacing: 0) {
                             if let onLibraryPage {
                                 Button { onLibraryPage(.releases) } label: {
-                                    Image(systemName: "rectangle.split.3x1").font(.system(size: 24))
+                                    LibrixIcon(name: "view-column")
                                 }.help("К списку релизов")
                             }
                             Button(action: onBack) {
@@ -238,11 +238,11 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             }.help("К релизу")
                             if let onLibraryPage {
                                 Button { onLibraryPage(.favorites) } label: {
-                                    Image(systemName: "star.fill").font(.system(size: 24))
+                                    LibrixIcon(name: "star")
                                 }.help("Избранное")
                             }
                             Button { showsEpisodes.toggle(); revealToolbar() } label: {
-                                Image(systemName: "list.bullet.rectangle").font(.system(size: 24))
+                                LibrixIcon(name: "playlist-play")
                             }.help("Эпизоды")
                             if let skip = activeSkip {
                                 Button { seek(skip.end) } label: { Text(skip.label).font(.system(size: 12, weight: .bold)) }
@@ -252,15 +252,15 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 8) {
-                            Button { step(-1) } label: { Image(systemName: "backward.end.fill").font(.system(size: 24)) }
+                            Button { step(-1) } label: { LibrixIcon(name: "skip-previous") }
                                 .disabled(index.map { $0 == 0 } ?? true).help("Предыдущий эпизод")
                             Button { togglePlayback() } label: {
-                                Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 40))
+                                LibrixIcon(name: playing ? "pause" : "play", size: 40)
                             }
                             .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerPlaySize))
                             .disabled(loading || player.currentItem == nil)
                             .help(playing ? "Пауза" : "Воспроизвести")
-                            Button { step(1) } label: { Image(systemName: "forward.end.fill").font(.system(size: 24)) }
+                            Button { step(1) } label: { LibrixIcon(name: "skip-next") }
                                 .disabled(index.map { $0 + 1 >= episodes.count } ?? true).help("Следующий эпизод")
                         }
                         .fixedSize(horizontal: true, vertical: false)
@@ -319,7 +319,11 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                 .help("Картинка в картинке")
                             }
                             Button { toggleFullscreen() } label: {
-                                Image(systemName: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right").font(.system(size: 24))
+                                if fullScreen {
+                                    Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 24))
+                                } else {
+                                    LibrixIcon(name: "fullscreen", size: 28)
+                                }
                             }.help("Полноэкранный режим")
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)

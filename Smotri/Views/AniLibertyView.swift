@@ -87,13 +87,13 @@ struct AniLibertyView: View {
                         .frame(height: 38)
                         .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
                         HStack(spacing: 0) {
-                            Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise").foregroundStyle(.white) }.help("Обновить")
+                            Button { Task { await load() } } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { page = .history } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
-                            Button { showYummySettings = true } label: { Image(systemName: "gearshape.fill").foregroundStyle(.white) }.help("Настройки YummyAnime")
+                            Button { showYummySettings = true } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }.help("Настройки YummyAnime")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
                                 Button("Вход AnimeGo") { if let url = URL(string: "https://animego.org/login") { openURL(url) } }
-                            } label: { Image(systemName: "person.fill").font(.system(size: 20)).foregroundStyle(.white) }
+                            } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }
                         .font(.system(size: 20))

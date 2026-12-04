@@ -56,3 +56,19 @@ struct LibrixIconButtonStyle: ButtonStyle {
             .background(.white.opacity(configuration.isPressed ? 0.18 : 0), in: Circle())
     }
 }
+
+
+/// Original Material Design icon silhouettes from the same MDI release as AniLibrix.
+struct LibrixIcon: View {
+    let name: String
+    var size: CGFloat = 24
+
+    var body: some View {
+        Image("mdi-" + name)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}

@@ -9,7 +9,7 @@ struct LibraryNavigationBar: View {
             ForEach([LibraryPage.releases, .catalog, .favorites], id: \.self) { item in
                 Button { page = item; onSelect?(item) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: item.icon).font(.system(size: 16, weight: .medium))
+                        LibrixIcon(name: item == .releases ? "view-column" : item == .catalog ? "folder-text-outline" : "star", size: 18)
                         Text(item.rawValue.uppercased()).font(.system(size: 12, weight: .medium)).tracking(1)
                     }
                         .foregroundStyle(.white)
