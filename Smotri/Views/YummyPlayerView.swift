@@ -16,6 +16,9 @@ struct YummyPlayerView: View {
 /// No native API credentials or browser cookies are imported.
 struct YummyProviderPageView: View {
     let url: URL
+    var reference: ProviderWebReference? = nil
+    private var provider: PlaybackProviderID { reference?.provider ?? .yummy }
+    private var validPage: Bool { provider == .animeGo ? isAnimeGoProviderPage(url) : isYummyProviderPage(url) }
     @Environment(\.dismiss) private var dismiss
     @State private var reloadID = UUID()
     @State private var useProxy = false
@@ -27,7 +30,7 @@ struct YummyProviderPageView: View {
             HStack(spacing: 12) {
                 Button { dismiss() } label: { Label("К плееру Smotri", systemImage: "chevron.left") }
                     .keyboardShortcut(.cancelAction)
-                Text("YummyAnime · веб-плеер").font(.headline)
+                Text(provider.rawValue + " · веб-плеер").font(.headline)
                 Spacer()
                 if HappProxySettings.enabled {
                     Toggle("Через прокси", isOn: $useProxy)
@@ -35,7 +38,7 @@ struct YummyProviderPageView: View {
                         .onChange(of: useProxy) { _, _ in reloadID = UUID() }
                 }
                 Button("На сайт") {
-                    entryURL = URL(string: "https://old.yummyani.me/")
+                    entryURL = URL(string: provider == .animeGo ? "https://animego.me/" : "https://old.yummyani.me/")
                     reloadID = UUID()
                 }.help("Обычный вход и настройки учётной записи на сайте")
                 Button("К релизу") {
@@ -53,8 +56,12 @@ struct YummyProviderPageView: View {
                 .padding(8)
             Text(status).font(.caption.monospaced()).foregroundStyle(.secondary)
                 .textSelection(.enabled).padding(.bottom, 6)
-            if isYummyProviderPage(url) {
-                YummyProviderWebView(url: entryURL ?? url, useProxy: useProxy, status: $status).id(reloadID)
+            if let reference {
+                Text("Выбрано: серия \(episodeDisplayTitle(reference.episode).replacingOccurrences(of: "Серия ", with: "")) · \(reference.studio) · \(reference.player). Подтверди выбор в плеере сайта.")
+                    .font(.caption).foregroundStyle(.secondary).padding(6)
+            }
+            if validPage {
+                YummyProviderWebView(url: entryURL ?? url, provider: provider, useProxy: useProxy, status: $status).id(reloadID)
             } else {
                 ContentUnavailableView("Недопустимый адрес", systemImage: "exclamationmark.triangle")
             }
@@ -65,23 +72,24 @@ struct YummyProviderPageView: View {
 
 private struct YummyProviderWebView: NSViewRepresentable {
     let url: URL
+    let provider: PlaybackProviderID
     let useProxy: Bool
     @Binding var status: String
 
-    func makeCoordinator() -> Coordinator { Coordinator(status: $status) }
+    func makeCoordinator() -> Coordinator { Coordinator(status: $status, provider: provider) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         // A separate persistent profile retains only the user's normal site session.
         // Set the proxy every time, including clearing it for direct mode.
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "D91185D6-4813-4DF1-83BE-C9566B4EAB09")!)
+        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: UUID(uuidString: provider == .animeGo ? "11D14FD0-8037-449F-9B9D-AF15A2D44917" : "D91185D6-4813-4DF1-83BE-C9566B4EAB09")!)
         config.websiteDataStore.proxyConfigurations = useProxy && HappProxySettings.enabled
             ? HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS,
                 standalone: HappProxySettings.usesStandaloneXray).proxyConfigurations
             : []
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
-        if isYummyWebsiteOrigin(url) {
+        if provider == .animeGo ? isAnimeGoWebsiteOrigin(url) : isYummyWebsiteOrigin(url) {
             view.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
         }
         return view
@@ -98,7 +106,8 @@ private struct YummyProviderWebView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         let status: Binding<String>
-        init(status: Binding<String>) { self.status = status }
+        let provider: PlaybackProviderID
+        init(status: Binding<String>, provider: PlaybackProviderID) { self.status = status; self.provider = provider }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             status.wrappedValue = "Загрузка…"
@@ -135,7 +144,7 @@ private struct YummyProviderWebView: NSViewRepresentable {
             }
             guard navigationAction.targetFrame != nil,
                   let target = navigationAction.request.url,
-                  isYummyWebsiteOrigin(target) else {
+                  (provider == .animeGo ? isAnimeGoWebsiteOrigin(target) : isYummyWebsiteOrigin(target)) else {
                 decisionHandler(.cancel)
                 return
             }

@@ -9,15 +9,11 @@ protocol PlaybackProviding {
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     var discoveryDiagnostics: [String] { get }
     var yummyWebsiteURL: URL? { get }
-    var animeGoWebsiteURL: URL? { get }
-    var animeGoWebVoices: [String] { get }
 }
 
 extension PlaybackProviding {
     var discoveryDiagnostics: [String] { [] }
     var yummyWebsiteURL: URL? { nil }
-    var animeGoWebsiteURL: URL? { nil }
-    var animeGoWebVoices: [String] { [] }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
@@ -32,8 +28,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
     private(set) var yummyWebsiteURL: URL?
-    private(set) var animeGoWebsiteURL: URL?
-    private(set) var animeGoWebVoices: [String] = []
     private var allowHappDiscovery = true
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
@@ -133,9 +127,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         allowHappDiscovery = true
         discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси: включён · " + HappProxySettings.endpointLabel : "Прокси: выключен")
         yummyWebsiteURL = nil
-        animeGoWebsiteURL = nil
-        animeGoWebVoices = []
-        if case .animeGo(let title) = requestedSource { animeGoWebsiteURL = title.pageURL }
         var source = requestedSource
         if case .yummy(let title) = requestedSource {
             yummyWebsiteURL = title.pageURL
@@ -270,7 +261,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         for candidate in additional {
             try Task.checkCancellation()
             if case .yummy(let title) = candidate { yummyWebsiteURL = title.pageURL }
-            if case .animeGo(let title) = candidate { animeGoWebsiteURL = title.pageURL }
             do {
                 let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
@@ -299,7 +289,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
 
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
         var result = episode.options
-        animeGoWebVoices = []
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
         for candidate in candidates {
@@ -309,9 +298,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 let voices = try await CatalogPlaybackAPI.animeGoVoices(for: matchedEpisode, title: title)
                 try Task.checkCancellation()
                 let labels = voices.filter { !$0.supportsNative }.map { "\($0.name) · \($0.playerName)" }
-                animeGoWebVoices = Array(Set(animeGoWebVoices + labels)).sorted()
                 discoveryDiagnostics.append("AnimeGo / серия \(episode.number): озвучек \(voices.count), нативных \(voices.filter(\.supportsNative).count), веб-вариантов \(labels.count)")
-                result += try CatalogPlaybackAPI.animeGoNativeOptions(for: voices, episode: matchedEpisode, title: title)
+                result += try CatalogPlaybackAPI.animeGoOptions(for: voices, episode: matchedEpisode, title: title)
             } catch {
                 try Task.checkCancellation()
                 recordFailure("AnimeGo / озвучки", error)
@@ -347,6 +335,10 @@ final class PlaybackSession {
     var selectedEpisode: CatalogEpisode?
     var options: [PlaybackOption] = []
     var selectedOption: PlaybackOption?
+    var webSelection: ProviderWebReference?
+    var webOptions: [PlaybackOption] { options.filter { !$0.isNative } }
+    var nativeOptions: [PlaybackOption] { options.filter(\.isNative) }
+    var webLabels: [String] { Array(Set(webOptions.map(\.label))).sorted() }
     // Kept for compatibility with the existing tests; native playback never sets an embed URL.
     var embeddedURL: URL?
     var loading = false
@@ -365,42 +357,29 @@ final class PlaybackSession {
         }
     }
 
-    var presentation: TitlePresentation {
-        switch source {
-        case .aniLiberty(let release): TitlePresentation(release)
-        case .animeGo(let title): TitlePresentation(title)
-        case .yummy(let title): TitlePresentation(title)
-        }
-    }
+    var presentation: TitlePresentation { TitlePresentation(source.metadata) }
 
-    var shikimoriID: Int? {
-        switch source {
-        case .aniLiberty(let release): release.shikimori?.id
-        case .yummy(let title): title.remoteIDs?.shikimoriID
-        case .animeGo: nil
-        }
-    }
+    var shikimoriID: Int? { source.metadata.shikimoriID }
 
     var yummyPageURL: URL? {
         if case .yummy(let title) = source { return title.pageURL }
         return provider.yummyWebsiteURL
     }
 
-    var animeGoPageURL: URL? { provider.animeGoWebsiteURL }
-    var animeGoWebVoices: [String] { provider.animeGoWebVoices }
 
     var playbackDiagnosticReport: String? {
         guard let error else { return nil }
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
         return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
-                                            providers: providers, optionCount: options.count,
+                                            providers: providers, optionCount: nativeOptions.count,
                                             viaHapp: selectedEpisode?.metadataViaHapp == true)
+            + "\nВеб-вариантов: \(webOptions.count)"
     }
 
     var playbackErrorSummary: String? {
         guard let error else { return nil }
         return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics,
-                                      webPlayers: selectedEpisode?.webPlayerLabels ?? [],
+                                      webPlayers: webLabels,
                                       hasWebsite: yummyPageURL != nil)
     }
 
@@ -463,6 +442,7 @@ final class PlaybackSession {
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
         selectedEpisode = episode
+        webSelection = nil
         selectedOption = nil
         options = []
         failedOptionIDs = []
@@ -479,18 +459,18 @@ final class PlaybackSession {
             options = orderedPlaybackOptions(result)
             let saved = historyID.flatMap { history.progress(for: $0) }
             let savedOption = saved.flatMap { progress in
-                options.first { savedName($0) == progress.voice }
+                nativeOptions.first { savedName($0) == progress.voice }
             }
             let preferred = previousVoice.flatMap { previous in
-                options.first { $0.voiceKey == previous.voiceKey && $0.providerID == previous.providerID && $0.quality == previous.quality }
-                ?? options.first { $0.voiceKey == previous.voiceKey }
+                nativeOptions.first { $0.voiceKey == previous.voiceKey && $0.providerID == previous.providerID && $0.quality == previous.quality }
+                ?? nativeOptions.first { $0.voiceKey == previous.voiceKey }
             }
-            if let option = preferred ?? savedOption ?? options.first {
+            if let option = preferred ?? savedOption ?? nativeOptions.first {
                 let position = saved?.episodeNumber == episode.number ? saved?.position ?? 0 : 0
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true)
             } else {
-                error = "Для этой серии нет доступных вариантов нативного воспроизведения."
+                error = webOptions.isEmpty ? "Для этой серии нет доступных вариантов воспроизведения." : "Нативного потока нет. Выбери веб-вариант в меню озвучек."
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -501,6 +481,13 @@ final class PlaybackSession {
 
     func select(_ option: PlaybackOption) async {
         guard !loading else { return }
+        if let reference = option.webReference {
+            guard reference.canOpen else { return }
+            saveProgress()
+            player.pause()
+            webSelection = reference
+            return
+        }
         saveProgress()
         let currentPosition = player.currentTime().seconds
         let position = player.currentItem != nil && currentPosition.isFinite && currentPosition >= 0 ? currentPosition : lastKnownPosition
@@ -529,7 +516,7 @@ final class PlaybackSession {
 
     func retryUnavailable() async {
         guard !loading, let episode = selectedEpisode else { return }
-        let preferred = selectedOption ?? options.first
+        let preferred = selectedOption ?? nativeOptions.first
         let previousItem = player.currentItem
         let previousOption = selectedOption
         let currentPosition = player.currentTime().seconds
@@ -560,8 +547,8 @@ final class PlaybackSession {
         }
         guard requestID == current, !Task.isCancelled else { return }
         let choice = preferred.flatMap { old in
-            options.first { $0.id == old.id } ?? options.first { $0.voiceKey == old.voiceKey }
-        } ?? options.first
+            nativeOptions.first { $0.id == old.id } ?? nativeOptions.first { $0.voiceKey == old.voiceKey }
+        } ?? nativeOptions.first
         if let choice {
             await tryCandidates(choice, position: position, autoplay: autoplay, request: current, allowOtherVoices: true)
         } else {
@@ -611,7 +598,7 @@ final class PlaybackSession {
                 switch location {
                 case .direct(let stream): url = stream
                 case .embedded(let reference): url = try await CVHPlaybackAPI.stream(for: reference)
-                case .deferred: throw URLError(.unsupportedURL)
+                case .deferred, .website: throw URLError(.unsupportedURL)
                 }
                 guard requestID == request, !Task.isCancelled else { return }
                 guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }
@@ -666,6 +653,7 @@ final class PlaybackSession {
         player.pause()
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
+        webSelection = nil
         showingPlayer = false
     }
 
@@ -912,30 +900,33 @@ private struct UnifiedPlaybackView: View {
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
                             websiteURL: session.yummyPageURL,
-                            webPlayerLabels: session.selectedEpisode?.webPlayerLabels ?? [],
+                            webPlayerLabels: session.webLabels,
                             onRetry: { Task { await session.retryUnavailable() } },
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: { session.closePlayer() }) {
             Menu {
                 ForEach(session.voiceGroups) { group in
-                    if let preferred = group.variants.first(where: { !session.failedOptionIDs.contains($0.id) }) {
+                    let native = group.variants.filter(\.isNative)
+                    let web = group.variants.filter { !$0.isNative }
+                    if let preferred = native.first(where: { !session.failedOptionIDs.contains($0.id) }) {
                         Button {
                             Task { await session.select(preferred) }
                         } label: {
                             if session.selectedOption?.voiceKey == group.id {
                                 Label(group.name, systemImage: "checkmark")
                             } else { Text(group.name) }
-                        }
-                        .disabled(session.loading)
-                    } else {
-                        Label(group.name + " — недоступна", systemImage: "exclamationmark.triangle")
+                        }.disabled(session.loading)
+                    } else if !native.isEmpty {
+                        Label(group.name + " — нативный поток недоступен", systemImage: "exclamationmark.triangle")
                     }
-                }
-                if let url = session.animeGoPageURL, !session.animeGoWebVoices.isEmpty {
-                    Divider()
-                    ForEach(session.animeGoWebVoices, id: \.self) { label in
-                        Link(label + " — на сайте AnimeGo", destination: url)
+                    ForEach(web) { option in
+                        Button {
+                            Task { await session.select(option) }
+                        } label: {
+                            Label("\(group.name) · \(option.playerName) — веб", systemImage: "play.rectangle")
+                        }
+                        .disabled(session.loading || option.webReference?.canOpen != true)
                     }
                 }
                 if let url = session.yummyPageURL {
@@ -951,7 +942,7 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty && session.yummyPageURL == nil && session.animeGoWebVoices.isEmpty)
+            .disabled(session.options.isEmpty && session.yummyPageURL == nil)
             Menu {
                 let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? session.options
                 ForEach(variants) { option in
@@ -959,11 +950,11 @@ private struct UnifiedPlaybackView: View {
                         Task { await session.select(option) }
                     } label: {
                         let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
-                        let name = option.providerID.rawValue + " · " + option.qualityLabel + status
+                        let name = option.providerID.rawValue + " · " + option.playerName + " · " + (option.isNative ? option.qualityLabel : "Веб") + status
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
-                    .disabled(session.loading || session.failedOptionIDs.contains(option.id))
+                    .disabled(session.loading || session.failedOptionIDs.contains(option.id) || (!option.isNative && option.webReference?.canOpen != true))
                 }
             } label: {
                 Text(session.selectedOption?.quality.map { $0 >= 720 ? "HD" : "SD" } ?? "AUTO")
@@ -980,6 +971,11 @@ private struct UnifiedPlaybackView: View {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 await session.recoverFailedItem()
+            }
+        }
+        .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 })) { reference in
+            if let url = reference.pageURL, reference.canOpen {
+                YummyProviderPageView(url: url, reference: reference)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in

@@ -228,7 +228,8 @@ struct UnifiedPlaybackModelTests {
         let videos = try JSONDecoder().decode([YummyVideo].self, from: Data(json.utf8))
         let episodes = yummyCatalogEpisodes(videos)
         #expect(episodes.map(\.number) == [1, 2])
-        #expect(episodes.first?.options.isEmpty == true)
+        #expect(episodes.first?.options.count == 1)
+        #expect(episodes.first?.options.first?.isNative == false)
         #expect(episodes.first?.webPlayerLabels == ["AniLibria · Kodik"])
         #expect(episodes.last?.options.count == 1)
         let native = CatalogEpisode(id: "native", number: 1, options: [])
@@ -247,6 +248,22 @@ struct UnifiedPlaybackModelTests {
         #expect(episodes.count == 3)
         #expect(episodes.first?.webPlayerLabels == ["Studio Example · Kodik", "Studio Example · Sibnet"])
         #expect(episodes.last?.webPlayerLabels == ["Studio · Kodik"])
+    }
+
+    @Test func unifiedWebAndNativeVariantsKeepVoiceAndEpisodeIdentity() throws {
+        let json = #"[{"video_id":1,"number":"1","iframe_url":"https://player.example.test/1","data":{"dubbing":"AniDUB","player":"Kodik"}},{"video_id":2,"number":"1","iframe_url":"https://ru.yummyani.me/iframeCVH.html?episode=1","data":{"dubbing":"AniDUB","player":"CVH"}}]"#
+        let videos = try JSONDecoder().decode([YummyVideo].self, from: Data(json.utf8))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/test-title"))
+        let episode = try #require(yummyCatalogEpisodes(videos, pageURL: page).first)
+        let groups = playbackVoiceGroups(episode.options)
+        #expect(groups.count == 1)
+        #expect(groups.first?.name == "AniDUB")
+        #expect(groups.first?.variants.count == 2)
+        let web = try #require(episode.options.first { !$0.isNative })
+        #expect(web.webReference?.episode == 1)
+        #expect(web.webReference?.player == "Kodik")
+        #expect(web.webReference?.canOpen == true)
+        #expect(playbackCandidates(preferred: web, options: episode.options, failedIDs: [], allowOtherVoices: true).isEmpty)
     }
 
     @Test func browserFallbackUsesOnlyProviderTitlePage() throws {

@@ -61,6 +61,15 @@ struct CatalogMatchingTests {
         let options = CatalogPlaybackAPI.nativeOptions(for: voices, animeID: "42", episode: 1)
         #expect(options.count == 1)
         #expect(options.first?.label == "Studio A")
+        let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
+        let unified = CatalogPlaybackAPI.unifiedOptions(for: voices, animeID: "42", episode: 1, pageURL: page)
+        #expect(unified.count == 3)
+        let dub = try #require(unified.first { $0.studio == "AniDUB" })
+        #expect(dub.webReference?.canOpen == true)
+        #expect(dub.webReference?.episode == 1)
+        #expect(dub.playerName == "Other Player")
+        #expect(!dub.isNative)
+        #expect(playbackCandidates(preferred: options[0], options: unified, failedIDs: [], allowOtherVoices: true).allSatisfy(\.isNative))
     }
 
     @Test func animeGoParserDoesNotInventMissingYearOrUseNextCardYear() {

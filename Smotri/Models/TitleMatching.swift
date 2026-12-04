@@ -82,8 +82,7 @@ func uniqueMatch<T>(_ values: [T], where predicate: (T) -> Bool) -> T? {
 }
 
 func matchesExternalTitles(_ go: AnimeGoTitle, _ yummy: YummyTitle) -> Bool {
-    guard let year = go.year, year == yummy.year else { return false }
-    return sharedCatalogName(go.searchNames, yummy.catalogTitleNames)
+    CatalogTitleMetadata(go).confirmsIdentity(with: CatalogTitleMetadata(yummy))
 }
 
 /// Exact catalog names, not slugs or fuzzy search scores, establish identity.
@@ -135,13 +134,14 @@ enum SearchSuggestion: Identifiable {
         case .yummy(let value): "yummy:\(value.id)"
         }
     }
-    var names: [String] {
+    var metadata: CatalogTitleMetadata {
         switch self {
-        case .liberty(let value): value.searchNames
-        case .animeGo(let value): value.searchNames
-        case .yummy(let value): value.searchNames
+        case .liberty(let value): return CatalogTitleMetadata(value)
+        case .animeGo(let value): return CatalogTitleMetadata(value)
+        case .yummy(let value): return CatalogTitleMetadata(value)
         }
     }
+    var names: [String] { metadata.names }
 
     var provider: PlaybackProviderID {
         switch self {
@@ -151,13 +151,7 @@ enum SearchSuggestion: Identifiable {
         }
     }
 
-    var presentation: TitlePresentation {
-        switch self {
-        case .liberty(let value): TitlePresentation(value)
-        case .animeGo(let value): TitlePresentation(value)
-        case .yummy(let value): TitlePresentation(value)
-        }
-    }
+    var presentation: TitlePresentation { TitlePresentation(metadata) }
 }
 
 extension SearchSuggestion {

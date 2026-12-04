@@ -4,6 +4,36 @@ enum PlaybackLocation: Equatable {
     case direct(URL)
     case embedded(URL)
     case deferred(PlaybackReference)
+    case website(ProviderWebReference)
+}
+
+/// A catalogue-owned page, not an extracted or fabricated media stream.
+/// The episode/voice are retained even when the provider requires its own UI.
+struct ProviderWebReference: Equatable, Identifiable {
+    let provider: PlaybackProviderID
+    let pageURL: URL?
+    let episode: Double
+    let studio: String
+    let player: String
+    var id: String { "\(provider.rawValue)|\(pageURL?.path ?? "")|\(episode)|\(studio)|\(player)" }
+    var canOpen: Bool {
+        guard let pageURL else { return false }
+        switch provider {
+        case .yummy: return isYummyProviderPage(pageURL)
+        case .animeGo: return isAnimeGoProviderPage(pageURL)
+        default: return false
+        }
+    }
+}
+
+func isAnimeGoProviderPage(_ url: URL) -> Bool {
+    isAnimeGoWebsiteOrigin(url) &&
+    url.path.range(of: #"^/anime/[^/]+-[0-9]+$"#, options: .regularExpression) != nil
+}
+
+func isAnimeGoWebsiteOrigin(_ url: URL) -> Bool {
+    url.scheme?.lowercased() == "https" && url.host?.lowercased() == "animego.me" &&
+    url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
 }
 
 /// A provider-owned reference, resolved only when the viewer selects it.
@@ -21,6 +51,23 @@ struct PlaybackOption: Identifiable, Equatable {
     let source: String
     let label: String
     let location: PlaybackLocation
+    var upstreamPlayer: String? = nil
+
+    var webReference: ProviderWebReference? {
+        if case .website(let value) = location { return value }
+        return nil
+    }
+    var isNative: Bool { webReference == nil }
+    var playerName: String {
+        if let upstreamPlayer { return upstreamPlayer }
+        if let webReference { return webReference.player }
+        switch providerID {
+        case .aniLiberty: return "AniLiberty"
+        case .animeGo: return "AniBoom"
+        case .yummy: return "CVH"
+        case .other: return source
+        }
+    }
 }
 
 /// Compare studio names conservatively; player names and quality are not studios.
@@ -78,9 +125,10 @@ struct CatalogEpisode: Identifiable, Equatable {
     var displayTitle: String { episodeDisplayTitle(number) }
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
-    // Browser-only entries are not native stream candidates. Retain their labels
-    // so the UI can explain why a provider offers more players than AVPlayer.
-    var webPlayerLabels: [String] = []
+    // Both capabilities are represented by the same options array.
+    var webPlayerLabels: [String] {
+        Array(Set(options.compactMap { $0.webReference == nil ? nil : $0.label })).sorted()
+    }
     var metadataViaHapp: Bool = false
 }
 
@@ -94,13 +142,55 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
                                            opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
-                                           webPlayerLabels: Array(Set(current.webPlayerLabels + episode.webPlayerLabels)).sorted(),
                                            metadataViaHapp: current.metadataViaHapp || episode.metadataViaHapp)
         } else {
             result.append(episode)
         }
     }
     return result.sorted { $0.number < $1.number }
+}
+
+/// Canonical release identity and presentation, independent of provider DTOs.
+struct CatalogTitleMetadata {
+    let provider: PlaybackProviderID
+    let providerID: String
+    let title: String
+    let originalTitle: String?
+    let alternateTitles: [String]
+    let year: Int?
+    let shikimoriID: Int?
+    let posterURL: URL?
+    let description: String?
+    let websiteURL: URL?
+    var names: [String] { [title, originalTitle].compactMap { $0 } + alternateTitles }
+
+    init(_ value: Release) {
+        provider = .aniLiberty; providerID = String(value.id)
+        title = value.name.main; originalTitle = value.name.english
+        alternateTitles = []; year = value.year; shikimoriID = value.shikimori?.id
+        posterURL = value.posterURL; description = value.description; websiteURL = nil
+    }
+    init(_ value: AnimeGoTitle) {
+        provider = .animeGo; providerID = value.path
+        title = value.title; originalTitle = value.english
+        alternateTitles = []; year = value.year; shikimoriID = nil
+        posterURL = value.posterURL; description = nil; websiteURL = value.pageURL
+    }
+    init(_ value: YummyTitle) {
+        provider = .yummy; providerID = String(value.id)
+        title = value.title; originalTitle = value.originalTitle
+        alternateTitles = (value.otherTitles ?? []) + [value.japanese].compactMap { $0 }
+        year = value.year; shikimoriID = value.remoteIDs?.shikimoriID
+        posterURL = value.posterURL; description = value.description; websiteURL = value.pageURL
+    }
+
+    /// Never join different seasons or conflicting external identities.
+    func confirmsIdentity(with other: CatalogTitleMetadata) -> Bool {
+        if let year, let otherYear = other.year, year != otherYear { return false }
+        if let shikimoriID, let otherID = other.shikimoriID { return shikimoriID == otherID }
+        guard let year, year == other.year else { return false }
+        return sharedCatalogName(names, other.names)
+    }
 }
 
 struct TitlePresentation {
@@ -110,29 +200,16 @@ struct TitlePresentation {
     let posterURL: URL?
     let description: String?
 
-    init(_ release: Release) {
-        title = release.name.main
-        subtitle = release.name.english
-        year = release.year
-        posterURL = release.posterURL
-        description = release.description
+    init(_ metadata: CatalogTitleMetadata) {
+        title = metadata.title
+        subtitle = metadata.originalTitle
+        year = metadata.year
+        posterURL = metadata.posterURL
+        description = metadata.description
     }
-
-    init(_ title: AnimeGoTitle) {
-        self.title = title.title
-        subtitle = title.english
-        year = title.year
-        posterURL = title.posterURL
-        description = nil
-    }
-
-    init(_ title: YummyTitle) {
-        self.title = title.title
-        subtitle = nil
-        year = title.year
-        posterURL = title.posterURL
-        description = title.description
-    }
+    init(_ release: Release) { self.init(CatalogTitleMetadata(release)) }
+    init(_ title: AnimeGoTitle) { self.init(CatalogTitleMetadata(title)) }
+    init(_ title: YummyTitle) { self.init(CatalogTitleMetadata(title)) }
 }
 
 struct Release: Decodable, Identifiable {
@@ -354,7 +431,8 @@ func playbackVoiceGroups(_ options: [PlaybackOption]) -> [PlaybackVoiceGroup] {
 /// Failed variants are scoped to the current episode and never persisted.
 func playbackCandidates(preferred: PlaybackOption, options: [PlaybackOption],
                         failedIDs: Set<String>, allowOtherVoices: Bool) -> [PlaybackOption] {
-    let ordered = orderedPlaybackOptions(options)
+    let ordered = orderedPlaybackOptions(options).filter(\.isNative)
+    guard preferred.isNative else { return [] }
     let same = ordered.filter { $0.voiceKey == preferred.voiceKey }
     let rest = allowOtherVoices ? ordered.filter { $0.voiceKey != preferred.voiceKey } : []
     var seen = Set<String>()

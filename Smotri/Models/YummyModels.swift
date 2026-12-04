@@ -177,25 +177,32 @@ struct YummyVideo: Decodable, Identifiable {
     }
     var url: URL? { yummyHTTPSURL(iframeURL) }
 
-    var webPlayerLabel: String? {
-        guard url != nil, playbackOption == nil else { return nil }
-        return name.isEmpty ? "Веб-плеер YummyAnime" : name
-    }
-
     var playbackOption: PlaybackOption? {
         guard let url, url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" else { return nil }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
-                              label: name.isEmpty ? "Озвучка" : name, location: .embedded(url))
+                              label: name.isEmpty ? "Озвучка" : name, location: .embedded(url),
+                              upstreamPlayer: data?.player ?? "CVH")
+    }
+
+    func unifiedOption(pageURL: URL?, episode: Int) -> PlaybackOption? {
+        if let playbackOption { return playbackOption }
+        guard url != nil else { return nil }
+        let studio = data?.dubbing ?? "Неизвестная озвучка"
+        let player = data?.player ?? "Веб-плеер"
+        return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
+                              label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
+                              location: .website(.init(provider: .yummy, pageURL: pageURL,
+                                                       episode: Double(episode), studio: studio, player: player)),
+                              upstreamPlayer: player)
     }
 }
 
-func yummyCatalogEpisodes(_ videos: [YummyVideo]) -> [CatalogEpisode] {
+func yummyCatalogEpisodes(_ videos: [YummyVideo], pageURL: URL? = nil) -> [CatalogEpisode] {
     let numbered = videos.compactMap { video in video.episode.map { ($0, video) } }
     let grouped = Dictionary(grouping: numbered, by: \.0)
     return grouped.keys.sorted().map { number in
         let entries = grouped[number, default: []].map(\.1)
         return CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number),
-                       options: orderedPlaybackOptions(entries.compactMap(\.playbackOption)),
-                       webPlayerLabels: Array(Set(entries.compactMap(\.webPlayerLabel))).sorted())
-    }.filter { !$0.options.isEmpty || !$0.webPlayerLabels.isEmpty }
+                       options: orderedPlaybackOptions(entries.compactMap { $0.unifiedOption(pageURL: pageURL, episode: number) }))
+    }.filter { !$0.options.isEmpty }
 }

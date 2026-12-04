@@ -6,6 +6,14 @@ enum CatalogPlaybackSource {
     case aniLiberty(Release)
     case animeGo(AnimeGoTitle)
     case yummy(YummyTitle)
+
+    var metadata: CatalogTitleMetadata {
+        switch self {
+        case .aniLiberty(let value): return CatalogTitleMetadata(value)
+        case .animeGo(let value): return CatalogTitleMetadata(value)
+        case .yummy(let value): return CatalogTitleMetadata(value)
+        }
+    }
 }
 
 enum CatalogPlaybackAPI {
@@ -20,7 +28,7 @@ enum CatalogPlaybackAPI {
                                options: [])
             }
         case .yummy(let title):
-            return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id))
+            return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id), pageURL: title.pageURL)
         }
     }
 
@@ -58,15 +66,23 @@ enum CatalogPlaybackAPI {
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
         let animeID = try animeGoID(title)
         let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number))
-        return nativeOptions(for: voices, animeID: animeID, episode: Int(episode.number))
+        return unifiedOptions(for: voices, animeID: animeID, episode: Int(episode.number), pageURL: title.pageURL)
+    }
+
+    static func unifiedOptions(for voices: [AnimeGoVoice], animeID: String, episode: Int, pageURL: URL?) -> [PlaybackOption] {
+        voices.map { voice in
+            let location: PlaybackLocation = voice.supportsNative
+                ? .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
+                : .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
+                                 studio: voice.name, player: voice.playerName))
+            return PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
+                                  source: voice.source, label: voice.name, location: location,
+                                  upstreamPlayer: voice.playerName)
+        }
     }
 
     static func nativeOptions(for voices: [AnimeGoVoice], animeID: String, episode: Int) -> [PlaybackOption] {
-        voices.filter(\.supportsNative).map { voice in
-            PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
-                           source: voice.source, label: voice.name,
-                           location: .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL)))
-        }
+        unifiedOptions(for: voices, animeID: animeID, episode: episode, pageURL: nil).filter(\.isNative)
     }
 
     static func animeGoVoices(for episode: CatalogEpisode, title: AnimeGoTitle) async throws -> [AnimeGoVoice] {
@@ -76,16 +92,16 @@ enum CatalogPlaybackAPI {
         return try await AnimeGoAPI.voices(animeID: animeGoID(title), episode: Int(episode.number))
     }
 
-    static func animeGoNativeOptions(for voices: [AnimeGoVoice], episode: CatalogEpisode, title: AnimeGoTitle) throws -> [PlaybackOption] {
+    static func animeGoOptions(for voices: [AnimeGoVoice], episode: CatalogEpisode, title: AnimeGoTitle) throws -> [PlaybackOption] {
         guard episode.number.isFinite, episode.number > 0,
               episode.number.rounded() == episode.number,
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
-        return nativeOptions(for: voices, animeID: try animeGoID(title), episode: Int(episode.number))
+        return unifiedOptions(for: voices, animeID: try animeGoID(title), episode: Int(episode.number), pageURL: title.pageURL)
     }
 
     static func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
         switch option.location {
-        case .direct, .embedded:
+        case .direct, .embedded, .website:
             return option.location
         case .deferred(let reference):
             switch reference.resolver {
