@@ -109,6 +109,48 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn("private", result)
         self.assertNotIn("secret", module.tls_failure_reason(ssl.SSLError("secret")))
 
+    def test_base64_standard_and_urlsafe_without_warnings(self):
+        import warnings
+        payload = uri("Germany \U0001f1e9\U0001f1ea").encode()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            for encoded in [base64.b64encode(payload), base64.urlsafe_b64encode(payload).rstrip(b"=")]:
+                self.assertEqual(len(module.parse_subscription(encoded)), 1)
+
+    def test_xray_stdin_command_and_validation(self):
+        from unittest.mock import patch
+        import subprocess
+        self.assertEqual(module.xray_command("xray"), ["xray", "run", "-config", "stdin:"])
+        config = b'{"synthetic":true}'
+        with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"OK")) as run:
+            module.validate_xray_config("xray", config)
+        self.assertEqual(run.call_args.args[0], ["xray", "run", "-test", "-config", "stdin:"])
+        self.assertEqual(run.call_args.kwargs["input"], config)
+        with patch.object(module.subprocess, "run", return_value=subprocess.CompletedProcess([], 23, b"failed to load config: private-secret")):
+            with self.assertRaises(module.SubscriptionError) as err:
+                module.validate_xray_config("xray", config)
+        self.assertIn("23", str(err.exception))
+        self.assertNotIn("private-secret", str(err.exception))
+
+    def test_port_preflight_detects_conflict(self):
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            with self.assertRaises(module.SubscriptionError):
+                module.check_port_available(listener.getsockname()[1])
+
+    def test_real_xray_config_validation_when_installed(self):
+        import shutil
+        binary = shutil.which("xray")
+        if not binary:
+            self.skipTest("Xray binary unavailable")
+        # Synthetic public key and reserved domain, no real provider or network use.
+        key = base64.urlsafe_b64encode(bytes(range(1, 33))).decode().rstrip("=")
+        node = module.from_uri(uri("Test").replace("pbk=synthetic", "pbk=" + key))
+        config = json.dumps(module.make_config([node])).encode()
+        module.validate_xray_config(binary, config)
+
     def test_no_unknown_profiles_and_no_direct_fallback(self):
         self.assertEqual(module.parse_subscription(uri("").encode()), [])
         with self.assertRaises(ValueError):

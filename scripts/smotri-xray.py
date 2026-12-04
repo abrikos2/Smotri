@@ -12,6 +12,9 @@ import urllib.parse
 import urllib.request
 import urllib.error
 import ssl
+import socket
+import time
+import threading
 from collections import Counter
 import uuid
 from pathlib import Path
@@ -159,9 +162,9 @@ def inspect_subscription(data):
     encoding = ""
     if not text.startswith(("[", "{")) and "://" not in text:
         try:
-            compact = "".join(text.split())
+            compact = "".join(text.split()).translate(str.maketrans("-_", "+/"))
             text = base64.b64decode(compact + "=" * (-len(compact) % 4),
-                                    altchars=b"-_", validate=True).decode("utf-8-sig").strip()
+                                    validate=True).decode("utf-8-sig").strip()
             encoding = "base64/"
         except (ValueError, UnicodeError):
             return [], "unknown", stats
@@ -375,10 +378,73 @@ def read_subscription(path):
         raise SubscriptionError("Истекло время ожидания ответа.") from None
 
 
+def xray_command(binary, check=False):
+    # The trailing colon is required by the documented Xray STDIN loader.
+    return [binary, "run"] + (["-test"] if check else []) + ["-config", "stdin:"]
+
+
+def xray_error_category(output):
+    # Never print raw Xray output: it may include server names or credentials.
+    text = output.decode("utf-8", errors="replace").lower()
+    categories = (
+        (("address already in use", "bind: address", "failed to listen"), "Не удалось открыть локальный порт."),
+        (("permission denied", "operation not permitted"), "Недостаточно прав для запуска или открытия порта."),
+        (("unknown flag", "flag provided but not defined"), "Версия Xray не поддерживает параметры запуска."),
+        (("invalid public key", "invalid password", "invalid shortid", "invalid short id"), "Некорректные параметры REALITY."),
+        (("failed to build", "failed to load config", "failed to parse", "invalid config"), "Ядро отклонило конфигурацию."),
+    )
+    for patterns, message in categories:
+        if any(pattern in text for pattern in patterns):
+            return message
+    return "Ядро завершилось с ошибкой. Подробный вывод скрыт для защиты ключей."
+
+
+def validate_xray_config(binary, config):
+    result = subprocess.run(xray_command(binary, check=True), input=config,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            timeout=25, check=False)
+    if result.returncode:
+        raise SubscriptionError(f"Проверка Xray (код {result.returncode}): " + xray_error_category(result.stdout))
+
+
+def check_port_available(port):
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", port))
+    except OSError:
+        raise SubscriptionError(f"Локальный порт {port} занят или недоступен.") from None
+
+
+def wait_for_listener(child, port, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            return False
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return child.poll() is None
+        time.sleep(0.1)
+    return False
+
+
+def drain_xray_output(stream, buffer):
+    # Keep only a bounded tail in memory, even during long-running sessions.
+    while True:
+        chunk = stream.read1(4096)
+        if not chunk:
+            return
+        buffer.extend(chunk)
+        if len(buffer) > 32768:
+            del buffer[:-32768]
+
+
 def main():
     parser = argparse.ArgumentParser(description="Независимый локальный Xray для Smotri")
     parser.add_argument("--file", help="Локальный файл подписки или экспорт JSON")
-    parser.add_argument("--inspect", action="store_true", help="Только безопасная диагностика импорта, без запуска Xray")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--inspect", action="store_true", help="Только безопасная диагностика импорта, без запуска Xray")
+    modes.add_argument("--check-config", action="store_true", help="Импорт и проверка конфигурации установленным Xray, без запуска прокси")
     args = parser.parse_args()
     try:
         nodes, kind, stats = inspect_subscription(read_subscription(args.file))
@@ -402,23 +468,45 @@ def main():
         print("Установи Xray: brew install xray", file=sys.stderr)
         return 2
     config = json.dumps(make_config(nodes), ensure_ascii=False).encode("utf-8")
-    # Configuration stays in memory/stdin. No secret command arguments or logs.
-    print(f"Допустимых серверов: {len(nodes)}. Локальный HTTP 127.0.0.1:{PORT}.", flush=True)
-    print("Остановить помощник: Ctrl+C. Подписку заново загрузит следующий запуск.", flush=True)
     child = None
+    reader = None
+    output = bytearray()
     try:
-        child = subprocess.Popen([binary, "run", "-config", "stdin"], stdin=subprocess.PIPE,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        validate_xray_config(binary, config)
+        print("Проверка конфигурации Xray: успешно.", flush=True)
+        if args.check_config:
+            return 0
+        check_port_available(PORT)
+        child = subprocess.Popen(xray_command(binary), stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        reader = threading.Thread(target=drain_xray_output, args=(child.stdout, output), daemon=True)
+        reader.start()
         child.stdin.write(config)
         child.stdin.close()
+        if not wait_for_listener(child, PORT):
+            if child.poll() is not None:
+                reader.join(timeout=1)
+                print(f"Xray (код {child.returncode}): " + xray_error_category(bytes(output)), file=sys.stderr)
+            else:
+                print("Xray не открыл локальный порт за 8 секунд.", file=sys.stderr)
+            return 2
+        print(f"Xray запущен. Локальный HTTP 127.0.0.1:{PORT}.", flush=True)
+        print("Остановить помощник: Ctrl+C. Подписку заново загрузит следующий запуск.", flush=True)
         status = child.wait()
+        reader.join(timeout=1)
         if status:
-            print("Xray завершился с ошибкой. Проверь версию ядра и свободен ли локальный порт.", file=sys.stderr)
+            print(f"Xray (код {status}): " + xray_error_category(bytes(output)), file=sys.stderr)
         return status
     except KeyboardInterrupt:
         return 0
+    except SubscriptionError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    except subprocess.TimeoutExpired:
+        print("Проверка конфигурации Xray превысила время ожидания.", file=sys.stderr)
+        return 2
     except OSError:
-        print("Не удалось запустить Xray.", file=sys.stderr)
+        print("Не удалось запустить Xray или передать конфигурацию.", file=sys.stderr)
         return 2
     finally:
         if child is not None and child.poll() is None:
@@ -428,6 +516,8 @@ def main():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        if reader is not None:
+            reader.join(timeout=1)
 
 
 if __name__ == "__main__":
