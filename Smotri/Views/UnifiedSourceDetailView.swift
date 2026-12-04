@@ -27,6 +27,8 @@ struct PlaybackMetadataCache<Key: Hashable, Value> {
     private var entries: [Key: Entry] = [:]
     let capacity: Int
 
+    init(capacity: Int) { self.capacity = max(1, capacity) }
+
     mutating func value(for key: Key, now: Date = Date()) -> Value? {
         guard let entry = entries[key] else { return nil }
         guard entry.expires > now else {
@@ -193,11 +195,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func episodes(for requestedSource: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        let key = cacheKey(requestedSource)
         if case .aniLiberty(let release) = requestedSource, let error = release.availabilityError {
+            activeKey = key
             invalidateCache()
             throw error
         }
-        let key = cacheKey(requestedSource)
         activeKey = key
         hadDiscoveryFailure = false
         hadExplicitDenial = false
@@ -410,7 +413,18 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
-        try await CatalogPlaybackAPI.resolve(option)
+        do {
+            return try await CatalogPlaybackAPI.resolve(option)
+        } catch {
+            if CatalogNetwork.isExplicitDenial(error) {
+                hadExplicitDenial = true
+                if let key = activeKey {
+                    Self.titles.remove { $0 == key }
+                    Self.voices.remove { $0.title == key }
+                }
+            }
+            throw error
+        }
     }
 }
 
@@ -1032,6 +1046,9 @@ private struct UnifiedPlaybackView: View {
                         Task { await session.select(option) }
                     }
                 )) {
+                    if session.selectedOption == nil {
+                        Text("Озвучка не выбрана").tag("").disabled(true)
+                    }
                     ForEach(session.visibleVoiceGroups.filter { session.preferredOption(for: $0) != nil }) { group in
                         Text(group.name).tag(group.id)
                     }
