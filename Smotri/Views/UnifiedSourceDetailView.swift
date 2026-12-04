@@ -633,7 +633,7 @@ final class PlaybackSession {
 
     private static func failureCode(_ error: Error) -> String {
         let failure = error as NSError
-        if failure.domain == "CVH.RegionUnavailable" { return "CVH вернул tags=[…5…]; поток не запрошен. Регион IP не проверен" }
+        if failure.domain == "CVH.RegionUnavailable" { return "CVH вернул пустой плейлист с флагом 5; источник сообщает о недоступности" }
         // Intentionally omit localized descriptions, URL query strings, and credentials.
         return "\(failure.domain) (\(failure.code))"
     }
