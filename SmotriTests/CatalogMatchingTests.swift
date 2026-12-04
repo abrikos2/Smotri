@@ -298,10 +298,26 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func currentKodikOriginPreservesAdvertisedVoices() throws {
+        let html = """
+        <button data-provider-title="Kodik" data-player="//kodikplayer.com/seria/1/example/720p" data-translation-title="AniDUB"></button>
+        <button data-provider-title="Kodik" data-player="https://kodikplayer.com/seria/2/example/720p" data-translation-title="AniStar"></button>
+        """
+        let voices = AnimeGoAPI.parseVoices(html)
+        let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
+        let options = CatalogPlaybackAPI.unifiedOptions(for: voices, animeID: "42", episode: 1, pageURL: page)
+        #expect(Set(options.map(\.studio)) == Set(["AniDUB", "AniStar"]))
+        #expect(options.allSatisfy { !$0.isNative && $0.webReference?.playableEmbedURL?.host == "kodikplayer.com" })
+        for raw in ["https://kodikplayer.com.evil.example/player", "https://kodikplayer.com@evil.example/player", "http://kodikplayer.com/player", "https://kodikplayer.com:444/player"] {
+            let url = try #require(URL(string: raw))
+            #expect(!isKnownProviderEmbed(url))
+        }
+    }
+
     @Test func allowsVerifiedProviderEmbedButNeverPassesItToNativePlayer() async throws {
         let media = try #require(URL(string: "https://example.test/video.m3u8"))
         let page = try #require(URL(string: "https://animego.me/anime/test-42"))
-        let embed = try #require(URL(string: "https://kodik.info/video/example"))
+        let embed = try #require(URL(string: "https://kodikplayer.com/video/example"))
         let firstParty = try #require(URL(string: "https://animego.me/cdn-iframe/42/1/2"))
         let native = PlaybackOption(id: "native", source: "AnimeGo", label: "JAM CLUB", location: .direct(media))
         let web = PlaybackOption(id: "web", source: "AnimeGo", label: "AniDUB",
