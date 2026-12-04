@@ -248,6 +248,8 @@ enum AniRequestRoute: Equatable {
 }
 
 enum HappProxySettings {
+    static let cvhKey = "smotri.cvh.proxyOnly"
+    static var cvhProxyOnly: Bool { enabled && UserDefaults.standard.bool(forKey: cvhKey) }
     static let enabledKey = "happSelectiveProxyEnabled"
     static let protocolKey = "happSelectiveProxyProtocol"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
@@ -355,8 +357,8 @@ enum HappMetadataFallback {
                 if isExplicitDenial(error) { throw error }
                 throw NSError(domain: "Happ.MetadataUnavailable", code: failure.code,
                               userInfo: ["NSLocalizedDescription": "Резервный прокси не вернул данные релиза.",
-                                         "AniLibertyResponseType": failure.userInfo["AniLibertyResponseType"] as? String ?? failure.domain,
-                                         "HappProxyFailure": "\(failure.domain) (\(failure.code))",
+                                         "AniLibertyResponseType": failure.userInfo["AniLibertyResponseType"] as? String ?? (error as? NativeXrayError)?.errorDescription ?? failure.domain,
+                                         "HappProxyFailure": (error as? NativeXrayError)?.errorDescription ?? "\(failure.domain) (\(failure.code))",
                                          "AniLibertyPath": failure.userInfo["AniLibertyPath"] as? String ?? directFailure.userInfo["AniLibertyPath"] as? String ?? "release detail",
                                          "HappDirectFailure": "\(directFailure.domain) (\(directFailure.code))"])
             }
@@ -394,7 +396,7 @@ enum CatalogNetwork {
         guard allowsProxy(request), HappProxySettings.enabled else {
             return try await URLSession.shared.data(for: request)
         }
-        let (response, _) = try await HappMetadataFallback.load(enabled: true) { route in
+        func send(_ route: AniRequestRoute) async throws -> (Data, URLResponse) {
             let result: (Data, URLResponse)
             switch route {
             case .system:
@@ -416,6 +418,10 @@ enum CatalogNetwork {
             }
             return result
         }
+        if request.url?.host?.lowercased() == "plapi.cdnvideohub.com", HappProxySettings.cvhProxyOnly {
+            return try await send(.happ)
+        }
+        let (response, _) = try await HappMetadataFallback.load(enabled: true, operation: send)
         return response
     }
 }

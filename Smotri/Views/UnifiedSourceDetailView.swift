@@ -134,7 +134,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         sources = []
         discoveryDiagnostics = []
         allowHappDiscovery = true
-        discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси: включён · " + HappProxySettings.endpointLabel : "Прокси: выключен")
+        discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси выбран · " + HappProxySettings.endpointLabel : "Прокси: выключен")
+        discoveryDiagnostics.append(HappProxySettings.cvhProxyOnly ? "Ссылки CVH: только прокси" : "Ссылки CVH: сначала системное подключение")
         yummyWebsiteURL = nil
         var source = requestedSource
         if case .yummy(let title) = requestedSource {
@@ -667,6 +668,8 @@ final class PlaybackSession {
 
     private static func failureCode(_ error: Error) -> String {
         let failure = error as NSError
+        if let known = error as? NativeXrayError { return known.localizedDescription }
+        if failure.domain == "CVH.RegionUnavailable" { return "CVH ограничил доступ в этом регионе (5)" }
         // Intentionally omit localized descriptions, URL query strings, and credentials.
         return "\(failure.domain) (\(failure.code))"
     }
@@ -723,7 +726,16 @@ final class PlaybackSession {
 
 }
 
+private struct WebXrayStatus: View {
+    @ObservedObject private var xray = ManagedXray.shared
+    var body: some View {
+        Text("Ядро прокси · " + xray.status).font(.caption).padding(6)
+            .onAppear { xray.synchronize() }
+    }
+}
+
 struct UnifiedSourceDetailView: View {
+
     @State private var session: PlaybackSession
     let onBack: () -> Void
     let onRelatedYummy: ((YummyTitle) -> Void)?
@@ -997,7 +1009,12 @@ private struct UnifiedPlaybackView: View {
         }
         .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 }), onDismiss: { session.dismissWebPlayer() }) { reference in
             if let url = reference.playablePageURL ?? reference.playableEmbedURL {
-                YummyProviderPageView(url: url, reference: reference)
+                VStack(spacing: 0) {
+                    if HappProxySettings.enabled && HappProxySettings.usesStandaloneXray {
+                        WebXrayStatus()
+                    }
+                    YummyProviderPageView(url: url, reference: reference)
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in

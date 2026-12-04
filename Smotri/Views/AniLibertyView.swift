@@ -412,6 +412,7 @@ private struct HappNetworkSettingsView: View {
     @State private var releaseID = ""
     @State private var releaseResult: String?
     @ObservedObject private var managedXray = ManagedXray.shared
+    @AppStorage(HappProxySettings.cvhKey) private var cvhProxyOnly = false
     @State private var subscriptionInput = ""
     @Environment(\.dismiss) private var dismiss
 
@@ -419,6 +420,7 @@ private struct HappNetworkSettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Сетевые настройки").font(.title2.bold())
             Toggle("Резервный маршрут через локальный прокси", isOn: $enabled).disabled(checking)
+            Toggle("Получать ссылки CVH только через прокси", isOn: $cvhProxyOnly).disabled(!enabled || checking)
             Picker("Локальный прокси", selection: $transport) {
                 Text("HTTP · 127.0.0.1:10809").tag("http")
                 Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
@@ -458,7 +460,7 @@ private struct HappNetworkSettingsView: View {
                             connectionResult = "API отвечает через выбранный прокси (HTTP 2xx, результатов: \(count)). Видео не проверялось."
                         } catch {
                             let failure = error as NSError
-                            connectionResult = "Запрос через прокси не удался: \(failure.domain) (\(failure.code))."
+                            connectionResult = (error as? NativeXrayError)?.errorDescription ?? "Запрос через прокси не удался: \(failure.domain) (\(failure.code))."
                         }
                     }
                 }.disabled(!enabled || checking)
@@ -489,7 +491,7 @@ private struct HappNetworkSettingsView: View {
                 Text(releaseResult).font(.caption).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
+            Text("По умолчанию сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(transport == "xray" ? "Импортируй установленное ядро Xray и сохрани подписку один раз. Smotri запускает ядро автоматически и останавливает при обычном выходе. Python и Happ не нужны. AVPlayer использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")

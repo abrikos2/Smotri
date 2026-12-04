@@ -282,10 +282,13 @@ final class ManagedXray: ObservableObject {
         catch { status = safeMessage(error) }
     }
     func restart() { stop(); synchronize() }
+    private var startupError: NativeXrayError?
+
     func synchronize() {
         guard enabled else { stop(); return }
         if startup != nil || (process?.isRunning == true && ready) { return }
         refresh()
+        startupError = nil
         guard hasBinary else { status = NativeXrayError.missingBinary.localizedDescription; return }
         guard hasSubscription else { status = NativeXrayError.missingLink.localizedDescription; return }
         let token = UUID()
@@ -319,6 +322,7 @@ final class ManagedXray: ObservableObject {
                 guard self.generation == token else { return }
                 self.stopProcess()
                 self.ready = false
+                self.startupError = error as? NativeXrayError
                 self.status = self.safeMessage(error)
             }
         }
@@ -328,7 +332,12 @@ final class ManagedXray: ObservableObject {
         synchronize()
         if let startup { await startup.value }
         try Task.checkCancellation()
-        guard enabled, ready, process?.isRunning == true else { throw NativeXrayError.notReady }
+        guard enabled else { throw NativeXrayError.notReady }
+        guard ready, process?.isRunning == true else {
+            if !hasBinary { throw NativeXrayError.missingBinary }
+            if !hasSubscription { throw NativeXrayError.missingLink }
+            throw startupError ?? NativeXrayError.notReady
+        }
     }
 
     func stop() {
