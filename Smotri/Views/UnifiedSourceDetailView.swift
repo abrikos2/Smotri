@@ -317,6 +317,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             }
         }
         if result.isEmpty, let lastError { throw lastError }
+        if let extra = try? await CVHPlaybackAPI.additionalVoices(result, episode: episode.number) { result += extra }
+        try Task.checkCancellation()
         return orderedPlaybackOptions(result)
     }
 
@@ -346,6 +348,7 @@ final class PlaybackSession {
     var options: [PlaybackOption] = []
     var selectedOption: PlaybackOption?
     var webSelection: ProviderWebReference?
+    private var relay: MediaRelay?
     private var resumeNativeAfterWeb = false
     var webOptions: [PlaybackOption] { options.filter { !$0.isNative } }
     var nativeOptions: [PlaybackOption] { options.filter(\.isNative) }
@@ -355,7 +358,7 @@ final class PlaybackSession {
     var loading = false
     var error: String?
     var showingPlayer = false
-    var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(options) }
+    var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(nativeOptions) }
     var selectedVoiceGroup: PlaybackVoiceGroup? {
         voiceGroups.first { $0.id == selectedOption?.voiceKey }
     }
@@ -399,14 +402,14 @@ final class PlaybackSession {
         return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
                                             providers: providers, optionCount: nativeOptions.count,
                                             viaHapp: selectedEpisode?.metadataViaHapp == true)
-            + "\nВеб-вариантов: \(webOptions.count)"
+            + "\nСкрыто веб-вариантов: \(webOptions.count)"
     }
 
     var playbackErrorSummary: String? {
         guard let error else { return nil }
         return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics,
-                                      webPlayers: webLabels,
-                                      hasWebsite: yummyPageURL != nil)
+                                      webPlayers: [],
+                                      hasWebsite: false)
     }
 
     var bookmark: BookmarkTitle {
@@ -496,7 +499,7 @@ final class PlaybackSession {
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true)
             } else {
-                error = webOptions.isEmpty ? "Для этой серии нет доступных вариантов воспроизведения." : "Нативного потока нет. Выбери веб-вариант в меню озвучек."
+                error = webOptions.isEmpty ? "Для этой серии нет доступных вариантов воспроизведения." : "Источник предоставил только веб-страницы. Поток для AVPlayer не найден."
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -507,14 +510,7 @@ final class PlaybackSession {
 
     func select(_ option: PlaybackOption) async {
         guard !loading else { return }
-        if let reference = option.webReference {
-            guard reference.canOpen else { return }
-            saveProgress()
-            resumeNativeAfterWeb = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-            player.pause()
-            webSelection = reference
-            return
-        }
+        guard option.isNative else { return }
         saveProgress()
         let currentPosition = player.currentTime().seconds
         let position = player.currentItem != nil && currentPosition.isFinite && currentPosition >= 0 ? currentPosition : lastKnownPosition
@@ -630,8 +626,13 @@ final class PlaybackSession {
                 guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }
                 player.pause()
                 embeddedURL = nil
-                try await prepare(url, player, position, autoplay)
+                var nextRelay: MediaRelay?
+                if case .embedded = option.location, HappProxySettings.cvhProxyOnly {
+                    nextRelay = try MediaRelay(url)
+                }
+                try await prepare(nextRelay?.local ?? url, player, position, autoplay)
                 guard requestID == request, !Task.isCancelled else { return }
+                relay = nextRelay
                 selectedOption = option
                 verifiedOptionIDs.insert(option.id)
                 failedOptionIDs.remove(option.id)
@@ -683,6 +684,7 @@ final class PlaybackSession {
         embeddedURL = nil
         webSelection = nil
         resumeNativeAfterWeb = false
+        relay = nil
         showingPlayer = false
     }
 
@@ -726,12 +728,17 @@ final class PlaybackSession {
 
 }
 
-private struct WebXrayStatus: View {
-    @ObservedObject private var xray = ManagedXray.shared
-    var body: some View {
-        Text("Ядро прокси · " + xray.status).font(.caption).padding(6)
-            .onAppear { xray.synchronize() }
+private final class MediaRelay {
+    let local: URL
+    init(_ upstream: URL) throws {
+        let port = HappProxySettings.localPort(socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray)
+        guard let address = SmotriMediaOpen(upstream.absoluteString, Int32(port)) else {
+            throw NSError(domain: "CVH.LocalRelay", code: 1)
+        }
+        defer { free(address) }
+        local = URL(string: String(cString: address))!
     }
+    deinit { SmotriMediaClose(local.absoluteString) }
 }
 
 struct UnifiedSourceDetailView: View {
@@ -937,8 +944,8 @@ private struct UnifiedPlaybackView: View {
                             posterURL: session.presentation.posterURL,
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
-                            websiteURL: session.yummyPageURL,
-                            webPlayerLabels: session.webLabels,
+                            websiteURL: nil,
+                            webPlayerLabels: [],
                             onRetry: { Task { await session.retryUnavailable() } },
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
@@ -968,7 +975,7 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty)
+            .disabled(session.nativeOptions.isEmpty)
             Menu {
                 // The second menu selects the actual provider/quality without
                 // expanding the main voice menu into a flat list of duplicates.
@@ -998,23 +1005,13 @@ private struct UnifiedPlaybackView: View {
                     .help(session.selectedOption?.qualityLabel ?? "Авто")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty || session.loading)
+            .disabled(session.nativeOptions.isEmpty || session.loading)
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 await session.recoverFailedItem()
-            }
-        }
-        .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 }), onDismiss: { session.dismissWebPlayer() }) { reference in
-            if let url = reference.playablePageURL ?? reference.playableEmbedURL {
-                VStack(spacing: 0) {
-                    if HappProxySettings.enabled && HappProxySettings.usesStandaloneXray {
-                        WebXrayStatus()
-                    }
-                    YummyProviderPageView(url: url, reference: reference)
-                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in
@@ -1033,7 +1030,7 @@ func makePlaybackDiagnosticReport(error: String, discovery: [String], providers:
         "Нативных вариантов: \(optionCount)",
         "Источники: " + (providers.isEmpty ? "нет" : providers),
         "Метаданные серии через резервный прокси: " + (viaHapp ? "да" : "нет"),
-        "Маршрут AVPlayer: системный"
+        HappProxySettings.cvhProxyOnly ? "Маршрут AVPlayer для CVH: локальный прокси; остальные источники: системный" : "Маршрут AVPlayer: системный"
     ] + discovery
     var seen = Set<String>()
     return (error.components(separatedBy: "\n") + details)

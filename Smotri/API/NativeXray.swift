@@ -159,7 +159,7 @@ enum NativeXrayConfig {
             "routing": ["rules": [
                 ["type": "field", "inboundTag": ["smotri-local"], "domain": domains, "balancerTag": "auto"],
                 ["type": "field", "inboundTag": ["smotri-local"], "outboundTag": "blocked"]],
-                "balancers": [["tag": "auto", "selector": ["node-"], "fallbackTag": "blocked", "strategy": ["type": "leastPing"]]]]
+                "balancers": [["tag": "auto", "selector": ["node-"], "fallbackTag": nodes.count == 1 ? "node-0" : "blocked", "strategy": ["type": "leastPing"]]]]
         ]
         return try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
     }
@@ -219,6 +219,7 @@ final class ManagedXray: ObservableObject {
     @Published private(set) var status = "Xray остановлен"
     @Published private(set) var ready = false
     @Published private(set) var hasSubscription = false
+    @Published private(set) var nodeCount = 0
     private var running = false
     private var startup: Task<Void, Never>?
     private var generation = UUID()
@@ -264,7 +265,10 @@ final class ManagedXray: ObservableObject {
                 try Task.checkCancellation()
                 guard self.generation == token, self.enabled else { return }
                 let nodes = try NativeXrayConfig.parse(data)
-                let config = try NativeXrayConfig.make(nodes)
+                self.nodeCount = nodes.count
+                let choice = UserDefaults.standard.integer(forKey: "smotri.node")
+                guard choice >= 0 && choice <= nodes.count else { throw NativeXrayError.noServers }
+                let config = try NativeXrayConfig.make(choice == 0 ? nodes : [nodes[choice - 1]])
                 self.status = "Запуск Xray…"
                 try self.launch(config)
                 for _ in 0..<80 {

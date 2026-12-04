@@ -168,12 +168,7 @@ enum CVHPlaybackAPI {
         let studio = query.first(where: { $0.name == "dubbing_code" })?.value ?? ""
         let label = query.first(where: { $0.name == "dubbing" })?.value ?? ""
         guard !studio.isEmpty || !label.isEmpty else { throw URLError(.unsupportedURL) }
-        var components = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist")
-        components?.queryItems = [.init(name: "pub", value: "745"), .init(name: "aggr", value: "mali"),
-                                  .init(name: "id", value: anime), .init(name: "inct", value: "true"),
-                                  .init(name: "ep", value: String(episode))]
-        guard let playlistURL = components?.url else { throw URLError(.badURL) }
-        let playlist: Playlist = try await request(playlistURL, referer: embedURL)
+        let playlist = try await loadPlaylist(anime: anime, episode: episode, embedURL: embedURL)
         if playlist.tags?.contains(5) == true {
             throw NSError(domain: "CVH.RegionUnavailable", code: 5)
         }
@@ -195,6 +190,45 @@ enum CVHPlaybackAPI {
             throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5)
         }
         return stream
+    }
+
+    private static func loadPlaylist(anime: String, episode: Int, embedURL: URL) async throws -> Playlist {
+        var components = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist")
+        components?.queryItems = [.init(name: "pub", value: "745"), .init(name: "aggr", value: "mali"),
+                                  .init(name: "id", value: anime), .init(name: "inct", value: "true"),
+                                  .init(name: "ep", value: String(episode))]
+        guard let playlistURL = components?.url else { throw URLError(.badURL) }
+        let playlist: Playlist = try await request(playlistURL, referer: embedURL)
+        return playlist
+    }
+
+    // Promote only studios confirmed by the same title's CVH playlist.
+    static func additionalVoices(_ options: [PlaybackOption], episode: Double) async throws -> [PlaybackOption] {
+        var seen = Set(options.filter(\.isNative).map(\.voiceKey))
+        let missing = options.filter { !$0.isNative && $0.providerID == .yummy && !seen.contains($0.voiceKey) }
+        guard !missing.isEmpty, let number = Int(exactly: episode), number > 0 else { return [] }
+        for option in options {
+            guard case .embedded(let url) = option.location, url.scheme == "https",
+                  url.host == "ru.yummyani.me", url.path == "/iframeCVH.html",
+                  var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let items = parts.queryItems,
+                  items.first(where: { $0.name == "episode" })?.value == String(number),
+                  let anime = items.first(where: { $0.name == "anime_id" })?.value,
+                  !anime.isEmpty, anime.allSatisfy(\.isNumber) else { continue }
+            let playlist = try await loadPlaylist(anime: anime, episode: number, embedURL: url)
+            var extra: [PlaybackOption] = []
+            for voice in missing where !seen.contains(voice.voiceKey) {
+                guard videoID(in: playlist, studio: "", episode: number, label: voice.studio) != nil else { continue }
+                parts.queryItems = items.filter { !["dubbing", "dubbing_code"].contains($0.name) }
+                    + [URLQueryItem(name: "dubbing", value: voice.studio)]
+                guard let reference = parts.url else { continue }
+                seen.insert(voice.voiceKey)
+                extra.append(PlaybackOption(id: "cvh:" + voice.id, source: "YummyAnime", label: voice.studio,
+                    location: .embedded(reference), upstreamPlayer: "CVH", provider: .yummy, studio: voice.studio))
+            }
+            return extra
+        }
+        return []
     }
 
     static func videoID(in playlist: Playlist, studio: String, episode: Int, label: String = "") -> String? {
@@ -249,7 +283,7 @@ enum AniRequestRoute: Equatable {
 
 enum HappProxySettings {
     static let cvhKey = "smotri.cvh.proxyOnly"
-    static var cvhProxyOnly: Bool { enabled && UserDefaults.standard.bool(forKey: cvhKey) }
+    static var cvhProxyOnly: Bool { enabled }
     static let enabledKey = "happSelectiveProxyEnabled"
     static let protocolKey = "happSelectiveProxyProtocol"
     static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }

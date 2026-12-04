@@ -19,7 +19,7 @@ work=$(mktemp -d "$out/build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'echo "error: Embedded Xray build failed. See Smotri Build pre-action log." >&2' ERR
 cd "$work"
-cp "$SRCROOT/Proxy/"{main.go,go.mod,go.sum} .
+cp "$SRCROOT/Proxy/"{main.go,media.go,media_test.go,go.mod,go.sum} .
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS='' GOOS=darwin CGO_ENABLED=1
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 unset GOROOT GOPRIVATE GONOSUMDB GONOPROXY
@@ -53,6 +53,7 @@ PERL
     /usr/bin/perl -e 'rename("go", $ENV{GOROOT}) or exit 1' || test -x "$GOROOT/bin/go"
 fi
 export CC=clang
+"$GOROOT/bin/go" test -mod=mod media.go media_test.go
 for arch in arm64 amd64; do
     GOARCH=$arch "$GOROOT/bin/go" build -trimpath -mod=mod -buildmode=c-archive -o "$arch.a" .
 done

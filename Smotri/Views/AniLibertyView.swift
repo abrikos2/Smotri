@@ -412,15 +412,15 @@ private struct HappNetworkSettingsView: View {
     @State private var releaseID = ""
     @State private var releaseResult: String?
     @ObservedObject private var managedXray = ManagedXray.shared
-    @AppStorage(HappProxySettings.cvhKey) private var cvhProxyOnly = false
+    @AppStorage("smotri.node") private var node = 0
     @State private var subscriptionInput = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Сетевые настройки").font(.title2.bold())
-            Toggle("Резервный маршрут через локальный прокси", isOn: $enabled).disabled(checking)
-            Toggle("Получать ссылки CVH только через прокси", isOn: $cvhProxyOnly).disabled(!enabled || checking)
+            Toggle("Использовать локальный прокси", isOn: $enabled).disabled(checking)
+            Text("При включении ссылки и видео CVH идут через прокси. Для каталогов он остаётся резервным.").font(.caption)
             Picker("Локальный прокси", selection: $transport) {
                 Text("HTTP · 127.0.0.1:10809").tag("http")
                 Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
@@ -428,6 +428,12 @@ private struct HappNetworkSettingsView: View {
             }.disabled(!enabled || checking)
             if transport == "xray" {
                 VStack(alignment: .leading, spacing: 8) {
+                    Picker("Сервер подписки", selection: $node) {
+                        Text("Автоматически").tag(0)
+                        ForEach(0..<max(node, managedXray.nodeCount), id: \.self) { index in
+                            Text("Сервер № \(index + 1)").tag(index + 1)
+                        }
+                    }.onChange(of: node) { _, _ in managedXray.restart() }
                     Text(managedXray.status).font(.caption).textSelection(.enabled)
                     HStack {
                         Button("Перезапустить") { managedXray.restart() }
@@ -488,10 +494,10 @@ private struct HappNetworkSettingsView: View {
                 Text(releaseResult).font(.caption).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("По умолчанию сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
+            Text("По умолчанию сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(transport == "xray" ? "Сохрани подписку один раз. Прокси работает внутри Smotri и запускается автоматически. AVPlayer использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+            Text(transport == "xray" ? "Сохрани подписку один раз. Прокси работает внутри Smotri и запускается автоматически. Другие видеосервисы используют системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. ")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
