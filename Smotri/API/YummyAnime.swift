@@ -54,6 +54,22 @@ final class YummyAnime {
         return try JSONDecoder().decode(Response.self, from: data).response
     }
 
+    func detail(for title: YummyTitle) async throws -> YummyTitle {
+        guard title.id > 0 else { throw URLError(.badURL) }
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        guard let url = URL(string: "https://api.yani.tv/anime/\(title.id)") else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        // Read-only detail, no account token or proxy retry for explicit denials.
+        let (data, response) = try await CatalogNetwork.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
+        let detail = try JSONDecoder().decode(YummyDetailResponse.self, from: data).response
+        return try title.enriched(with: detail)
+    }
+
     func titles(shikimoriID: Int) async throws -> [YummyTitle] {
         struct Response: Decodable { let response: [YummyTitle] }
         guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }

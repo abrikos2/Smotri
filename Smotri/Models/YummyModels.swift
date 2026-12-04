@@ -38,6 +38,48 @@ struct YummyTitle: Decodable, Identifiable {
     }
 }
 
+/// Detail responses may omit anime_url or return a full URL rather than a slug.
+/// Keep identity tied to the selected numeric catalogue ID, and use only
+/// metadata fields from the detail response, not a guessed title or URL.
+struct YummyTitleDetail: Decodable {
+    let id: Int
+    let title: String?
+    let originalTitle: String?
+    let otherTitles: [String]?
+    let japanese: String?
+    let year: Int?
+    let remoteIDs: YummyTitle.RemoteIDs?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "anime_id", title, year, japanese
+        case originalTitle = "original_title", otherTitles = "other_titles", remoteIDs = "remote_ids"
+    }
+}
+
+struct YummyDetailResponse: Decodable {
+    let response: YummyTitleDetail
+}
+
+extension YummyTitle {
+    func enriched(with detail: YummyTitleDetail) throws -> YummyTitle {
+        guard id == detail.id,
+              year == nil || detail.year == nil || year == detail.year,
+              remoteIDs?.shikimoriID == nil || detail.remoteIDs?.shikimoriID == nil ||
+                remoteIDs?.shikimoriID == detail.remoteIDs?.shikimoriID else {
+            throw NSError(domain: "YummyAnime.DetailIdentityMismatch", code: 1)
+        }
+        let additional = [detail.title, detail.originalTitle, originalTitle].compactMap { $0 }
+            + (detail.otherTitles ?? []) + (otherTitles ?? [])
+        var seen = Set<String>()
+        let aliases = additional.filter { !$0.isEmpty && seen.insert(matchKey($0)).inserted }
+        return YummyTitle(id: id, alias: alias, title: title,
+                          originalTitle: detail.originalTitle ?? originalTitle,
+                          otherTitles: aliases, japanese: detail.japanese ?? japanese,
+                          year: detail.year ?? year, description: description, poster: poster,
+                          remoteIDs: detail.remoteIDs?.shikimoriID != nil ? detail.remoteIDs : remoteIDs)
+    }
+}
+
 struct YummyListItem: Decodable {
     struct User: Decodable {
         struct Lists: Decodable {

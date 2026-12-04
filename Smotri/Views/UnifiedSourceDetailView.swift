@@ -121,13 +121,27 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         return release
     }
 
-    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+    func episodes(for requestedSource: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
         discoveryDiagnostics = []
         allowHappDiscovery = true
         discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси: включён · " + HappProxySettings.endpointLabel : "Прокси: выключен")
         yummyWebsiteURL = nil
-        if case .yummy(let title) = source { yummyWebsiteURL = title.pageURL }
+        var source = requestedSource
+        if case .yummy(let title) = requestedSource {
+            yummyWebsiteURL = title.pageURL
+            // The search result is a summary; fetch the detail before cross-catalogue
+            // matching. Failure must not prevent use of the original catalogue.
+            do {
+                let detail = try await YummyAnime.shared.detail(for: title)
+                try Task.checkCancellation()
+                source = .yummy(detail)
+                discoveryDiagnostics.append("YummyAnime: полная карточка получена; вариантов названия \(catalogLookupNames(detail.catalogTitleNames).count), год \(detail.year.map(String.init) ?? "не указан")")
+            } catch {
+                try Task.checkCancellation()
+                recordFailure("YummyAnime / полная карточка", error)
+            }
+        }
         var primaryError: Error?
         let primary: [CatalogEpisode]
         do {

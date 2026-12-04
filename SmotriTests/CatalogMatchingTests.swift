@@ -63,6 +63,27 @@ struct CatalogMatchingTests {
         #expect(!matches(release(year: 2023, english: "Other transliteration", shikimoriID: nil), title))
     }
 
+    @Test func detailAddsAlternateNamesWithoutDependingOnURLFormat() throws {
+        let short = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Русский перевод"}"#.utf8))
+        let response = try JSONDecoder().decode(YummyDetailResponse.self, from: Data(#"{"response":{"anime_id":42,"title":"Русский перевод","original_title":"Sample Original","other_titles":["English Title","Другой перевод"],"japanese":"サンプル","year":2010,"remote_ids":{"shikimori_id":123},"anime_url":"https://example.test/catalog/item/sample"}}"#.utf8))
+        let enriched = try short.enriched(with: response.response)
+        #expect(enriched.alias == short.alias)
+        #expect(enriched.year == 2010)
+        #expect(enriched.remoteIDs?.shikimoriID == 123)
+        #expect(catalogLookupNames(enriched.catalogTitleNames) == ["Русский перевод", "Sample Original", "English Title", "Другой перевод"])
+        let other = AnimeGoTitle(path: "/anime/sample", title: "Другой перевод", english: "Sample Original", year: 2010, posterURL: nil)
+        #expect(matchesExternalTitles(other, enriched))
+        #expect(!matchesExternalTitles(other, short))
+    }
+
+    @Test func detailRejectsConflictingIdentity() throws {
+        let short = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Sample","year":2010,"remote_ids":{"shikimori_id":123}}"#.utf8))
+        for raw in [#"{"anime_id":43,"year":2010}"#, #"{"anime_id":42,"year":2011}"#, #"{"anime_id":42,"remote_ids":{"shikimori_id":124}}"#] {
+            let detail = try JSONDecoder().decode(YummyTitleDetail.self, from: Data(raw.utf8))
+            #expect(throws: (any Error).self) { try short.enriched(with: detail) }
+        }
+    }
+
     @Test func externalMatchRequiresSameTitleAndYear() throws {
         let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Восхождение в тени!","year":2022}"#.utf8))
         let exact = AnimeGoTitle(path: "/anime/test-1", title: "Восхождение в тени", english: nil, year: 2022, posterURL: nil)

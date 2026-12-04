@@ -370,6 +370,7 @@ struct UnifiedPlaybackModelTests {
     @Test func catalogueProxyAllowsReadOnlyKnownProviderEndpoints() throws {
         for address in [
             "https://api.yani.tv/anime?q=test",
+            "https://api.yani.tv/anime/42",
             "https://api.yani.tv/anime/42/videos",
             "https://animego.org/search/anime?q=test",
             "https://animego.me/search/anime?q=test",

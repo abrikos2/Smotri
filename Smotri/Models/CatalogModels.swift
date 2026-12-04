@@ -397,7 +397,7 @@ extension AnimeGoTitle {
 extension YummyTitle {
     var searchNames: [String] { catalogTitleNames + [alias] }
     var catalogTitleNames: [String] {
-        [title, originalTitle, japanese].compactMap { $0 } + (otherTitles ?? [])
+        [title, originalTitle].compactMap { $0 } + (otherTitles ?? []) + [japanese].compactMap { $0 }
     }
 }
 

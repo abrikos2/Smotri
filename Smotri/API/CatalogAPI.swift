@@ -307,7 +307,7 @@ enum CatalogNetwork {
         let path = url.path
         switch host {
         case "api.yani.tv":
-            return path == "/anime" || path.range(of: #"^/anime/[0-9]+/videos$"#, options: .regularExpression) != nil
+            return path == "/anime" || path.range(of: #"^/anime/[0-9]+(/videos)?$"#, options: .regularExpression) != nil
         case "animego.org", "animego.me":
             return path == "/search/anime" || path.hasPrefix("/player/")
         case "aniboom.one", "aniboom.tv":
