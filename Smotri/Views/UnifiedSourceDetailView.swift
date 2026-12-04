@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import Observation
+import WebKit
 
 @MainActor
 protocol PlaybackProviding {
@@ -330,8 +331,8 @@ final class PlaybackSession {
     }
 
     func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
-        let nativeGroup = PlaybackVoiceGroup(id: group.id, name: group.name, variants: group.variants.filter(\.isNative))
-        return nativeGroup.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
+        let available = PlaybackVoiceGroup(id: group.id, name: group.name, variants: group.variants.filter { $0.isNative || $0.webReference?.playableEmbedURL != nil })
+        return available.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
     }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
@@ -855,6 +856,19 @@ private struct RelatedYummyTitles: View {
 private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
+    @State private var providerPlayback: PlaybackOption?
+    @State private var resumeNativeOnDismiss = false
+
+    private func choose(_ option: PlaybackOption) {
+        if option.isNative {
+            Task { await session.select(option) }
+        } else if option.webReference?.playableEmbedURL != nil {
+            session.saveProgress()
+            resumeNativeOnDismiss = session.player.rate != 0 || session.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            session.player.pause()
+            providerPlayback = option
+        }
+    }
 
     var body: some View {
         UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
@@ -873,16 +887,16 @@ private struct UnifiedPlaybackView: View {
                 ForEach(session.voiceGroups) { group in
                     if let preferred = session.preferredOption(for: group) {
                         Button {
-                            Task { await session.select(preferred) }
+                            choose(preferred)
                         } label: {
                             if session.selectedOption?.voiceKey == group.id {
                                 Label(group.name, systemImage: "checkmark")
                             } else {
-                                Text(group.name)
+                                Text(group.name + (preferred.isNative ? "" : " · плеер источника"))
                             }
                         }.disabled(session.loading)
                     } else {
-                        Label(group.name + (group.variants.contains(where: \.isNative) ? " — недоступна" : " — нет нативного потока"), systemImage: "exclamationmark.triangle")
+                        Label(group.name + " — недоступна (" + (group.variants.first?.playerName ?? "нет плеера") + ")", systemImage: "exclamationmark.triangle")
                     }
                 }
                 if !session.failedOptionIDs.isEmpty {
@@ -902,12 +916,12 @@ private struct UnifiedPlaybackView: View {
                 ForEach(groups) { group in
                     Section(group.name) {
                         ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
-                                                        verifiedIDs: session.verifiedOptionIDs).filter(\.isNative)) { option in
+                                                        verifiedIDs: session.verifiedOptionIDs).filter { $0.isNative || $0.webReference?.playableEmbedURL != nil }) { option in
                     Button {
-                        Task { await session.select(option) }
+                        choose(option)
                     } label: {
                         let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
-                        let capability = option.qualityLabel
+                        let capability = option.isNative ? option.qualityLabel : "Плеер источника"
                         let name = option.providerID.rawValue + " · " + option.playerName + " · " + capability + status
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
@@ -924,23 +938,135 @@ private struct UnifiedPlaybackView: View {
                     .help(session.selectedOption?.qualityLabel ?? "Авто")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.nativeOptions.isEmpty || session.loading)
+            .disabled(session.voiceGroups.isEmpty || session.loading)
+        }
+        .sheet(item: $providerPlayback, onDismiss: {
+            if resumeNativeOnDismiss, session.showingPlayer, session.player.currentItem != nil { session.player.play() }
+            resumeNativeOnDismiss = false
+        }) { option in
+            if let url = option.webReference?.playableEmbedURL {
+                ProviderPlaybackSheet(option: option, url: url)
+            }
         }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
-                await session.recoverFailedItem()
+                if providerPlayback == nil { await session.recoverFailedItem() }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in
-            if let item = notification.object as? AVPlayerItem, item === session.player.currentItem {
+            if providerPlayback == nil, let item = notification.object as? AVPlayerItem, item === session.player.currentItem {
                 Task { await session.recoverFailedItem(force: true) }
             }
         }
     }
 }
 
+
+/// Opt-in playback of the exact provider-owned embed. No proxy, media URL
+/// extraction, header rewriting or catalogue-page navigation.
+private struct ProviderPlaybackSheet: View {
+    let option: PlaybackOption
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var failure: String?
+    @State private var reloadID = UUID()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(option.studio).font(.headline)
+                    Text(option.providerID.rawValue + " · " + option.playerName + " · плеер источника")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Перезагрузить") { failure = nil; reloadID = UUID() }
+                Button("Закрыть") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+            if let failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary).padding(8)
+            }
+            ProviderEmbedView(url: url, onFailure: { failure = $0 })
+                .id(reloadID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text("Управление и позиция просмотра — в плеере источника. Прогресс Smotri для этого режима не синхронизируется.")
+                .font(.caption).foregroundStyle(.secondary).padding(8)
+        }
+        .frame(minWidth: 720, idealWidth: 1000, minHeight: 450, idealHeight: 650)
+    }
+}
+
+private struct ProviderEmbedView: NSViewRepresentable {
+    let url: URL
+    let onFailure: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(url: url, onFailure: onFailure) }
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.load(URLRequest(url: url))
+        return view
+    }
+
+    func updateNSView(_ view: WKWebView, context: Context) {}
+
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        view.stopLoading()
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.loadHTMLString("", baseURL: nil)
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let url: URL
+        let onFailure: (String) -> Void
+
+        init(url: URL, onFailure: @escaping (String) -> Void) {
+            self.url = url
+            self.onFailure = onFailure
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let target = action.request.url, let frame = action.targetFrame,
+                  target.scheme?.lowercased() == "https", target.user == nil,
+                  target.password == nil, target.port == nil || target.port == 443 else {
+                decisionHandler(.cancel)
+                return
+            }
+            if frame.isMainFrame && (target.host?.lowercased() != url.host?.lowercased() || target.path != url.path) {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            report(error)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            report(error)
+        }
+
+        private func report(_ error: Error) {
+            let code = error as NSError
+            guard code.code != NSURLErrorCancelled else { return }
+            onFailure("Плеер источника не загрузился (\(code.domain), \(code.code)).")
+        }
+    }
+}
 
 /// Include discovery even when playback never obtained a native option.
 func makePlaybackDiagnosticReport(error: String, discovery: [String], providers: String,
