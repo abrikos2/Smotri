@@ -99,7 +99,10 @@ struct CatalogMatchingTests {
         let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil),
                               year: nil, poster: nil, description: nil, episodes: [episode])
         let source = CatalogPlaybackSource.aniLiberty(release)
-        let result = try await CatalogPlaybackAPI.episodes(for: source)
+        let result = try await CatalogPlaybackAPI.nativeEpisodes(for: release, fetchDetail: { id in
+            #expect(id == release.id)
+            return release
+        })
         let mapped = try #require(result.first)
         #expect(mapped.number == 1)
         #expect(mapped.options.map(\.label) == ["720p", "480p"])

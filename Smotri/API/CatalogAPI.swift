@@ -205,21 +205,37 @@ enum AniAPI {
         return try await fetch("/anime/releases/" + alias, fresh: true)
     }
 
-    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
+    static func makeRequest(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) throws -> URLRequest {
         var components = URLComponents(string: "https://api.anilibria.app/api/v1" + path)
         components?.queryItems = query.isEmpty ? nil : query
         guard let url = components?.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
+        return request
+    }
+
+    static func validateResponse(_ response: URLResponse, path: String) throws {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        let mime = http.mimeType?.lowercased() ?? "unknown"
+        let details = ["AniLibertyPath": path,
+                       "AniLibertyResponseType": mime,
+                       "AniLibertyResponseHost": http.url?.host ?? "unknown"]
         guard (200..<300).contains(http.statusCode) else {
-            // Path only: no query, response body, temporary URLs or credentials.
-            throw NSError(domain: "AniLiberty.HTTP", code: http.statusCode,
-                          userInfo: ["AniLibertyPath": path,
-                                     "AniLibertyResponseType": http.mimeType ?? "unknown"])
+            // HTML is not proof of a geographic or copyright restriction.
+            // Do not retry an access denial or log private response contents.
+            throw NSError(domain: "AniLiberty.HTTP", code: http.statusCode, userInfo: details)
         }
+        if mime == "text/html" || mime == "application/xhtml+xml" {
+            throw NSError(domain: "AniLiberty.UnexpectedHTML", code: http.statusCode, userInfo: details)
+        }
+    }
+
+    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
+        let request = try makeRequest(path, query: query, fresh: fresh)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try validateResponse(response, path: path)
         return try JSONDecoder().decode(T.self, from: data)
     }
 }

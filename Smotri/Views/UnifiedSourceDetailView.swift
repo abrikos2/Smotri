@@ -42,7 +42,20 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         let type = code.userInfo["AniLibertyResponseType"] as? String
         let detail = path.map { " · " + $0 } ?? ""
         let response = type.map { " · " + $0 } ?? ""
-        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response)
+        let explanation: String
+        switch (code.domain, code.code) {
+        case ("AniLiberty.RegionUnavailable", _):
+            explanation = " · Релиз недоступен в текущем регионе (по данным сервиса)."
+        case ("AniLiberty.CopyrightUnavailable", _):
+            explanation = " · Сервис сообщает об ограничении правообладателя."
+        case ("AniLiberty.HTTP", 404):
+            explanation = " · Сервис не вернул данные релиза."
+        case ("AniLiberty.UnexpectedHTML", _):
+            explanation = " · Вместо JSON получена HTML-страница."
+        default:
+            explanation = ""
+        }
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation)
     }
 
     private func libertySearch(_ query: String) async throws -> [Release] {

@@ -190,6 +190,38 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func nativeRequestExplicitlyAcceptsJSON() throws {
+        let request = try AniAPI.makeRequest("/anime/releases/9265", fresh: true)
+        #expect(request.url?.absoluteString == "https://api.anilibria.app/api/v1/anime/releases/9265")
+        #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
+        #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
+    }
+
+    @Test func htmlAndJSONErrorsRetainActualStatus() throws {
+        let url = try #require(URL(string: "https://api.anilibria.app/api/v1/anime/releases/9265"))
+        for mime in ["text/html", "application/json"] {
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil,
+                                                       headerFields: ["Content-Type": mime]))
+            do {
+                try AniAPI.validateResponse(response, path: "/anime/releases/9265")
+                Issue.record("404 must fail")
+            } catch {
+                let code = error as NSError
+                #expect(code.domain == "AniLiberty.HTTP")
+                #expect(code.code == 404)
+                #expect(code.userInfo["AniLibertyResponseType"] as? String == mime)
+            }
+        }
+        let html = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                               headerFields: ["Content-Type": "text/html"]))
+        do {
+            try AniAPI.validateResponse(html, path: "/anime/releases/9265")
+            Issue.record("HTML must not be decoded as release JSON")
+        } catch {
+            #expect((error as NSError).domain == "AniLiberty.UnexpectedHTML")
+        }
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
