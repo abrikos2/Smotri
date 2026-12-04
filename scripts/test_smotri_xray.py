@@ -37,6 +37,49 @@ class ImportTests(unittest.TestCase):
         self.assertNotIn("inbounds", nodes[0])
         self.assertEqual(module.make_config(nodes)["inbounds"][0]["listen"], "127.0.0.1")
 
+    def test_import_report_and_wrapped_json(self):
+        source = module.from_uri(uri("Test"))
+        good = {"title": "Польша", "config": {"outbounds": [source]}}
+        excluded = dict(good, title="Авто выбор белые списки")
+        traffic = dict(good, title="Осталось трафика: 60 GiB")
+        inner_excluded = dict(good, config={"remarks": "Белый список 8a", "outbounds": [source]})
+        unknown = {"config": {"outbounds": [source]}}
+        unsupported = {"name": "Other", "outbounds": []}
+        payload = json.dumps({"data": {"profiles": [good, excluded, traffic, inner_excluded, unknown, unsupported]}}).encode()
+        nodes, kind, stats = module.inspect_subscription(payload)
+        self.assertEqual(kind, "json")
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(stats["entries"], 6)
+        self.assertEqual(stats["excluded"], 3)
+        self.assertEqual(stats["unnamed"], 1)
+        self.assertEqual(stats["unsupported"], 1)
+
+    def test_response_types_and_mixed_uri_list(self):
+        for data, kind in [(b"<html>secret</html>", "html"),
+                           (b"happ://crypt4/private", "happ-link"),
+                           (b"{broken", "invalid-json"),
+                           (b"", "empty"),
+                           (base64.b64encode(b"happ://crypt4/private"), "base64/happ-link")]:
+            nodes, actual, _ = module.inspect_subscription(data)
+            self.assertEqual(actual, kind)
+            self.assertEqual(nodes, [])
+        payload = ("# comment\nvmess://ignored\n" + uri("Germany")).encode()
+        nodes, kind, stats = module.inspect_subscription(payload)
+        self.assertEqual(kind, "uri-list")
+        self.assertEqual(stats["unsupported"], 1)
+        self.assertEqual(len(nodes), 1)
+
+    def test_redirect_policy(self):
+        from urllib.request import Request
+        handler = module.SameOriginRedirect()
+        req = Request("https://example.test/private")
+        with self.assertRaises(module.SubscriptionError):
+            handler.redirect_request(req, None, 302, "", {}, "https://other.test/private")
+        with self.assertRaises(module.SubscriptionError):
+            handler.redirect_request(req, None, 302, "", {}, "http://example.test/private")
+        redirected = handler.redirect_request(req, None, 302, "", {}, "https://example.test/new")
+        self.assertEqual(redirected.full_url, "https://example.test/new")
+
     def test_no_unknown_profiles_and_no_direct_fallback(self):
         self.assertEqual(module.parse_subscription(uri("").encode()), [])
         with self.assertRaises(ValueError):

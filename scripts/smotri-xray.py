@@ -10,12 +10,15 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+import urllib.error
+import ssl
+from collections import Counter
 import uuid
 from pathlib import Path
 
 PORT = 17809
 MAX_BYTES = 4 * 1024 * 1024
-EXCLUDED = ("белыйсписок", "белыесписки", "белыхсписков", "белогосписка", "whitelist", "allowlist")
+EXCLUDED = ("белыйсписок", "белыесписки", "белыхсписков", "белогосписка", "whitelist", "allowlist", "осталосьтрафика", "remainingtraffic")
 AUTO = ("автовыбор", "автоматическийвыбор", "autoselect", "automaticselection", "autoselection")
 
 
@@ -116,35 +119,166 @@ def from_json_profile(profile):
         "streamSettings": {"network": "raw", "security": "reality", "realitySettings": result}}
 
 
-def parse_subscription(data):
+def profile_name(profile):
+    if not isinstance(profile, dict):
+        return ""
+    return next((profile[k] for k in ("remarks", "name", "ps", "title")
+                 if isinstance(profile.get(k), str) and profile[k].strip()), "")
+
+
+def unpack_profiles(obj):
+    if isinstance(obj, list):
+        return obj
+    if isinstance(obj, dict):
+        for key in ("configs", "profiles", "servers", "data"):
+            if isinstance(obj.get(key), list):
+                return obj[key]
+            if isinstance(obj.get(key), dict):
+                nested = obj[key]
+                if any(isinstance(nested.get(k), list) for k in ("configs", "profiles", "servers")):
+                    return unpack_profiles(nested)
+        return [obj]
+    return []
+
+
+def inspect_subscription(data):
+    """Return sanitized aggregate counts only, never raw values from a subscription."""
+    stats = Counter()
     if len(data) > MAX_BYTES:
-        raise ValueError("Слишком большой ответ подписки")
-    text = data.decode("utf-8-sig").strip()
+        return [], "oversize", stats
+    try:
+        text = data.decode("utf-8-sig").strip()
+    except UnicodeError:
+        return [], "binary", stats
     if not text:
-        return []
-    if not text.startswith(("[", "{", "vless://")):
+        return [], "empty", stats
+    if text.startswith("<"):
+        return [], "html", stats
+    if text.lower().startswith("happ://"):
+        return [], "happ-link", stats
+    encoding = ""
+    if not text.startswith(("[", "{")) and "://" not in text:
         try:
             compact = "".join(text.split())
-            text = base64.b64decode(compact + "=" * (-len(compact) % 4), altchars=b"-_", validate=True).decode("utf-8-sig").strip()
+            text = base64.b64decode(compact + "=" * (-len(compact) % 4),
+                                    altchars=b"-_", validate=True).decode("utf-8-sig").strip()
+            encoding = "base64/"
         except (ValueError, UnicodeError):
-            return []
+            return [], "unknown", stats
+    if text.lower().startswith("happ://"):
+        return [], encoding + "happ-link", stats
+    values = []
     if text.startswith(("[", "{")):
-        obj = json.loads(text)
-        if isinstance(obj, dict):
-            obj = obj.get("configs", [obj])
-        if not isinstance(obj, list):
-            return []
-        values = [from_json_profile(profile) for profile in obj]
+        try:
+            obj = json.loads(text)
+        except (ValueError, RecursionError):
+            return [], encoding + "invalid-json", stats
+        if not isinstance(obj, (dict, list)):
+            return [], encoding + "unknown-json", stats
+        profiles = unpack_profiles(obj)
+        stats["entries"] = len(profiles)
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                stats["unsupported"] += 1
+                continue
+            name = profile_name(profile)
+            # A wrapper may carry the name while its nested config contains outbounds.
+            raw = profile.get("config")
+            if isinstance(raw, dict):
+                inner_name = profile_name(raw)
+                if inner_name and not permitted(inner_name):
+                    stats["excluded"] += 1
+                    continue
+                profile = dict(raw)
+            if not name or not normalized(name):
+                stats["unnamed"] += 1
+                continue
+            if not permitted(name):
+                stats["excluded"] += 1
+                continue
+            profile = dict(profile, remarks=name)
+            entry = from_json_profile(profile)
+            if entry:
+                values.append(entry)
+            else:
+                stats["unsupported"] += 1
+        kind = encoding + "json"
+    elif "://" in text:
+        lines = [line.strip() for line in text.splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        stats["entries"] = len(lines)
+        for line in lines:
+            try:
+                uri = urllib.parse.urlsplit(line)
+                name = urllib.parse.unquote(uri.fragment)
+                if uri.scheme.lower() != "vless":
+                    stats["unsupported"] += 1
+                    continue
+                if not normalized(name):
+                    stats["unnamed"] += 1
+                    continue
+                if not permitted(name):
+                    stats["excluded"] += 1
+                    continue
+                entry = from_uri(line)
+                if entry:
+                    values.append(entry)
+                else:
+                    stats["unsupported"] += 1
+            except (ValueError, UnicodeError):
+                stats["unsupported"] += 1
+        kind = encoding + "uri-list"
     else:
-        values = [from_uri(line.strip()) for line in text.splitlines()]
+        return [], encoding + "unknown", stats
     result, seen = [], set()
     for entry in values:
-        if entry:
-            key = json.dumps(entry, sort_keys=True, ensure_ascii=False)
-            if key not in seen:
-                seen.add(key)
-                result.append(entry)
-    return result
+        key = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+        if key not in seen:
+            seen.add(key)
+            result.append(entry)
+        else:
+            stats["duplicates"] += 1
+    stats["accepted"] = len(result)
+    return result, kind, stats
+
+
+def parse_subscription(data):
+    return inspect_subscription(data)[0]
+
+
+def print_import_report(kind, stats):
+    print("Формат ответа: " + kind)
+    for key, label in (
+        ("entries", "Записей в ответе"),
+        ("accepted", "Допустимых серверов"),
+        ("excluded", "Исключено по названию (белые списки, авто-профили и служебные записи)"),
+        ("unnamed", "Без названия"),
+        ("unsupported", "Неподдерживаемый формат или параметры"),
+        ("duplicates", "Дубликаты"),
+    ):
+        print(f"{label}: {stats[key]}")
+
+
+class SubscriptionError(Exception):
+    """Only fixed, non-secret diagnostic text is permitted here."""
+
+
+def origin(url):
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme.lower(), parts.hostname, parts.port or 443
+
+
+class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = urllib.parse.urlsplit(newurl)
+            allowed = (target.scheme == "https" and not target.username and not target.password
+                       and origin(req.full_url) == origin(newurl))
+        except ValueError:
+            allowed = False
+        if not allowed:
+            raise SubscriptionError("HTTP-перенаправление на другой адрес заблокировано. Нужна прямая ссылка или локальный JSON-экспорт.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def make_config(nodes):
@@ -175,32 +309,58 @@ def read_subscription(path):
     link = getpass.getpass("HTTPS-ссылка подписки (скрытый ввод): ").strip()
     url = urllib.parse.urlsplit(link)
     if url.scheme != "https" or not url.hostname or url.username or url.password:
-        raise ValueError("Требуется обычная HTTPS-подписка")
+        raise SubscriptionError("Требуется обычная HTTPS-подписка.")
     # Do not forward the private subscription to a configured system proxy.
-    # Refuse redirects rather than leaking it to an unexpected host.
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    req = urllib.request.Request(link, headers={"Accept": "*/*", "User-Agent": "Smotri/1.0"})
-    with opener.open(req, timeout=20) as response:
-        return response.read(MAX_BYTES + 1)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SameOriginRedirect())
+    req = urllib.request.Request(link, headers={"Accept": "application/json, text/plain, */*;q=0.1",
+                                               "Accept-Encoding": "identity", "User-Agent": "Smotri/1.0"})
+    try:
+        with opener.open(req, timeout=20) as response:
+            mime = response.headers.get_content_type()
+            known = {"application/json", "text/plain", "text/html", "application/octet-stream"}
+            print(f"HTTP: {response.status}; Content-Type: {mime if mime in known else 'other'}")
+            return response.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        raise SubscriptionError(f"HTTP {error.code}: сервер подписки не вернул данные.") from None
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, ssl.SSLError):
+            reason = "Ошибка проверки TLS-сертификата."
+        elif isinstance(error.reason, TimeoutError):
+            reason = "Истекло время ожидания ответа."
+        else:
+            reason = "Ошибка сетевого соединения с сервером подписки."
+        raise SubscriptionError(reason) from None
+    except TimeoutError:
+        raise SubscriptionError("Истекло время ожидания ответа.") from None
 
 
 def main():
     parser = argparse.ArgumentParser(description="Независимый локальный Xray для Smotri")
     parser.add_argument("--file", help="Локальный файл подписки или экспорт JSON")
+    parser.add_argument("--inspect", action="store_true", help="Только безопасная диагностика импорта, без запуска Xray")
     args = parser.parse_args()
+    try:
+        nodes, kind, stats = inspect_subscription(read_subscription(args.file))
+        print_import_report(kind, stats)
+    except SubscriptionError as error:
+        print("Импорт: " + str(error), file=sys.stderr)
+        return 2
+    except (OSError, ValueError):
+        print("Импорт: не удалось прочитать файл или обработать введённый адрес.", file=sys.stderr)
+        return 2
+    except Exception:
+        print("Импорт: непредвиденная ошибка обработки. Конфиденциальные данные не выводятся.", file=sys.stderr)
+        return 2
+    if not nodes:
+        print("Подходящие серверы не найдены. Поддерживаются именованные VLESS TCP/RAW REALITY профили. Для защищённой подписки нужен разрешённый экспорт.", file=sys.stderr)
+        return 2
+    if args.inspect:
+        return 0
     binary = shutil.which("xray")
     if not binary:
         print("Установи Xray: brew install xray", file=sys.stderr)
         return 2
-    try:
-        nodes = parse_subscription(read_subscription(args.file))
-        config = json.dumps(make_config(nodes), ensure_ascii=False).encode("utf-8")
-    except Exception:
-        print("Не удалось импортировать подписку. Поддерживаются открытые HTTPS-списки VLESS TCP REALITY и именованные JSON-профили. Защищённые, неподдерживаемые и неназванные профили не используются.", file=sys.stderr)
-        return 2
+    config = json.dumps(make_config(nodes), ensure_ascii=False).encode("utf-8")
     # Configuration stays in memory/stdin. No secret command arguments or logs.
     print(f"Допустимых серверов: {len(nodes)}. Локальный HTTP 127.0.0.1:{PORT}.", flush=True)
     print("Остановить помощник: Ctrl+C. Подписку заново загрузит следующий запуск.", flush=True)
