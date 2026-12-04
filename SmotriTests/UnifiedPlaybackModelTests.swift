@@ -343,9 +343,21 @@ struct UnifiedPlaybackModelTests {
         #expect(!YummyVideo.isMedia(URL(string:"https://yani.tv.example.com/video.mp4")!))
     }
 
-    @Test func playbackErrorsSuggestExternalVPN() {
-        #expect(playbackFailureSummary(error: "CVH.RegionUnavailable", diagnostics: []).contains("вашем регионе"))
+    @Test func playbackErrorsDistinguishProviderFlagFromRegionDenial() {
+        let cvh = playbackFailureSummary(error: "CVH.RegionUnavailable", diagnostics: [])
+        #expect(cvh.contains("флаг 5"))
+        #expect(cvh.contains("Нельзя подтвердить"))
+        #expect(playbackFailureSummary(error: "AniLiberty.RegionUnavailable", diagnostics: []).contains("AniLiberty сообщает"))
         #expect(playbackFailureSummary(error: "404", diagnostics: []).contains("Возможны"))
+    }
+
+    @Test func cvhUsesFreshUncachedSessions() {
+        let first = CVHPlaybackAPI.freshSession()
+        let second = CVHPlaybackAPI.freshSession()
+        defer { first.invalidateAndCancel(); second.invalidateAndCancel() }
+        #expect(first !== second)
+        #expect(first.configuration.urlCache == nil)
+        #expect(first.configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
     }
 
     @Test func findsStudiosMissingFromCatalogForExactEpisode() throws {
