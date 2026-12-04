@@ -98,6 +98,43 @@ final class LiveAniLibertyTests: XCTestCase {
         XCTFail("Second season native startup unavailable")
     }
 
+    @MainActor
+    func testKodikNativeStartup() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_KODIK_LIVE_CHECK"] == "1" else {
+            throw XCTSkip("Kodik network check runs separately in GitHub Actions.")
+        }
+        let title = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
+                                 title: "Богиня", english: nil, year: nil, posterURL: nil)
+        let episode = CatalogEpisode(id: "animego:3360:episode:1", number: 1, options: [])
+        let options: [PlaybackOption]
+        do {
+            options = try await CatalogPlaybackAPI.options(for: episode, source: .animeGo(title))
+        } catch {
+            XCTFail("Kodik catalogue request failed: " + safeCode(error))
+            return
+        }
+        let player = AVPlayer()
+        player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        for studio in ["AniDUB", "AniStar"] {
+            guard let option = options.first(where: { $0.studio == studio && $0.engine == .kodik }) else {
+                XCTFail("No native Kodik variant for " + studio)
+                continue
+            }
+            do {
+                guard case .direct(let url) = try await CatalogPlaybackAPI.resolve(option) else {
+                    XCTFail("Resolver did not return media for " + studio)
+                    continue
+                }
+                try await DirectPlaybackPreparation.start(url, player: player)
+                XCTAssertEqual(player.currentItem?.status, .readyToPlay)
+                print("SMOTRI_KODIK_LIVE: started " + studio)
+            } catch {
+                XCTFail(studio + ": " + safeCode(error))
+            }
+        }
+    }
+
     private func safeCode(_ error: Error) -> String {
         switch error {
         case DecodingError.typeMismatch(_, let context),
