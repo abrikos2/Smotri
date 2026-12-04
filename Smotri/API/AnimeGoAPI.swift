@@ -28,10 +28,10 @@ enum AnimeGoAPI {
         let src: String
     }
 
-    static func episodes(animeID: String) async throws -> [Int] {
+    static func episodes(animeID: String, catalogPage: URL? = nil) async throws -> [Int] {
         var numbers: [Int] = []
         for page in 0..<20 {
-            let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)")
+            let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)", catalogPage: catalogPage)
             let found = captures(#"data-episode-number="(\d+)""#, in: html)
                 .compactMap { $0.first.flatMap(Int.init) }
             guard !found.isEmpty else { break }
@@ -41,19 +41,19 @@ enum AnimeGoAPI {
         return Array(Set(numbers)).sorted()
     }
 
-    static func voices(animeID: String, episode: Int) async throws -> [AnimeGoVoice] {
+    static func voices(animeID: String, episode: Int, catalogPage: URL? = nil) async throws -> [AnimeGoVoice] {
         let path: String
         if episode == 1 {
             path = "/player/\(animeID)"
         } else {
             let page = max(0, (episode - 1) / 100)
-            let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)")
+            let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)", catalogPage: catalogPage)
             let pattern = #"data-episode-number="(\d+)"[\s\S]*?data-episode="(\d+)""#
             let entries = captures(pattern, in: html)
             guard let id = entries.first(where: { Int($0[0]) == episode })?[1] else { return [] }
             path = "/player/videos/\(id)"
         }
-        let html = try await playerHTML(path)
+        let html = try await playerHTML(path, catalogPage: catalogPage)
         return parseVoices(html)
     }
 
@@ -96,13 +96,41 @@ enum AnimeGoAPI {
         return url
     }
 
-    private static func playerHTML(_ path: String) async throws -> String {
-        guard let url = URL(string: "https://animego.me" + path) else { throw URLError(.badURL) }
-        var request = URLRequest(url: url)
+    /// Normal catalogue requests carry their actual page context. On a
+    /// transient server failure, refresh that public page and retry once.
+    /// Access-denied responses are never retried or rewritten.
+    static func playerHTML(_ path: String, catalogPage: URL? = nil,
+                           fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String {
+        guard let url = URL(string: "https://animego.me" + path),
+              isAnimeGoWebsiteOrigin(url), url.path.hasPrefix("/player/") else { throw URLError(.badURL) }
+        let load = fetch ?? { request in try await CatalogNetwork.data(for: request) }
+        let page = catalogPage.flatMap { isAnimeGoProviderPage($0) ? $0 : nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        request.setValue("application/json, text/javascript, */*; q=0.01", forHTTPHeaderField: "Accept")
+        if let page { request.setValue(page.absoluteString, forHTTPHeaderField: "Referer") }
+        var (data, response) = try await load(request)
+        if let http = response as? HTTPURLResponse, [500, 502, 503, 504].contains(http.statusCode), let page {
+            try Task.checkCancellation()
+            var refresh = URLRequest(url: page, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            refresh.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+            let (_, pageResponse) = try await load(refresh)
+            guard let pageHTTP = pageResponse as? HTTPURLResponse,
+                  let final = pageHTTP.url, isAnimeGoWebsiteOrigin(final),
+                  (200..<300).contains(pageHTTP.statusCode) else {
+                if let failure = pageResponse as? HTTPURLResponse {
+                    throw NSError(domain: "AnimeGo.CatalogPageHTTP", code: failure.statusCode)
+                }
+                throw URLError(.badServerResponse)
+            }
+            try Task.checkCancellation()
+            (data, response) = try await load(request)
+        }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw NSError(domain: "AnimeGo.HTTP", code: http.statusCode) }
+        guard let final = http.url, isAnimeGoWebsiteOrigin(final), final.path == url.path else {
+            throw URLError(.redirectToNonExistentLocation)
+        }
         let result = try JSONDecoder().decode(Response.self, from: data)
         guard result.status == "success", let content = result.data?.content else {
             throw URLError(.cannotParseResponse)
