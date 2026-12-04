@@ -44,6 +44,7 @@ struct AniLibertyView: View {
     @State private var searchResults: [SearchSuggestion] = []
     @State private var searching = false
     @State private var catalogReload = 0
+    @State private var catalogState = CatalogBrowserState()
     @State private var pageStack: [LibraryPage] = []
     @State private var selectedCatalogID: Int?
     @State private var selectedReleaseID: Int?
@@ -103,7 +104,7 @@ struct AniLibertyView: View {
                         releaseWheel(viewport: geometry.size)
                     case .catalog:
                         LibrixCatalogPage(viewport: geometry.size, reload: catalogReload,
-                                          selectedID: $selectedCatalogID) { release in
+                                          state: catalogState, selectedID: $selectedCatalogID) { release in
                             autoStart = false; route = .release(release)
                         }
                     case .favorites:
@@ -113,6 +114,16 @@ struct AniLibertyView: View {
                     case .history:
                         HistoryPage(history: history, openError: historyError) { item in
                             Task { await openHistory(item) }
+                        }
+                    }
+                }
+                .overlayPreferenceValue(SearchFieldBounds.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor, searchFocused, !searchResults.isEmpty, search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
+                            let rect = proxy[anchor]
+                            suggestionList
+                                .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64))
+                                .offset(x: rect.minX, y: rect.maxY + 4)
                         }
                     }
                 }
@@ -191,40 +202,36 @@ struct AniLibertyView: View {
         .padding(.horizontal, 12)
         .frame(height: 38)
         .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
-        .overlay(alignment: .bottomLeading) {
-            if searchFocused && !searchResults.isEmpty && search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
-                GeometryReader { geometry in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(searchResults) { result in
-                                Button { openSuggestion(result) } label: {
-                                    HStack(spacing: 16) {
-                                        AsyncImage(url: result.presentation.posterURL) { image in
-                                            image.resizable().scaledToFill()
-                                        } placeholder: { Circle().fill(Color(white: 0.25)) }
-                                        .frame(width: 40, height: 40).clipShape(Circle())
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(result.presentation.title).font(.system(size: 16)).lineLimit(1)
-                                            if let subtitle = result.presentation.subtitle {
-                                                Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
-                                            }
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 16).frame(height: 64)
-                                    .contentShape(Rectangle())
+        .anchorPreference(key: SearchFieldBounds.self, value: .bounds) { $0 }
+    }
+
+    private var suggestionList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(searchResults) { result in
+                    Button { openSuggestion(result) } label: {
+                        HStack(spacing: 16) {
+                            AsyncImage(url: result.presentation.posterURL) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Circle().fill(Color(white: 0.25)) }
+                            .frame(width: 40, height: 40).clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(result.presentation.title).font(.system(size: 16)).lineLimit(1)
+                                if let subtitle = result.presentation.subtitle {
+                                    Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
                                 }
-                                .buttonStyle(.plain)
                             }
+                            Spacer(minLength: 0)
                         }
+                        .padding(.horizontal, 16).frame(height: 64)
+                        .contentShape(Rectangle())
                     }
-                    .frame(width: geometry.size.width, height: min(384, CGFloat(searchResults.count) * 64))
-                    .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 4))
-                    .shadow(color: .black.opacity(0.55), radius: 8, y: 4)
-                    .offset(y: geometry.size.height + 4)
+                    .buttonStyle(.plain)
                 }
             }
         }
+        .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 4))
+        .shadow(color: .black.opacity(0.55), radius: 8, y: 4)
     }
 
     private func openSuggestion(_ suggestion: SearchSuggestion) {
@@ -245,9 +252,11 @@ struct AniLibertyView: View {
         async let liberty = loadLiberty(term)
         async let go = loadAnimeGo(term)
         async let yummyResult = loadYummy(term)
-        let (first, second, third) = await (liberty, go, yummyResult)
+        let native = (try? await liberty.get()) ?? []
         guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        let native = (try? first.get()) ?? []
+        searchResults = native.map(SearchSuggestion.liberty)
+        let (second, third) = await (go, yummyResult)
+        guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         animeGo = (try? second.get()) ?? []
         yummyItems = (try? third.get()) ?? []
         searchResults = native.map(SearchSuggestion.liberty)
@@ -375,5 +384,13 @@ private enum SearchSuggestion: Identifiable {
         case .animeGo(let value): .animeGo(value)
         case .yummy(let value): .yummy(value, returnTo: nil)
         }
+    }
+}
+
+
+private struct SearchFieldBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
     }
 }

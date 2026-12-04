@@ -26,7 +26,14 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         sources = []
         var primaryError: Error?
         let primary: [CatalogEpisode]
-        do { primary = try await CatalogPlaybackAPI.episodes(for: source) }
+        do {
+            if case .aniLiberty(let release) = source,
+               let fresh: Release = try? await AniAPI.fetch("/anime/releases/\(release.id)") {
+                primary = (fresh.episodes ?? []).map(\.catalogEpisode)
+            } else {
+                primary = try await CatalogPlaybackAPI.episodes(for: source)
+            }
+        }
         catch { primaryError = error; primary = [] }
         try Task.checkCancellation()
         sources = [(source, primary)]
@@ -263,7 +270,7 @@ final class PlaybackSession {
         guard !loading else { return }
         saveProgress()
         let currentPosition = player.currentTime().seconds
-        let position = currentPosition.isFinite && currentPosition > 0 ? currentPosition : lastKnownPosition
+        let position = player.currentItem != nil && currentPosition.isFinite && currentPosition >= 0 ? currentPosition : lastKnownPosition
         lastKnownPosition = position
         let previousItem = player.currentItem
         let previousOption = selectedOption
@@ -288,19 +295,44 @@ final class PlaybackSession {
     }
 
     func retryUnavailable() async {
-        guard !loading, let preferred = selectedOption ?? options.first else { return }
-        failedOptionIDs.removeAll()
-        playbackNotice = nil
+        guard !loading, let episode = selectedEpisode else { return }
+        let preferred = selectedOption ?? options.first
         let current = UUID()
         requestID = current
         loading = true
         error = nil
-        await tryCandidates(preferred, position: lastKnownPosition, autoplay: true, request: current, allowOtherVoices: true)
+        playbackNotice = nil
+        failedOptionIDs.removeAll()
+        verifiedOptionIDs.removeAll()
+        do {
+            let refreshed = try await provider.episodes(for: source)
+            guard requestID == current, !Task.isCancelled else { return }
+            if let match = refreshed.first(where: { $0.number == episode.number }) {
+                let freshOptions = try await provider.options(for: match, source: source)
+                guard requestID == current, !Task.isCancelled else { return }
+                if !freshOptions.isEmpty {
+                    episodes = refreshed
+                    selectedEpisode = match
+                    options = orderedPlaybackOptions(freshOptions)
+                }
+            }
+        } catch {
+            guard requestID == current, !Task.isCancelled else { return }
+        }
+        guard requestID == current, !Task.isCancelled else { return }
+        let choice = preferred.flatMap { old in
+            options.first { $0.id == old.id } ?? options.first { $0.voiceKey == old.voiceKey }
+        } ?? options.first
+        if let choice {
+            await tryCandidates(choice, position: lastKnownPosition, autoplay: true, request: current, allowOtherVoices: true)
+        } else {
+            error = "Для этой серии нет доступных вариантов воспроизведения."
+        }
         if requestID == current { loading = false }
     }
 
-    func recoverFailedItem() async {
-        guard showingPlayer, !loading, let selectedOption, player.currentItem?.status == .failed else { return }
+    func recoverFailedItem(force: Bool = false) async {
+        guard showingPlayer, !loading, let selectedOption, force || player.currentItem?.status == .failed else { return }
         failedOptionIDs.insert(selectedOption.id)
         verifiedOptionIDs.remove(selectedOption.id)
         let current = UUID()
@@ -655,6 +687,11 @@ private struct UnifiedPlaybackView: View {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 await session.recoverFailedItem()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in
+            if let item = notification.object as? AVPlayerItem, item === session.player.currentItem {
+                Task { await session.recoverFailedItem(force: true) }
             }
         }
     }

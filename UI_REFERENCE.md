@@ -43,3 +43,5 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Catalog uses paginated AniLiberty catalog API, genre/year filters, freshness/rating sorting, refresh/filter toolbar, 160×240 posters and release metadata. External titles remain discoverable in global search.
 - Back gesture is scoped to detail/player and non-release pages with navigation history; precise horizontal swipes over horizontal scroll views are ignored. Active carousel selection is retained when returning.
 - Playback options use canonical studio labels, per-episode failed variant tracking, automatic fallback and manual retry. Real provider availability and gesture feel require device/runtime validation.
+
+- Catalog state persists across detail navigation; autocomplete results are rendered at the root overlay for reliable selection. Initial native stream verification now also checks advancing playback; retry refreshes provider data and stream links, and runtime failure-to-end notifications trigger fallback.

@@ -18,7 +18,21 @@ enum DirectPlaybackPreparation {
                 }
                 try Task.checkCancellation()
                 guard player.currentItem === item else { throw CancellationError() }
-                if autoplay { player.play() }
+                if autoplay {
+                    let before = player.currentTime().seconds
+                    player.play()
+                    // A manifest being ready is not proof that its media segments actually play.
+                    for _ in 0..<80 {
+                        try Task.checkCancellation()
+                        guard player.currentItem === item else { throw CancellationError() }
+                        if item.status == .failed { throw item.error ?? URLError(.cannotDecodeContentData) }
+                        let now = player.currentTime().seconds
+                        if player.timeControlStatus == .playing, now.isFinite,
+                           !before.isFinite || now > before + 0.04 { return }
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    throw URLError(.timedOut)
+                }
                 return
             }
             try await Task.sleep(for: .milliseconds(100))
