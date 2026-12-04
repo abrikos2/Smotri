@@ -11,7 +11,7 @@ struct UnifiedEpisodeList: View {
     @State private var ascending = true
 
     private var visible: [CatalogEpisode] {
-        let matches = episodes.filter { query.isEmpty || ("Серия " + $0.number.formatted() + " " + ($0.name ?? "")).localizedCaseInsensitiveContains(query) }
+        let matches = episodes.filter { query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ".", with: ",")) }
         return matches.sorted { ascending ? $0.number < $1.number : $0.number > $1.number }
     }
 
@@ -38,7 +38,7 @@ struct UnifiedEpisodeList: View {
                         Button { open(episode) } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(episode.name ?? "Серия \(episode.number.formatted())").font(.system(size: 14, weight: .medium))
+                                    Text(episode.displayTitle).font(.system(size: 14, weight: .medium))
                                     HStack(spacing: 4) {
                                         let qualities = Array(Set(episode.options.compactMap(\.quality))).sorted(by: >)
                                         ForEach(qualities, id: \.self) { quality in

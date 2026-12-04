@@ -113,7 +113,7 @@ struct AniLibertyView: View {
                     case .catalog:
                         catalog
                     case .favorites:
-                        BookmarksPage(account: account, openRelease: { route = .release($0) }) { item in
+                        BookmarksPage(account: account, viewport: geometry.size, openError: historyError) { item in
                             Task { await openBookmark(item) }
                         }
                     case .history:
@@ -216,7 +216,7 @@ struct AniLibertyView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 6))
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(item.title).font(.headline).lineLimit(2)
-                                        Text("Серия \(item.episodeNumber.formatted())")
+                                        Text(episodeDisplayTitle(item.episodeNumber))
                                             .font(.caption).foregroundStyle(.secondary)
                                         Text("Просмотрено: \(item.completedEpisodeIDs.count)")
                                             .font(.caption2).foregroundStyle(.secondary)
@@ -325,6 +325,7 @@ struct AniLibertyView: View {
     }
 
     private func openBookmark(_ item: BookmarkTitle) async {
+        autoStart = false
         do {
             switch item.source {
             case "AniLiberty":

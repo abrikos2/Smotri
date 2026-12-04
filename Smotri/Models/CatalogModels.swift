@@ -51,11 +51,16 @@ struct PlaybackSegment: Equatable {
     let stop: Double?
 }
 
+/// User-facing episode labels depend only on the canonical episode number.
+func episodeDisplayTitle(_ number: Double) -> String {
+    "Серия \(number.formatted(.number.locale(Locale(identifier: "ru_RU")).grouping(.never).precision(.fractionLength(0...6))))"
+}
+
 struct CatalogEpisode: Identifiable, Equatable {
     let id: String
     let number: Double
-    let name: String?
     let options: [PlaybackOption]
+    var displayTitle: String { episodeDisplayTitle(number) }
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
 }
@@ -67,7 +72,7 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
         if let index = result.firstIndex(where: { $0.number == episode.number }) {
             let current = result[index]
             var knownIDs = Set(current.options.map(\.id))
-            result[index] = CatalogEpisode(id: current.id, number: current.number, name: current.name,
+            result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
                                            opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending)
         } else {
@@ -153,7 +158,6 @@ struct Episode: Decodable, Identifiable {
         var playbackSegment: PlaybackSegment { PlaybackSegment(start: start, stop: stop) }
     }
     let id: String
-    let name: String?
     let ordinal: Double
     let hls480: String?
     let hls720: String?
@@ -162,7 +166,7 @@ struct Episode: Decodable, Identifiable {
     var ending: Segment? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, ordinal, opening, ending
+        case id, ordinal, opening, ending
         case hls480 = "hls_480"
         case hls720 = "hls_720"
         case hls1080 = "hls_1080"
@@ -177,7 +181,7 @@ struct Episode: Decodable, Identifiable {
     }
 
     var catalogEpisode: CatalogEpisode {
-        CatalogEpisode(id: "aniliberty:\(id)", number: ordinal, name: name,
+        CatalogEpisode(id: "aniliberty:\(id)", number: ordinal,
                        options: streams.map { quality, url in
             PlaybackOption(id: "aniliberty:\(id):\(quality)", source: "AniLiberty",
                            label: quality, location: .direct(url))

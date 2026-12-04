@@ -26,9 +26,15 @@ struct BookmarkMenu: View {
                 Button("Убрать из списка") { store.set(title, category: nil) }
             }
         } label: {
-            Label(store.category(for: title.id)?.rawValue ?? "В избранное", systemImage: "bookmark")
+            Image(systemName: store.category(for: title.id) == nil ? "star" : "star.fill")
+                .font(.system(size: 18))
+                .frame(width: 48, height: 36)
+                .background(store.category(for: title.id) == nil ? SmotriTheme.button : SmotriTheme.accent,
+                            in: RoundedRectangle(cornerRadius: 4))
         }
-        .help("Личный список в приложении")
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("Избранное")
+        .help(store.category(for: title.id)?.rawValue ?? "Добавить в список")
     }
 }
 

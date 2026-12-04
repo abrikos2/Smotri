@@ -22,7 +22,7 @@ enum CatalogPlaybackAPI {
             let animeID = try animeGoID(title)
             return try await AnimeGoAPI.episodes(animeID: animeID).map { number in
                 CatalogEpisode(id: "animego:\(animeID):episode:\(number)", number: Double(number),
-                               name: nil, options: [])
+                               options: [])
             }
         case .yummy(let title):
             return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id))

@@ -10,6 +10,25 @@ enum BookmarkCategory: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// A view filter, deliberately not a persisted or remote list category.
+enum BookmarkFilter: Hashable {
+    case all
+    case category(BookmarkCategory)
+
+    static var options: [Self] { [.all] + BookmarkCategory.allCases.map(Self.category) }
+
+    var title: String {
+        switch self {
+        case .all: "Все"
+        case .category(let category): category.rawValue
+        }
+    }
+
+    func includes(_ category: BookmarkCategory) -> Bool {
+        self == .all || self == .category(category)
+    }
+}
+
 struct BookmarkTitle: Codable, Identifiable {
     let id: String
     let source: String

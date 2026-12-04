@@ -28,6 +28,29 @@ struct UnifiedPlaybackModelTests {
         #expect(option.quality == nil)
     }
 
+    @Test func episodeLabelsIgnoreProviderNames() throws {
+        let first = try JSONDecoder().decode(Episode.self, from: Data(#"{"id":"e","ordinal":12,"name":"Название с сайта"}"#.utf8))
+        let second = try JSONDecoder().decode(Episode.self, from: Data(#"{"id":"special","ordinal":12.5,"name":"Special"}"#.utf8))
+        #expect(first.catalogEpisode.displayTitle == "Серия 12")
+        #expect(second.catalogEpisode.displayTitle == "Серия 12,5")
+        let animeGo = CatalogEpisode(id: "animego:12", number: 12, options: [])
+        let yummy = CatalogEpisode(id: "yummy:12", number: 12, options: [])
+        #expect(animeGo.displayTitle == first.catalogEpisode.displayTitle)
+        #expect(yummy.displayTitle == first.catalogEpisode.displayTitle)
+        #expect(mergeCatalogEpisodes(primary: [animeGo], additional: [first.catalogEpisode]).first?.displayTitle == "Серия 12")
+    }
+
+    @Test func allBookmarksIsAFilterNotAStoredCategory() {
+        #expect(BookmarkFilter.options.first == .all)
+        #expect(BookmarkFilter.options.count == BookmarkCategory.allCases.count + 1)
+        #expect(!BookmarkCategory.allCases.contains { $0.rawValue == "Все" })
+        for category in BookmarkCategory.allCases {
+            #expect(BookmarkFilter.all.includes(category))
+            #expect(BookmarkFilter.category(category).includes(category))
+            #expect(BookmarkFilter.category(category).includes(.favorites) == (category == .favorites))
+        }
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

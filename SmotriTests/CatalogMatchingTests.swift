@@ -97,14 +97,14 @@ struct CatalogMatchingTests {
         let url = try #require(URL(string: "https://example.test/player"))
         let native = PlaybackOption(id: "native", source: "AniLiberty", label: "720p", location: .direct(url))
         let external = PlaybackOption(id: "external", source: "YummyAnime", label: "Voice", location: .embedded(url))
-        let first = CatalogEpisode(id: "aniliberty:1", number: 1, name: "Первая", options: [native])
-        let matched = CatalogEpisode(id: "yummy:1", number: 1, name: nil, options: [external])
-        let extra = CatalogEpisode(id: "yummy:2", number: 2, name: nil, options: [external])
+        let first = CatalogEpisode(id: "aniliberty:1", number: 1, options: [native])
+        let matched = CatalogEpisode(id: "yummy:1", number: 1, options: [external])
+        let extra = CatalogEpisode(id: "yummy:2", number: 2, options: [external])
 
         let merged = mergeCatalogEpisodes(primary: [first], additional: [extra, matched])
         #expect(merged.map(\.number) == [1, 2])
         #expect(merged[0].id == first.id)
-        #expect(merged[0].name == first.name)
+        #expect(merged[0].displayTitle == first.displayTitle)
         #expect(merged[0].options == [native, external])
         #expect(merged[1].id == extra.id)
     }
@@ -136,7 +136,7 @@ struct PlaybackSessionTests {
     @Test func rejectsUnsupportedEmbeddedEpisode() async throws {
         let url = try #require(URL(string: "https://example.test/player"))
         let option = PlaybackOption(id: "option", source: "YummyAnime", label: "Тест", location: .embedded(url))
-        let episode = CatalogEpisode(id: "episode", number: 1, name: nil, options: [option])
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
         let title = try JSONDecoder().decode(YummyTitle.self,
             from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Тест"}"#.utf8))
         let history = WatchHistory(defaults: nil)

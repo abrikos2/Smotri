@@ -92,7 +92,7 @@ func yummyCatalogEpisodes(_ videos: [YummyVideo]) -> [CatalogEpisode] {
     let numbered = videos.compactMap { video in video.episode.map { ($0, video) } }
     let grouped = Dictionary(grouping: numbered, by: \.0)
     return grouped.keys.sorted().map { number in
-        CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number), name: nil,
+        CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number),
                        options: orderedPlaybackOptions(grouped[number, default: []].compactMap { $0.1.playbackOption }))
     }.filter { !$0.options.isEmpty }
 }

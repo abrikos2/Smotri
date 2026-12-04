@@ -193,7 +193,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(title).font(.system(size: 16, weight: .bold)).lineLimit(1)
                             if let index {
-                                Text(episodes[index].name ?? "Серия \(episodes[index].number.formatted())")
+                                Text(episodes[index].displayTitle)
                                     .font(.system(size: 32, weight: .bold)).lineLimit(1)
                             }
                         }

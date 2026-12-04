@@ -36,8 +36,11 @@ struct FeaturedReleaseView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                Button { move(-1) } label: { Image(systemName: "arrow.left").font(.system(size: 22)) }
+                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex == 0)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(releases) { release in
                             AsyncImage(url: release.posterURL) { image in
@@ -59,18 +62,13 @@ struct FeaturedReleaseView: View {
                         }
                     }
                 }
-                .scrollIndicators(.hidden)
-                .onChange(of: selectedID) { _, id in if let id { withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } } }
-            }
-            .overlay(alignment: .leading) {
-                Button { move(-1) } label: { Image(systemName: "arrow.left").font(.system(size: 22)) }
-                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex == 0)
-                    .offset(x: -43)
-            }
-            .overlay(alignment: .trailing) {
+                    .scrollIndicators(.hidden)
+                    .onChange(of: selectedID) { _, id in
+                        if let id { withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } }
+                    }
+                }
                 Button { move(1) } label: { Image(systemName: "arrow.right").font(.system(size: 22)) }
                     .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex + 1 >= releases.count)
-                    .offset(x: 43)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(selected.name.main).font(.system(size: 45, weight: .black)).lineLimit(1)
@@ -80,7 +78,7 @@ struct FeaturedReleaseView: View {
                 HStack(spacing: 4) {
                     BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
                     if let episode = selected.episodes?.max(by: { $0.ordinal < $1.ordinal }) {
-                        Text("Серия \(episode.ordinal.formatted())").font(.system(size: 14, weight: .black))
+                        Text(episodeDisplayTitle(episode.ordinal)).font(.system(size: 14, weight: .black))
                             .padding(.horizontal, 12).frame(height: 36)
                             .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
                     }
@@ -200,7 +198,7 @@ struct HistoryCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 10))
             Text(item.title).font(.headline).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Серия \(item.episodeNumber.formatted()) · просмотрено \(item.completedEpisodeIDs.count)")
+            Text("\(episodeDisplayTitle(item.episodeNumber)) · просмотрено \(item.completedEpisodeIDs.count)")
                 .font(.caption).foregroundStyle(.secondary)
             if item.duration > 0 {
                 ProgressView(value: min(max(item.position / item.duration, 0), 1))
@@ -211,64 +209,221 @@ struct HistoryCard: View {
 
 struct BookmarksPage: View {
     let account: AniLibertyAccount
-    let openRelease: (Release) -> Void
+    let viewport: CGSize
+    let openError: String?
     let open: (BookmarkTitle) -> Void
     @State private var store = BookmarkStore.shared
-    @State private var category: BookmarkCategory = .favorites
+    @State private var filter = BookmarkFilter.all
+    @State private var query = ""
+    @State private var showSettings = false
+    @State private var sortByTitle = false
+    @State private var hideWatched = false
+    @State private var refreshing = false
+
+    private var entries: [BookmarkTitle] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = store.items.filter {
+            filter.includes($0.category) &&
+            (!hideWatched || $0.category != .watched) &&
+            (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+        }
+        return sortByTitle ? filtered.sorted {
+            $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        } : filtered
+    }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: viewport.width >= 1264 ? 6 : 4)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Мои списки").font(.largeTitle.bold())
-                Spacer()
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Избранные релизы").font(.system(size: 20, weight: .medium))
+                Text("Список ваших избранных релизов").font(.system(size: 14))
+                    .foregroundStyle(SmotriTheme.muted)
             }
-                Picker("Категория", selection: $category) {
-                    ForEach(BookmarkCategory.allCases) { item in
-                        Text(item.rawValue).tag(item)
+            .padding(.vertical, 16)
+
+            if showSettings {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle("Показывать просмотренные релизы", isOn: Binding(
+                        get: { !hideWatched }, set: { hideWatched = !$0 }
+                    ))
+                    Toggle("Сортировать по названию", isOn: $sortByTitle)
+                }
+                .toggleStyle(.switch)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+            }
+
+            HStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Поиск по избранным релизам ...", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain)
                     }
                 }
-                .pickerStyle(.segmented)
-                Text("Категории хранятся на этом Mac; связанные тайтлы YummyAnime синхронизируются с аккаунтом.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let error = store.syncError {
-                    Text(error).font(.caption).foregroundStyle(.orange)
+                .padding(.horizontal, 12)
+                .frame(height: 48)
+                .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+
+                Button {
+                    Task { await refresh() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if refreshing { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "arrow.clockwise") }
+                        Text("Обновить")
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                    .padding(.horizontal, 16).frame(height: 48)
+                    .background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 4))
                 }
-                let entries = store.items.filter { $0.category == category }
-                if entries.isEmpty {
-                    ContentUnavailableView("Здесь пока пусто", systemImage: "bookmark")
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 18)], spacing: 18) {
-                            ForEach(entries) { item in
-                                Button { open(item) } label: {
-                                    VStack(alignment: .leading) {
-                                        AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
-                                            image.resizable().scaledToFill()
-                                        } placeholder: {
-                                            Rectangle().fill(.white.opacity(0.08))
-                                        }
-                                        .frame(height: 180).clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 9))
-                                        Text(item.title).lineLimit(2)
-                                        Text(item.source).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.plain).disabled(refreshing)
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { showSettings.toggle() }
+                } label: {
+                    Label("Настройки", systemImage: "gearshape.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.horizontal, 16).frame(height: 48)
+                        .background(showSettings ? Color.white.opacity(0.14) : SmotriTheme.button,
+                                    in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(BookmarkFilter.options, id: \.self) { item in
+                        Button {
+                            filter = item
+                            if item == .all || item == .category(.watched) { hideWatched = false }
+                        } label: {
+                            Text(item.title)
+                                .font(.system(size: 14, weight: .medium))
+                                .padding(.horizontal, 14)
+                                .frame(height: 42)
+                                .foregroundStyle(filter == item ? Color.white : SmotriTheme.muted)
+                                .overlay(alignment: .bottom) {
+                                    Rectangle().fill(filter == item ? Color.white : Color.clear).frame(height: 2)
                                 }
-                                .buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(filter == item ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            Divider()
+
+            if let error = openError ?? store.syncError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+
+            if entries.isEmpty {
+                ContentUnavailableView(query.isEmpty ? "Здесь пока пусто" : "Ничего не найдено",
+                                       systemImage: query.isEmpty ? "star" : "magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                        ForEach(entries) { item in
+                            Button { open(item) } label: {
+                                FavoritePosterCard(item: item)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                ForEach(BookmarkCategory.allCases) { category in
+                                    Button {
+                                        store.set(item, category: category)
+                                    } label: {
+                                        if item.category == category {
+                                            Label(category.rawValue, systemImage: "checkmark")
+                                        } else { Text(category.rawValue) }
+                                    }
+                                }
+                                Divider()
+                                Button("Убрать из списка", role: .destructive) {
+                                    store.set(item, category: nil)
+                                }
                             }
                         }
                     }
+                    .padding(.vertical, 8)
                 }
+            }
         }
-        .padding(24)
+        .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
+        .padding(.bottom, 30)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SmotriTheme.background)
-        .task(id: YummyAnime.shared.isSignedIn) {
-            await store.importYummyLists()
-        }
-        .task(id: account.token) {
-            await store.importAniLibertyFavorites(account: account)
-        }
+        .task(id: YummyAnime.shared.isSignedIn) { await store.importYummyLists() }
+        .task(id: account.token) { await store.importAniLibertyFavorites(account: account) }
+    }
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        await store.importYummyLists()
+        await store.importAniLibertyFavorites(account: account)
+    }
+}
+
+/// Poster-only grid, with the title revealed on hover as in FavoritesRelease.vue.
+private struct FavoritePosterCard: View {
+    let item: BookmarkTitle
+    @State private var hovering = false
+
+    var body: some View {
+        Color(white: 0.20)
+            .aspectRatio(0.7, contentMode: .fit)
+            .overlay {
+                GeometryReader { geometry in
+                    AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color(white: 0.20)
+                            .overlay {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "film").font(.title2)
+                                    Text(item.title).font(.caption).lineLimit(3).multilineTextAlignment(.center)
+                                }
+                                .padding(8)
+                                .foregroundStyle(.secondary)
+                            }
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                }
+            }
+            .overlay {
+                if hovering {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(item.title).font(.system(size: 14, weight: .bold)).lineLimit(5)
+                        Text(item.category.rawValue).font(.caption)
+                        Text(item.source).font(.caption).foregroundStyle(SmotriTheme.muted)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(Color(white: 0.12).opacity(0.94))
+                    .transition(.opacity)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+            .onHover { value in withAnimation(.easeInOut(duration: 0.15)) { hovering = value } }
+            .accessibilityLabel(item.title)
+            .accessibilityValue(item.category.rawValue)
+            .help(item.title)
     }
 }
 
