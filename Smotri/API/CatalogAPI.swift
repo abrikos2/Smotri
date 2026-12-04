@@ -158,6 +158,10 @@ enum CVHPlaybackAPI {
     }
 
     static func stream(for embedURL: URL) async throws -> URL {
+        // Do not reuse sockets or cached responses from a previous network path.
+        // Keep the system's network and proxy configuration untouched.
+        let session = freshSession()
+        defer { session.finishTasksAndInvalidate() }
         guard embedURL.scheme?.lowercased() == "https", embedURL.host?.lowercased() == "ru.yummyani.me",
               embedURL.path == "/iframeCVH.html",
               let query = URLComponents(url: embedURL, resolvingAgainstBaseURL: false)?.queryItems,
@@ -170,7 +174,7 @@ enum CVHPlaybackAPI {
         let studio = query.first(where: { $0.name == "dubbing_code" })?.value ?? ""
         let label = query.first(where: { $0.name == "dubbing" })?.value ?? ""
         guard !studio.isEmpty || !label.isEmpty else { throw URLError(.unsupportedURL) }
-        let playlist = try await loadPlaylist(anime: anime, episode: episode, embedURL: embedURL)
+        let playlist = try await loadPlaylist(anime: anime, episode: episode, embedURL: embedURL, session: session)
         if playlist.tags?.contains(5) == true {
             throw NSError(domain: "CVH.RegionUnavailable", code: 5)
         }
@@ -181,7 +185,7 @@ enum CVHPlaybackAPI {
         var videoURL = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/video/\(videoID)")
         videoURL?.queryItems = [.init(name: "vt", value: token)]
         guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
-        let video: Video = try await request(endpoint, referer: embedURL)
+        let video: Video = try await request(endpoint, referer: embedURL, session: session)
         guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
         guard let raw = video.sources?.hlsUrl, !raw.isEmpty else {
             throw NSError(domain: "CVH.Video.MissingHLS", code: 4)
@@ -194,19 +198,21 @@ enum CVHPlaybackAPI {
         return stream
     }
 
-    private static func loadPlaylist(anime: String, episode: Int, embedURL: URL) async throws -> Playlist {
+    private static func loadPlaylist(anime: String, episode: Int, embedURL: URL, session: URLSession) async throws -> Playlist {
         var components = URLComponents(string: "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist")
         components?.queryItems = [.init(name: "pub", value: "745"), .init(name: "aggr", value: "mali"),
                                   .init(name: "id", value: anime), .init(name: "inct", value: "true"),
                                   .init(name: "ep", value: String(episode))]
         guard let playlistURL = components?.url else { throw URLError(.badURL) }
-        let playlist: Playlist = try await request(playlistURL, referer: embedURL)
+        let playlist: Playlist = try await request(playlistURL, referer: embedURL, session: session)
         return playlist
     }
 
     // Promote only studios confirmed by the same title's CVH playlist.
     static func additionalVoices(_ options: [PlaybackOption], episode: Double, siblings: [CatalogEpisode]) async throws -> [PlaybackOption] {
         guard let number = Int(exactly: episode), number > 0 else { return [] }
+        let session = freshSession()
+        defer { session.finishTasksAndInvalidate() }
         for option in options {
             guard case .embedded(let url) = option.location, url.scheme == "https",
                   url.host == "ru.yummyani.me", url.path == "/iframeCVH.html",
@@ -215,7 +221,7 @@ enum CVHPlaybackAPI {
                   items.first(where: { $0.name == "episode" })?.value == String(number),
                   let anime = items.first(where: { $0.name == "anime_id" })?.value,
                   !anime.isEmpty, anime.allSatisfy(\.isNumber) else { continue }
-            let playlist = try await loadPlaylist(anime: anime, episode: number, embedURL: url)
+            let playlist = try await loadPlaylist(anime: anime, episode: number, embedURL: url, session: session)
             return voices(in: playlist, reference: url, episode: number, existing: options)
         }
         // A catalog may omit CVH on a single episode. Use only an unambiguous
@@ -235,7 +241,7 @@ enum CVHPlaybackAPI {
         }
         guard ids.count == 1, let id = ids.first,
               let ref = URL(string: "https://ru.yummyani.me/iframeCVH.html?anime_id=\(id)&episode=\(number)") else { return [] }
-        let playlist = try await loadPlaylist(anime: id, episode: number, embedURL: ref)
+        let playlist = try await loadPlaylist(anime: id, episode: number, embedURL: ref, session: session)
         if playlist.tags?.contains(5) == true { throw NSError(domain: "CVH.RegionUnavailable", code: 5) }
         return voices(in: playlist, reference: ref, episode: number, existing: options)
     }
@@ -298,14 +304,24 @@ enum CVHPlaybackAPI {
         return id
     }
 
-    private static func request<T: Decodable>(_ url: URL, referer: URL) async throws -> T {
+    static func freshSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 25
+        return URLSession(configuration: config)
+    }
+
+    private static func request<T: Decodable>(_ url: URL, referer: URL, session: URLSession) async throws -> T {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
         request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await CatalogNetwork.data(for: request)
-        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw URLError(.badServerResponse)
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(response.statusCode) else {
+            throw NSError(domain: "CVH.HTTP", code: response.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -315,7 +331,7 @@ enum CatalogNetwork {
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
         if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
-        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
+        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP", "CVH.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
     }
 
     static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
