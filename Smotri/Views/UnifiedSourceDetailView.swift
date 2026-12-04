@@ -326,13 +326,27 @@ final class PlaybackSession {
     var error: String?
     var showingPlayer = false
     var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(options) }
+    var showUnavailableVoices = false
+    var unavailableVoiceCount: Int {
+        voiceGroups.filter { !isVoiceAvailable($0) }.count
+    }
+    var visibleVoiceGroups: [PlaybackVoiceGroup] {
+        voiceGroups.filter { showUnavailableVoices || isVoiceAvailable($0) }
+    }
+    func isVoiceAvailable(_ group: PlaybackVoiceGroup) -> Bool {
+        group.id == selectedOption?.voiceKey || preferredOption(for: group) != nil
+    }
     var selectedVoiceGroup: PlaybackVoiceGroup? {
         voiceGroups.first { $0.id == selectedOption?.voiceKey }
     }
 
     func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
-        let available = PlaybackVoiceGroup(id: group.id, name: group.name, variants: group.variants.filter(\.isNative))
-        return available.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
+        if let selectedOption, selectedOption.voiceKey == group.id,
+           !failedOptionIDs.contains(selectedOption.id) { return selectedOption }
+        let native = group.variants.filter { $0.isNative && !failedOptionIDs.contains($0.id) }
+        return native.first { verifiedOptionIDs.contains($0.id) }
+            ?? native.first { $0.engine == .directMedia }
+            ?? native.first
     }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
@@ -474,8 +488,10 @@ final class PlaybackSession {
     }
 
     func select(_ option: PlaybackOption) async {
-        guard !loading else { return }
-        guard option.isNative else { return }
+        guard !loading, option.isNative else { return }
+        // Selecting the current variant is a no-op, even when playback is paused.
+        // Do not replace the AVPlayerItem or request another temporary stream.
+        guard selectedOption?.id != option.id || player.currentItem?.status == .failed else { return }
         saveProgress()
         let currentPosition = player.currentTime().seconds
         let position = player.currentItem != nil && currentPosition.isFinite && currentPosition >= 0 ? currentPosition : lastKnownPosition
@@ -891,7 +907,7 @@ private struct UnifiedPlaybackView: View {
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: { session.closePlayer() }) {
             Menu {
-                ForEach(session.voiceGroups) { group in
+                ForEach(session.visibleVoiceGroups) { group in
                     if let preferred = session.preferredOption(for: group) {
                         Button {
                             Task { await session.select(preferred) }
@@ -901,7 +917,7 @@ private struct UnifiedPlaybackView: View {
                             } else {
                                 Text(group.name)
                             }
-                        }.disabled(session.loading)
+                        }.disabled(session.loading || session.selectedOption?.voiceKey == group.id)
                     } else {
                         let variant = group.variants.first
                         let host = variant?.webReference?.embedURL?.host
@@ -917,6 +933,14 @@ private struct UnifiedPlaybackView: View {
                         } else {
                             Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
                         }
+                    }
+                }
+                if session.unavailableVoiceCount > 0 {
+                    Divider()
+                    Button(session.showUnavailableVoices
+                           ? "Скрыть недоступные"
+                           : "Показать недоступные (\(session.unavailableVoiceCount))") {
+                        session.showUnavailableVoices.toggle()
                     }
                 }
                 if !session.failedOptionIDs.isEmpty {
@@ -936,11 +960,13 @@ private struct UnifiedPlaybackView: View {
             Menu {
                 // The second menu selects the actual provider/quality without
                 // expanding the main voice menu into a flat list of duplicates.
-                let groups = session.selectedVoiceGroup.map { [$0] } ?? session.voiceGroups
+                let groups = session.selectedVoiceGroup.map { [$0] } ?? session.visibleVoiceGroups
                 ForEach(groups) { group in
                     Section(group.name) {
                         ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
-                                                        verifiedIDs: session.verifiedOptionIDs).filter(\.isNative)) { option in
+                                                        verifiedIDs: session.verifiedOptionIDs).filter {
+                            $0.isNative && (session.showUnavailableVoices || !session.failedOptionIDs.contains($0.id))
+                        }) { option in
                     Button {
                         Task { await session.select(option) }
                     } label: {
@@ -950,7 +976,7 @@ private struct UnifiedPlaybackView: View {
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
-                    .disabled(session.loading || session.failedOptionIDs.contains(option.id))
+                    .disabled(session.loading || session.failedOptionIDs.contains(option.id) || session.selectedOption?.id == option.id)
                         }
                     }
                 }
