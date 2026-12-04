@@ -140,7 +140,7 @@ struct YummyVideo: Decodable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case videoID = "video_id", id, number, episode, index, iframeURL = "iframe_url", data
-        case url, playerURL = "player_url"
+        case url, playerURL = "player_url", hlsURL = "hls_url", videoURL = "video_url"
     }
 
     init(from decoder: Decoder) throws {
@@ -167,8 +167,12 @@ struct YummyVideo: Decodable, Identifiable {
         data = info
         // The provider exposes alternate URL keys for some players. Accept a
         // valid HTTPS reference for metadata; unsupported embeds remain web-only.
-        iframeURL = [string(.iframeURL), info?.iframeURL, string(.url), string(.playerURL)]
-            .compactMap { $0 }.first { yummyHTTPSURL($0) != nil }
+        let candidates = [string(.iframeURL), info?.iframeURL, string(.hlsURL), string(.videoURL),
+                          string(.url), string(.playerURL)].compactMap { $0 }
+        iframeURL = candidates.first { raw in
+            guard let url = yummyHTTPSURL(raw) else { return false }
+            return Self.isMedia(url) || (url.host == "ru.yummyani.me" && url.path == "/iframeCVH.html")
+        } ?? candidates.first { yummyHTTPSURL($0) != nil }
     }
 
     var episode: Int? { number.flatMap(Int.init) }
@@ -177,7 +181,19 @@ struct YummyVideo: Decodable, Identifiable {
     }
     var url: URL? { yummyHTTPSURL(iframeURL) }
 
+    private static func isMedia(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443,
+              ["m3u8", "mp4"].contains(url.pathExtension.lowercased()) else { return false }
+        return ["yani.tv", "yummyani.me", "vkuser.net", "okcdn.ru", "sibnet.ru", "aniboom.tv", "aniboom.one"]
+            .contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
     var playbackOption: PlaybackOption? {
+        if let url, Self.isMedia(url) {
+            return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
+                location: .direct(url), upstreamPlayer: data?.player, provider: .yummy, studio: data?.dubbing)
+        }
         guard let url, url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" else { return nil }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Озвучка" : name, location: .embedded(url),

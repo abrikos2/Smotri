@@ -207,7 +207,6 @@ struct CatalogEpisode: Identifiable, Equatable {
     var webPlayerLabels: [String] {
         Array(Set(options.compactMap { $0.webReference == nil ? nil : $0.label })).sorted()
     }
-    var metadataViaHapp: Bool = false
 }
 
 /// Merge only episodes from titles already established to be the same release.
@@ -219,8 +218,7 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             var knownIDs = Set(current.options.map(\.id))
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
-                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
-                                           metadataViaHapp: current.metadataViaHapp || episode.metadataViaHapp)
+                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending)
         } else {
             result.append(episode)
         }
@@ -596,22 +594,10 @@ func isYummyProviderPage(_ url: URL) -> Bool {
 }
 
 /// User-facing summary never asserts a region restriction from a generic 404.
-func playbackFailureSummary(error: String, diagnostics: [String], webPlayers: [String], hasWebsite: Bool) -> String {
-    let details = ([error] + diagnostics).joined(separator: "\n")
-    if details.contains("CVH.RegionUnavailable") {
-        return "CVH сообщает о региональном ограничении. Другие плееры могут иметь отдельные условия доступности."
+func playbackFailureSummary(error: String, diagnostics: [String]) -> String {
+    let details = ([error] + diagnostics).joined(separator: " ")
+    if details.contains("RegionUnavailable") || details.contains("ограничил доступ в этом регионе") {
+        return "Видео недоступно в вашем регионе. Включите VPN в Happ и повторите попытку."
     }
-    if details.contains("AniLiberty.RegionUnavailable") {
-        return "AniLiberty сообщает, что релиз недоступен в текущем регионе."
-    }
-    if details.contains("AniLiberty.CopyrightUnavailable") {
-        return "AniLiberty сообщает об ограничении правообладателя."
-    }
-    if details.contains("AniLiberty.HTTP (404)") || details.contains("AniLiberty: точное соответствие релиза не найдено") {
-        return "AniLiberty не предоставил этот релиз. Доступность может зависеть от региона или каталога. Другие нативные потоки не открылись."
-    }
-    if !webPlayers.isEmpty && hasWebsite {
-        return "Серия доступна в каталоге веб-плееров YummyAnime, но совместимый нативный поток не найден."
-    }
-    return "Не удалось открыть нативные потоки. Проверь подключение или выбери другой доступный вариант."
+    return "Не удалось открыть видео. Возможны региональные ограничения. Проверьте подключение или включите VPN в Happ и повторите попытку."
 }

@@ -1,18 +1,7 @@
 import SwiftUI
 import AppKit
 
-@MainActor
-private final class SmotriAppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        ManagedXray.shared.synchronize()
-    }
-    func applicationWillTerminate(_ notification: Notification) {
-        ManagedXray.shared.stop()
-    }
-}
-
 @main struct SmotriApp: App {
-    @NSApplicationDelegateAdaptor(SmotriAppDelegate.self) private var appDelegate
     init() {
         if let source = NSImage(named: "SmotriIcon") {
             let size = NSSize(width: 1024, height: 1024)

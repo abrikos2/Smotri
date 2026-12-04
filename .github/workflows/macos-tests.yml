@@ -17,13 +17,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
-      - name: Test local Xray subscription parser and routing configuration
-        run: python3 -m unittest discover -s scripts -p 'test_smotri_xray.py'
-      - name: Validate generated configuration using real Xray binary
-        continue-on-error: true
-        run: |
-          command -v xray >/dev/null || brew install xray
-          python3 -m unittest discover -s scripts -p 'test_smotri_xray.py'
       - name: Select Xcode and inspect host
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer

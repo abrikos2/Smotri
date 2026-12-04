@@ -335,170 +335,19 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
-    @Test func cvhRestrictionSummaryIsNotHiddenByMissingAniLibertyRelease() {
-        let result = playbackFailureSummary(error: "CVH.RegionUnavailable (5)", diagnostics: ["AniLiberty.HTTP (404)"], webPlayers: ["Kodik"], hasWebsite: true)
-        #expect(result.contains("CVH"))
-        #expect(result.contains("региональном"))
+    @Test func playbackErrorsSuggestExternalVPN() {
+        #expect(playbackFailureSummary(error: "CVH.RegionUnavailable", diagnostics: []).contains("вашем регионе"))
+        #expect(playbackFailureSummary(error: "404", diagnostics: []).contains("Возможны"))
     }
 
-    @Test func availabilitySummaryDistinguishesConfirmedRestrictionFrom404() {
-        let missing = playbackFailureSummary(error: "AniLiberty.HTTP (404)", diagnostics: [], webPlayers: [], hasWebsite: false)
-        #expect(missing.contains("может"))
-        let restricted = playbackFailureSummary(error: "error", diagnostics: ["AniLiberty.RegionUnavailable (1)"], webPlayers: [], hasWebsite: false)
-        #expect(restricted.contains("сообщает"))
-        let web = playbackFailureSummary(error: "CVH.Playlist.NoUniqueEpisodeStudio (2)", diagnostics: [], webPlayers: ["Kodik"], hasWebsite: true)
-        #expect(web.contains("веб-плееров"))
-    }
-
-    @Test func happFallbackNeverUsesProxyAfterSuccessfulSystemRequest() async throws {
-        var calls: [AniRequestRoute] = []
-        let (value, route) = try await HappMetadataFallback.load(enabled: true) { route in
-            calls.append(route)
-            return 42
-        }
-        #expect(value == 42)
-        #expect(route == .system)
-        #expect(calls == [.system])
-    }
-
-    @Test func happFallbackRetriesOnlyTheFailedRequest() async throws {
-        var calls: [AniRequestRoute] = []
-        let (value, route) = try await HappMetadataFallback.load(enabled: true) { route in
-            calls.append(route)
-            if route == .system { throw NSError(domain: "AniLiberty.HTTP", code: 404) }
-            return 9265
-        }
-        #expect(value == 9265)
-        #expect(route == .happ)
-        #expect(calls == [.system, .happ])
-    }
-
-    @Test func happFallbackRespectsDisabledAndExplicitDenials() async throws {
-        for (enabled, status) in [(false, 404), (true, 401), (true, 403), (true, 429), (true, 451)] {
-            var calls: [AniRequestRoute] = []
-            do {
-                let _: (Int, AniRequestRoute) = try await HappMetadataFallback.load(enabled: enabled) { route in
-                    calls.append(route)
-                    throw NSError(domain: "AniLiberty.HTTP", code: status)
-                }
-                Issue.record("Unexpected retry")
-            } catch {
-                #expect((error as NSError).code == status)
-            }
-            #expect(calls == [.system])
-        }
-        #expect(!HappMetadataFallback.canRetry(NSError(domain: "AniLiberty.RegionUnavailable", code: 1)))
-        #expect(!HappMetadataFallback.canRetry(NSError(domain: "AniLiberty.CopyrightUnavailable", code: 1)))
-    }
-
-    @Test func happProxyUsesAnIsolatedSession() {
-        for socks in [false, true] {
-            let config = HappProxySettings.configuration(socks: socks)
-            #expect(config.proxyConfigurations.count == 1)
-            #expect(config.proxyConfigurations.first?.allowFailover == false)
-            #expect(config.httpShouldSetCookies == false)
-            #expect(config.urlCredentialStorage == nil)
-        }
-    }
-
-    @Test func diagnosticsRetainDiscoveryWhenNoNativeOptionExists() {
-        let report = makePlaybackDiagnosticReport(error: "Нет вариантов", discovery: [
-            "Happ: включён", "Happ: результатов 1, точных названий 1, подтверждённых соответствий 0"
-        ], providers: "", optionCount: 0, viaHapp: false)
-        #expect(report.contains("Нативных вариантов: 0"))
-        #expect(report.contains("Happ: включён"))
-        #expect(report.contains("подтверждённых соответствий 0"))
-        #expect(report.contains("Маршрут AVPlayer: системный"))
-    }
-
-    @Test func selectedReleaseProbeDoesNotMistakeSearchSuccessForReleaseAccess() async throws {
-        var calls: [AniRequestRoute] = []
-        do {
-            _ = try await HappProxySettings.probeRelease(id: 9265, enabled: true) { route in
-                calls.append(route)
-                throw NSError(domain: "AniLiberty.HTTP", code: 404)
-            }
-            Issue.record("Expected failure for this release")
-        } catch {
-            let report = HappProxySettings.releaseProbeFailure(error)
-            #expect(report.contains("Системный: AniLiberty.HTTP (404)"))
-            #expect(report.contains("Резервный: AniLiberty.HTTP (404)"))
-        }
-        #expect(calls == [.system, .happ])
-    }
-
-    @Test func selectedReleaseProbeUsesDirectRouteWhenAvailable() async throws {
-        let release = try JSONDecoder().decode(Release.self, from: Data(#"{"id":9265,"name":{"main":"Test"}}"#.utf8))
-        var calls: [AniRequestRoute] = []
-        let report = try await HappProxySettings.probeRelease(id: 9265, enabled: true) { route in
-            calls.append(route)
-            return release
-        }
-        #expect(calls == [.system])
-        #expect(report.contains("маршрут: системный"))
-        #expect(report.contains("серий: 0"))
-    }
-
-    @Test func happFailurePreservesBothRouteCodes() async throws {
-        do {
-            let _: (Int, AniRequestRoute) = try await HappMetadataFallback.load(enabled: true) { route in
-                if route == .system { throw NSError(domain: "AniLiberty.HTTP", code: 404) }
-                throw URLError(.cannotConnectToHost)
-            }
-            Issue.record("Expected failure on both routes")
-        } catch {
-            let failure = error as NSError
-            #expect(failure.domain == "Happ.MetadataUnavailable")
-            #expect(failure.code == URLError.cannotConnectToHost.rawValue)
-            #expect(failure.userInfo["HappDirectFailure"] as? String == "AniLiberty.HTTP (404)")
-        }
-    }
-
-    @Test func catalogueProxyAllowsReadOnlyKnownProviderEndpoints() throws {
-        for address in [
-            "https://api.yani.tv/anime?q=test",
-            "https://api.yani.tv/anime/42",
-            "https://api.yani.tv/anime/42/videos",
-            "https://animego.org/search/anime?q=test",
-            "https://animego.me/search/anime?q=test",
-            "https://animego.me/player/42",
-            "https://animego.org/player/42",
-            "https://aniboom.one/embed/42",
-            "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist",
-            "https://plapi.cdnvideohub.com/api/v1/player/sv/video/42"
-        ] {
-            #expect(CatalogNetwork.allowsProxy(URLRequest(url: try #require(URL(string: address)))))
-        }
-        for address in ["https://api.yani.tv/profile", "https://api.yani.tv/anime/42/list",
-                        "https://example.test/anime", "http://api.yani.tv/anime"] {
-            #expect(!CatalogNetwork.allowsProxy(URLRequest(url: try #require(URL(string: address)))))
-        }
-        var request = URLRequest(url: try #require(URL(string: "https://api.yani.tv/anime")))
-        request.httpMethod = "POST"
-        #expect(!CatalogNetwork.allowsProxy(request))
-        request.httpMethod = "GET"
-        request.setValue("Bearer synthetic", forHTTPHeaderField: "Authorization")
-        #expect(!CatalogNetwork.allowsProxy(request))
-    }
-
-    @Test func catalogueProxyRetriesTransportFailuresNotExplicitDenials() {
-        #expect(HappMetadataFallback.canRetry(NSError(domain: "CatalogNetwork.HTTP", code: 503)))
-        #expect(HappMetadataFallback.canRetry(URLError(.timedOut)))
-        for status in [401, 403, 429, 451] {
-            let error = NSError(domain: "CatalogNetwork.HTTP", code: status)
-            #expect(!HappMetadataFallback.canRetry(error))
-            #expect(HappMetadataFallback.isExplicitDenial(error))
-        }
-        let region = NSError(domain: "CVH.RegionUnavailable", code: 5)
-        #expect(HappMetadataFallback.isExplicitDenial(region))
-        #expect(!HappMetadataFallback.canRetry(region))
-    }
-
-    @Test func standaloneXrayHasSeparateLoopbackPort() {
-        #expect(HappProxySettings.localPort(socks: false, standalone: true) == 17809)
-        #expect(HappProxySettings.localPort(socks: true, standalone: true) == 17809)
-        #expect(HappProxySettings.localPort(socks: false, standalone: false) == 10809)
-        #expect(HappProxySettings.localPort(socks: true, standalone: false) == 10808)
+    @Test func findsStudiosMissingFromCatalogForExactEpisode() throws {
+        let json = #"{"items":[{"episode":1,"vkId":"11","voiceStudio":"A"},{"episode":1,"vkId":"12","voiceStudio":"B"},{"episode":1,"vkId":"12","voiceStudio":"B"},{"episode":2,"vkId":"13","voiceStudio":"C"}]}"#
+        let list = try JSONDecoder().decode(CVHPlaybackAPI.Playlist.self, from: Data(json.utf8))
+        let url = try #require(URL(string:"https://ru.yummyani.me/iframeCVH.html?anime_id=1&episode=1&dubbing_code=A"))
+        let first = PlaybackOption(id:"a", source:"YummyAnime", label:"A", location:.embedded(url))
+        let extra = CVHPlaybackAPI.voices(in:list, reference:url, episode:1, existing:[first])
+        #expect(extra.map(\.studio) == ["B"])
+        #expect(extra.allSatisfy { $0.isNative })
     }
 
     @Test func rejectsInvalidNativeStreamURL() throws {

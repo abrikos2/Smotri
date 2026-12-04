@@ -33,7 +33,6 @@ struct AniLibertyView: View {
     @State private var yummyItems: [YummyTitle] = []
     @State private var yummyError: String?
     @State private var showYummySettings = false
-    @State private var showNetworkSettings = false
     @State private var account = AniLibertyAccount.shared
     @State private var showAccount = false
     @State private var animeGoError = false
@@ -94,7 +93,6 @@ struct AniLibertyView: View {
                             } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
                             Menu {
-                                Button("Настройки сети / Happ") { showNetworkSettings = true }
                                 Button("Настройки YummyAnime") { showYummySettings = true }
                             } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -147,7 +145,6 @@ struct AniLibertyView: View {
             })
             .task(id: search) { await updateSearch() }
             .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
-            .sheet(isPresented: $showNetworkSettings) { HappNetworkSettingsView() }
             .sheet(isPresented: $showAccount) { AccountView(account: account) }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
@@ -400,112 +397,5 @@ private struct SearchFieldBounds: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
-    }
-}
-
-
-private struct HappNetworkSettingsView: View {
-    @AppStorage(HappProxySettings.enabledKey) private var enabled = false
-    @AppStorage(HappProxySettings.protocolKey) private var transport = "http"
-    @State private var checking = false
-    @State private var connectionResult: String?
-    @State private var releaseID = ""
-    @State private var releaseResult: String?
-    @ObservedObject private var managedXray = ManagedXray.shared
-    @AppStorage("smotri.node") private var node = 0
-    @State private var subscriptionInput = ""
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Сетевые настройки").font(.title2.bold())
-            Toggle("Использовать локальный прокси", isOn: $enabled).disabled(checking)
-            Text("При включении ссылки и видео CVH идут через прокси. Для каталогов он остаётся резервным.").font(.caption)
-            Picker("Локальный прокси", selection: $transport) {
-                Text("HTTP · 127.0.0.1:10809").tag("http")
-                Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
-                Text("Встроенный Xray · 127.0.0.1:17809").tag("xray")
-            }.disabled(!enabled || checking)
-            if transport == "xray" {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("Сервер подписки", selection: $node) {
-                        Text("Автоматически · проверять доступ CVH").tag(0)
-                        ForEach(0..<max(node, managedXray.nodeCount), id: \.self) { index in
-                            Text("№ \(index + 1) · " + (managedXray.names.indices.contains(index) ? managedXray.names[index] : "недоступен")).tag(index + 1)
-                        }
-                    }.onChange(of: node) { _, _ in managedXray.restart() }
-                    Text(managedXray.status).font(.caption).textSelection(.enabled)
-                    HStack {
-                        Button("Перезапустить") { managedXray.restart() }
-                            .disabled(!enabled || !managedXray.hasSubscription)
-                    }
-                    SecureField(managedXray.hasSubscription ? "Новая ссылка подписки (сохранена в Keychain)" : "HTTPS-ссылка подписки", text: $subscriptionInput)
-                        .textFieldStyle(.roundedBorder)
-                    HStack {
-                        Button("Сохранить подписку") {
-                            managedXray.saveSubscription(subscriptionInput)
-                            subscriptionInput = ""
-                        }.disabled(subscriptionInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if managedXray.hasSubscription {
-                            Button("Удалить подписку", role: .destructive) { managedXray.forgetSubscription() }
-                        }
-                    }
-                }
-            }
-            HStack(spacing: 10) {
-                Button("Проверить прокси") {
-                    checking = true
-                    connectionResult = nil
-                    Task {
-                        defer { checking = false }
-                        do {
-                            let count = try await HappProxySettings.checkConnection()
-                            connectionResult = "API отвечает через выбранный прокси (HTTP 2xx, результатов: \(count)). Видео не проверялось."
-                        } catch {
-                            let failure = error as NSError
-                            connectionResult = (error as? NativeXrayError)?.errorDescription ?? "Запрос через прокси не удался: \(failure.domain) (\(failure.code))."
-                        }
-                    }
-                }.disabled(!enabled || checking)
-                if checking { ProgressView().controlSize(.small) }
-            }
-            if let connectionResult {
-                Text(connectionResult).font(.caption).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
-            HStack {
-                TextField("ID релиза AniLiberty", text: $releaseID)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(checking)
-                Button("Проверить релиз") {
-                    guard let id = Int(releaseID.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0 else { return }
-                    checking = true
-                    releaseResult = nil
-                    Task {
-                        defer { checking = false }
-                        do { releaseResult = try await HappProxySettings.checkRelease(id: id) }
-                        catch { releaseResult = HappProxySettings.releaseProbeFailure(error) }
-                    }
-                }
-                .disabled(checking || (Int(releaseID.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) <= 0)
-            }
-            if let releaseResult {
-                Text(releaseResult).font(.caption).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text("По умолчанию сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(transport == "xray" ? "Сохрани подписку один раз. Прокси работает внутри Smotri и запускается автоматически. Другие видеосервисы используют системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. ")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
-        }
-        .padding(24).frame(width: 440)
-        .onAppear { managedXray.refresh(); managedXray.synchronize() }
-        .onChange(of: enabled) { _, _ in connectionResult = nil; releaseResult = nil; managedXray.synchronize() }
-        .onChange(of: transport) { _, _ in connectionResult = nil; releaseResult = nil; managedXray.synchronize() }
-        .onChange(of: releaseID) { _, _ in releaseResult = nil }
     }
 }

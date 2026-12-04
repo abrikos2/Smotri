@@ -168,8 +168,6 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var posterURL: URL? = nil
     var notice: String? = nil
     var errorSummary: String? = nil
-    var websiteURL: URL? = nil
-    var webPlayerLabels: [String] = []
     var onRetry: (() -> Void)? = nil
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
@@ -190,7 +188,6 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var feedbackTask: Task<Void, Never>?
     @State private var speedMenu = false
     @State private var showsDiagnostics = false
-    @State private var showsProviderPage = false
     @State private var pipController: AVPictureInPictureController?
     @State private var pipPossible = false
 
@@ -219,29 +216,6 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         .frame(maxWidth: 480)
                 } actions: {
                     VStack(spacing: 10) {
-                        if let websiteURL {
-                            if isYummyProviderPage(websiteURL) {
-                                Button {
-                                    player.pause()
-                                    showsProviderPage = true
-                                } label: {
-                                    Label("Смотреть в веб-плеере Smotri", systemImage: "play.rectangle")
-                                }
-                                .buttonStyle(LibrixButtonStyle())
-                            }
-                            Link(destination: websiteURL) {
-                                Label("Открыть YummyAnime в браузере", systemImage: "safari")
-                            }
-                            .buttonStyle(LibrixButtonStyle())
-                            if !webPlayerLabels.isEmpty {
-                                Text("Веб-варианты: " + webPlayerLabels.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(3).frame(maxWidth: 480)
-                            }
-                            Text("В веб-плеере выбери серию, озвучку и плеер. Прогресс не синхронизируется.")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: 440)
-                        }
                         if let onRetry { Button("Повторить проверку", action: onRetry) }
                         Button("Диагностика") { showsDiagnostics = true }
                             .popover(isPresented: $showsDiagnostics) {
@@ -437,12 +411,6 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
         .background(PlayerMouseActivity { revealToolbar() })
-        .sheet(isPresented: $showsProviderPage) {
-            if let websiteURL, isYummyProviderPage(websiteURL) {
-                YummyProviderPageView(url: websiteURL)
-            }
-        }
-        .onChange(of: selectedEpisodeID) { _, _ in showsProviderPage = false }
         .focusable().focusEffectDisabled()
         .onKeyPress(.space) { togglePlayback(); return .handled }
         .onKeyPress(.leftArrow) { seek(position - 10); showFeedback("backward.fill"); revealToolbar(); return .handled }

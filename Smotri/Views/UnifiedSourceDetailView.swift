@@ -8,21 +8,16 @@ protocol PlaybackProviding {
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     var discoveryDiagnostics: [String] { get }
-    var yummyWebsiteURL: URL? { get }
 }
 
 extension PlaybackProviding {
     var discoveryDiagnostics: [String] { [] }
-    var yummyWebsiteURL: URL? { nil }
 }
 
 /// Resolves provider matches once per title. A failed secondary provider does not
 /// prevent the primary catalogue from being displayed.
 @MainActor
 final class CatalogPlaybackProvider: PlaybackProviding {
-    private var failedRoutes: [String: [Int: NSError]] = [:]
-    private var generation: UUID?
-    private(set) var pinnedNode: Int?
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
@@ -30,8 +25,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let loadEpisodes: @MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode]
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
-    private(set) var yummyWebsiteURL: URL?
-    private var allowHappDiscovery = true
+    private var allowLibertySearch = true
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
          loadEpisodes: (@MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode])? = nil,
@@ -62,8 +56,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         default:
             explanation = ""
         }
-        let original = (code.userInfo["HappDirectFailure"] as? String).map { " · исходный запрос: " + $0 } ?? ""
-        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation + original)
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation )
     }
 
     private func discoverAnimeGo(names: [String], matching: (AnimeGoTitle) -> Bool) async throws -> AnimeGoTitle? {
@@ -104,45 +97,22 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         return matches.count == 1 ? matches.first : nil
     }
 
-    private func libertySearch(_ query: String, route: AniRequestRoute = .system) async throws -> [Release] {
-        do { return try await AniAPI.searchReleases(query, route: route) }
+    private func libertySearch(_ query: String) async throws -> [Release] {
+        do { return try await AniAPI.searchReleases(query) }
         catch {
             try Task.checkCancellation()
-            if HappMetadataFallback.isExplicitDenial(error) { allowHappDiscovery = false }
-            recordFailure(route == .happ ? "AniLiberty / прокси / поиск" : "AniLiberty / поиск", error)
+            if CatalogNetwork.isExplicitDenial(error) { allowLibertySearch = false }
+            recordFailure("AniLiberty / поиск", error)
             return []
         }
-    }
-
-    private func discoverViaHapp(_ query: String, matching: (Release) -> Bool) async throws -> Release? {
-        guard HappProxySettings.enabled else {
-            discoveryDiagnostics.append("Прокси: резервный маршрут выключен в настройках")
-            return nil
-        }
-        guard allowHappDiscovery else {
-            discoveryDiagnostics.append("Прокси: повторный поиск не выполнялся после явного отказа сервиса")
-            return nil
-        }
-        discoveryDiagnostics.append("Прокси: поиск выбранного релиза через " + HappProxySettings.endpointLabel)
-        let candidates = try await libertySearch(query, route: .happ)
-        let matched = candidates.filter(matching)
-        let exactName = candidates.filter { titleSearchScore(query: query, names: $0.searchNames) == 10000 }.count
-        discoveryDiagnostics.append("Прокси: результатов \(candidates.count), точных названий \(exactName), подтверждённых соответствий \(matched.count)")
-        guard matched.count == 1, let release = matched.first else { return nil }
-        discoveryDiagnostics.append("AniLiberty: соответствие найдено через резервный прокси")
-        return release
     }
 
     func episodes(for requestedSource: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
         discoveryDiagnostics = []
-        allowHappDiscovery = true
-        discoveryDiagnostics.append(HappProxySettings.enabled ? "Прокси выбран · " + HappProxySettings.endpointLabel : "Прокси: выключен")
-        discoveryDiagnostics.append(HappProxySettings.cvhProxyOnly ? "Ссылки CVH: только прокси" : "Ссылки CVH: сначала системное подключение")
-        yummyWebsiteURL = nil
+        allowLibertySearch = true
         var source = requestedSource
         if case .yummy(let title) = requestedSource {
-            yummyWebsiteURL = title.pageURL
             // The search result is a summary; fetch the detail before cross-catalogue
             // matching. Failure must not prevent use of the original catalogue.
             do {
@@ -169,9 +139,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }
         try Task.checkCancellation()
         sources = [(source, primary)]
-        if primary.contains(where: { $0.metadataViaHapp }) {
-            discoveryDiagnostics.append("AniLiberty: данные релиза получены через резервный прокси")
-        }
         var liberty: Release?
         switch source {
         case .aniLiberty(let release):
@@ -187,9 +154,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 var seen = Set<Int>()
                 let distinct = candidates.filter { seen.insert($0.id).inserted }
                 liberty = uniqueMatch(distinct, where: { matches($0, title) })
-                if liberty == nil, !distinct.contains(where: { matches($0, title) }) {
-                    liberty = try await discoverViaHapp(title.title, matching: { matches($0, title) })
-                }
             }
         case .yummy(let title):
             if let hintedLiberty, matchesYummy(hintedLiberty, title) { liberty = hintedLiberty }
@@ -198,19 +162,19 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 if candidates.filter({ matchesYummy($0, title) }).isEmpty {
                     try Task.checkCancellation()
                     for name in catalogLookupNames(title.catalogTitleNames).dropFirst() {
-                        if !allowHappDiscovery { break }
+                        if !allowLibertySearch { break }
                         candidates += try await libertySearch(name)
                     }
-                    if !candidates.contains(where: { matchesYummy($0, title) }), allowHappDiscovery {
+                    if !candidates.contains(where: { matchesYummy($0, title) }), allowLibertySearch {
                         candidates += try await libertySearch(title.alias)
                     }
-                    if !candidates.contains(where: { matchesYummy($0, title) }), allowHappDiscovery {
+                    if !candidates.contains(where: { matchesYummy($0, title) }), allowLibertySearch {
                         do {
                             let detail = try await AniAPI.releaseByAlias(title.alias)
                             if matchesYummy(detail, title) { candidates.append(detail) }
                         } catch {
                             try Task.checkCancellation()
-                            if HappMetadataFallback.isExplicitDenial(error) { allowHappDiscovery = false }
+                            if CatalogNetwork.isExplicitDenial(error) { allowLibertySearch = false }
                             recordFailure("AniLiberty / поиск по alias", error)
                         }
                     }
@@ -218,9 +182,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 var seen = Set<Int>()
                 let distinct = candidates.filter { seen.insert($0.id).inserted }
                 liberty = uniqueMatch(distinct, where: { matchesYummy($0, title) })
-                if liberty == nil, !distinct.contains(where: { matchesYummy($0, title) }) {
-                    liberty = try await discoverViaHapp(title.title, matching: { matchesYummy($0, title) })
-                }
             }
         }
         try Task.checkCancellation()
@@ -273,14 +234,10 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var merged = primary
         for candidate in additional {
             try Task.checkCancellation()
-            if case .yummy(let title) = candidate { yummyWebsiteURL = title.pageURL }
             do {
                 let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
                 sources.append((candidate, episodes))
-                if episodes.contains(where: { $0.metadataViaHapp }) {
-                    discoveryDiagnostics.append("AniLiberty: данные релиза получены через резервный прокси")
-                }
                 merged = mergeCatalogEpisodes(primary: merged, additional: episodes)
                 if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
                     discoveryDiagnostics.append("AniLiberty: нет прямых вариантов в эпизодах")
@@ -301,7 +258,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
-        failedRoutes.removeAll()
         var result = episode.options
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
@@ -323,56 +279,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         if result.isEmpty, let lastError { throw lastError }
         if let extra = try? await CVHPlaybackAPI.additionalVoices(result, episode: episode.number) { result += extra }
         try Task.checkCancellation()
-        return orderedPlaybackOptions(result)
+        return orderedPlaybackOptions(result.filter(\.isNative))
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
-        guard case .embedded(let reference) = option.location,
-              HappProxySettings.cvhProxyOnly, HappProxySettings.usesStandaloneXray else {
-            pinnedNode = nil
-            return try await CatalogPlaybackAPI.resolve(option)
-        }
-        let core = ManagedXray.shared
-        try await core.ensureReady()
-        let token = core.generation
-        if generation != token {
-            failedRoutes.removeAll()
-            pinnedNode = nil
-            generation = token
-        }
-        let query = URLComponents(url: reference, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let key = query.filter { ["anime_id", "episode"].contains($0.name) }.map { $0.value ?? "" }.joined(separator: "/")
-        var routes = Array(0..<(core.choice == 0 ? core.nodeCount : 1))
-        if let preferred = pinnedNode, let index = routes.firstIndex(of: preferred) {
-            routes.swapAt(0, index)
-        }
-        var last: Error = NativeXrayError.noServers
-        for node in routes.prefix(12) {
-            try Task.checkCancellation()
-            if let failure = failedRoutes[key]?[node] { last = failure; continue }
-            let number = core.choice == 0 ? node + 1 : core.choice
-            do {
-                let location = try await CVHPlaybackAPI.$pinnedNode.withValue(node) {
-                    try await CatalogPlaybackAPI.resolve(option)
-                }
-                guard core.generation == token else { throw NativeXrayError.notReady }
-                pinnedNode = node
-                discoveryDiagnostics.append("CVH · сервер № \(number): ссылка получена")
-                return location
-            } catch {
-                try Task.checkCancellation()
-                guard core.generation == token else { throw NativeXrayError.notReady }
-                let failure = error as NSError
-                discoveryDiagnostics.append("CVH · сервер № \(number): \(failure.domain) (\(failure.code))")
-                guard ["CVH.RegionUnavailable", "CVH.XrayConnection"].contains(failure.domain) ||
-                      (failure.domain == "CVH.HTTP" && (500...599).contains(failure.code)) else { throw error }
-                failedRoutes[key, default: [:]][node] = failure
-                last = failure
-            }
-        }
-        let hint = "CVH: серверы не дали доступ. В настройках сети выберите профиль, который работает в Happ."
-        if !discoveryDiagnostics.contains(hint) { discoveryDiagnostics.append(hint) }
-        throw last
+        try await CatalogPlaybackAPI.resolve(option)
     }
 }
 
@@ -396,12 +307,7 @@ final class PlaybackSession {
     var selectedEpisode: CatalogEpisode?
     var options: [PlaybackOption] = []
     var selectedOption: PlaybackOption?
-    var webSelection: ProviderWebReference?
-    private var relay: MediaRelay?
-    private var resumeNativeAfterWeb = false
-    var webOptions: [PlaybackOption] { options.filter { !$0.isNative } }
     var nativeOptions: [PlaybackOption] { options.filter(\.isNative) }
-    var webLabels: [String] { Array(Set(webOptions.map(\.label))).sorted() }
     // Kept for compatibility with the existing tests; native playback never sets an embed URL.
     var embeddedURL: URL?
     var loading = false
@@ -414,14 +320,6 @@ final class PlaybackSession {
 
     func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
         group.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
-    }
-
-    func dismissWebPlayer() {
-        webSelection = nil
-        if resumeNativeAfterWeb && showingPlayer && player.currentItem?.status == .readyToPlay {
-            player.play()
-        }
-        resumeNativeAfterWeb = false
     }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
@@ -439,26 +337,17 @@ final class PlaybackSession {
 
     var shikimoriID: Int? { source.metadata.shikimoriID }
 
-    var yummyPageURL: URL? {
-        if case .yummy(let title) = source { return title.pageURL }
-        return provider.yummyWebsiteURL
-    }
-
 
     var playbackDiagnosticReport: String? {
         guard let error else { return nil }
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
         return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
-                                            providers: providers, optionCount: nativeOptions.count,
-                                            viaHapp: selectedEpisode?.metadataViaHapp == true)
-            + "\nСкрыто веб-вариантов: \(webOptions.count)"
+                                            providers: providers, optionCount: nativeOptions.count)
     }
 
     var playbackErrorSummary: String? {
         guard let error else { return nil }
-        return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics,
-                                      webPlayers: [],
-                                      hasWebsite: false)
+        return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics)
     }
 
     var bookmark: BookmarkTitle {
@@ -520,7 +409,6 @@ final class PlaybackSession {
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
         selectedEpisode = episode
-        webSelection = nil
         selectedOption = nil
         options = []
         failedOptionIDs = []
@@ -548,7 +436,7 @@ final class PlaybackSession {
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true)
             } else {
-                error = webOptions.isEmpty ? "Для этой серии нет доступных вариантов воспроизведения." : "Источник предоставил только веб-страницы. Поток для AVPlayer не найден."
+                error = "Для серии нет совместимого потока."
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -675,21 +563,14 @@ final class PlaybackSession {
                 guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }
                 player.pause()
                 embeddedURL = nil
-                var nextRelay: MediaRelay?
-                if case .embedded = option.location, HappProxySettings.cvhProxyOnly {
-                    nextRelay = try MediaRelay(url, node: (provider as? CatalogPlaybackProvider)?.pinnedNode)
-                }
-                try await prepare(nextRelay?.local ?? url, player, position, autoplay)
+                try await prepare(url, player, position, autoplay)
                 guard requestID == request, !Task.isCancelled else { return }
-                relay = nextRelay
                 selectedOption = option
                 verifiedOptionIDs.insert(option.id)
                 failedOptionIDs.remove(option.id)
                 optionFailures[option.id] = nil
                 error = nil
-                if option.providerID == .aniLiberty, selectedEpisode?.metadataViaHapp == true {
-                    playbackNotice = "Данные AniLiberty получены через резервный прокси. Видео — системное подключение."
-                } else if option.id != preferred.id {
+                if option.id != preferred.id {
                     playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
                 }
                 return
@@ -718,7 +599,6 @@ final class PlaybackSession {
 
     private static func failureCode(_ error: Error) -> String {
         let failure = error as NSError
-        if let known = error as? NativeXrayError { return known.localizedDescription }
         if failure.domain == "CVH.RegionUnavailable" { return "CVH ограничил доступ в этом регионе (5)" }
         // Intentionally omit localized descriptions, URL query strings, and credentials.
         return "\(failure.domain) (\(failure.code))"
@@ -731,9 +611,6 @@ final class PlaybackSession {
         player.pause()
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
-        webSelection = nil
-        resumeNativeAfterWeb = false
-        relay = nil
         showingPlayer = false
     }
 
@@ -775,19 +652,6 @@ final class PlaybackSession {
 
     private func savedName(_ option: PlaybackOption) -> String? { option.historyVoice }
 
-}
-
-private final class MediaRelay {
-    let local: URL
-    init(_ upstream: URL, node: Int?) throws {
-        let port = HappProxySettings.localPort(socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray)
-        guard let address = SmotriMediaOpen(upstream.absoluteString, Int32(port), Int32(node ?? -1)) else {
-            throw NSError(domain: "CVH.LocalRelay", code: 1)
-        }
-        defer { free(address) }
-        local = URL(string: String(cString: address))!
-    }
-    deinit { SmotriMediaClose(local.absoluteString) }
 }
 
 struct UnifiedSourceDetailView: View {
@@ -837,10 +701,6 @@ struct UnifiedSourceDetailView: View {
                                     .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.episodes.isEmpty)
                                 Text("\(session.episodes.count) эпизодов").foregroundStyle(.secondary)
-                                if let url = session.yummyPageURL {
-                                    Link(destination: url) { Label("YummyAnime в браузере", systemImage: "safari") }
-                                        .buttonStyle(LibrixButtonStyle())
-                                }
                             }
                             if let onRelatedRelease, !relatedReleases.isEmpty {
                                 Text("Связанные релизы").font(.headline)
@@ -867,7 +727,7 @@ struct UnifiedSourceDetailView: View {
                             } else if let error = session.error, session.episodes.isEmpty {
                                 ContentUnavailableView("Не удалось загрузить серии",
                                                        systemImage: "exclamationmark.triangle",
-                                                       description: Text(error))
+                                                       description: Text(session.playbackErrorSummary ?? error))
                                 Button("Повторить") { Task { await session.load() } }
                             } else {
                                 UnifiedEpisodeList(episodes: session.episodes,
@@ -993,8 +853,6 @@ private struct UnifiedPlaybackView: View {
                             posterURL: session.presentation.posterURL,
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
-                            websiteURL: nil,
-                            webPlayerLabels: [],
                             onRetry: { Task { await session.retryUnavailable() } },
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
@@ -1042,7 +900,7 @@ private struct UnifiedPlaybackView: View {
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
-                    .disabled(session.loading || session.failedOptionIDs.contains(option.id) || (!option.isNative && option.webReference?.canOpen != true))
+                    .disabled(session.loading || session.failedOptionIDs.contains(option.id))
                         }
                     }
                 }
@@ -1074,12 +932,11 @@ private struct UnifiedPlaybackView: View {
 
 /// Include discovery even when playback never obtained a native option.
 func makePlaybackDiagnosticReport(error: String, discovery: [String], providers: String,
-                                  optionCount: Int, viaHapp: Bool) -> String {
+                                  optionCount: Int) -> String {
     let details = [
         "Нативных вариантов: \(optionCount)",
         "Источники: " + (providers.isEmpty ? "нет" : providers),
-        "Метаданные серии через резервный прокси: " + (viaHapp ? "да" : "нет"),
-        HappProxySettings.cvhProxyOnly ? "Маршрут AVPlayer для CVH: локальный прокси; остальные источники: системный" : "Маршрут AVPlayer: системный"
+        "Маршрут AVPlayer: системный"
     ] + discovery
     var seen = Set<String>()
     return (error.components(separatedBy: "\n") + details)
