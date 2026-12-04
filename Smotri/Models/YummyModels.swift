@@ -181,7 +181,8 @@ struct YummyVideo: Decodable, Identifiable {
         guard let url, url.host?.lowercased() == "ru.yummyani.me", url.path == "/iframeCVH.html" else { return nil }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Озвучка" : name, location: .embedded(url),
-                              upstreamPlayer: data?.player ?? "CVH")
+                              upstreamPlayer: data?.player ?? "CVH", provider: .yummy,
+                              studio: data?.dubbing ?? "Неизвестная озвучка")
     }
 
     func unifiedOption(pageURL: URL?, episode: Int) -> PlaybackOption? {
@@ -193,7 +194,7 @@ struct YummyVideo: Decodable, Identifiable {
                               label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
                               location: .website(.init(provider: .yummy, pageURL: pageURL,
                                                        episode: Double(episode), studio: studio, player: player)),
-                              upstreamPlayer: player)
+                              upstreamPlayer: player, provider: .yummy, studio: studio)
     }
 }
 

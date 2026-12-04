@@ -46,7 +46,7 @@ struct UnifiedEpisodeList: View {
                                                 .foregroundStyle(.secondary)
                                         }
                                         if qualities.isEmpty {
-                                            Text(episode.options.isEmpty && !episode.webPlayerLabels.isEmpty ? "На сайте" : "Авто")
+                                            Text(!episode.options.isEmpty && !episode.options.contains(where: { $0.isNative }) ? "Веб" : "Авто")
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }
                                     }

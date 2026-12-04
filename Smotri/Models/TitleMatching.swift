@@ -7,22 +7,14 @@ func matchKey(_ text: String) -> String {
 }
 
 func matches(_ release: Release, _ other: AnimeGoTitle) -> Bool {
-    guard let year = release.year, year == other.year else { return false }
-    if let english = release.name.english, let otherEnglish = other.english {
-        let key = matchKey(english)
-        if key.count >= 5 && key == matchKey(otherEnglish) { return true }
-    }
-    // Localized names may differ from the English transliteration; still require
-    // exact normalized Russian title and release year, never a partial match.
-    let key = matchKey(release.name.main)
-    return key.count >= 5 && key == matchKey(other.title)
+    CatalogTitleMetadata(release).confirmsIdentity(with: CatalogTitleMetadata(other))
 }
 
 func matchesYummy(_ release: Release, _ other: YummyTitle) -> Bool {
-    if let first = release.shikimori?.id, let second = other.remoteIDs?.shikimoriID {
-        return first == second
-    }
-    if let a = release.year, let b = other.year, a != b { return false }
+    let a = CatalogTitleMetadata(release), b = CatalogTitleMetadata(other)
+    if let firstYear = a.year, let secondYear = b.year, firstYear != secondYear { return false }
+    if let first = a.shikimoriID, let second = b.shikimoriID { return first == second }
+    if a.confirmsIdentity(with: b) { return true }
     let name = matchKey(release.name.main)
     let sameName = name.count >= 5 && name == matchKey(other.title)
     let sameYear = release.year != nil && release.year == other.year
@@ -141,7 +133,7 @@ enum SearchSuggestion: Identifiable {
         case .yummy(let value): return CatalogTitleMetadata(value)
         }
     }
-    var names: [String] { metadata.names }
+    var names: [String] { metadata.lookupNames }
 
     var provider: PlaybackProviderID {
         switch self {

@@ -46,28 +46,68 @@ struct PlaybackReference: Equatable {
     let url: URL
 }
 
+enum PlaybackEngine: Equatable {
+    case directMedia
+    case cvh
+    case aniBoom
+    case providerWebsite
+}
+
 struct PlaybackOption: Identifiable, Equatable {
     let id: String
     let source: String
     let label: String
     let location: PlaybackLocation
-    var upstreamPlayer: String? = nil
+    let providerID: PlaybackProviderID
+    let studio: String
+    let quality: Int?
+    let playerName: String
+
+    // The adapter provides structured fields; inference exists only for old
+    // fixtures/callers and history-compatible labels.
+    init(id: String, source: String, label: String, location: PlaybackLocation,
+         upstreamPlayer: String? = nil, provider: PlaybackProviderID? = nil,
+         studio: String? = nil, quality: Int? = nil) {
+        self.id = id
+        self.source = source
+        self.label = label
+        self.location = location
+        let inferred: PlaybackProviderID
+        if id.hasPrefix("aniliberty:") || source == "AniLiberty" { inferred = .aniLiberty }
+        else if id.hasPrefix("animego:") || source == "AnimeGo" { inferred = .animeGo }
+        else if id.hasPrefix("yummy:") || source == "YummyAnime" { inferred = .yummy }
+        else { inferred = .other }
+        let catalogue = provider ?? inferred
+        self.providerID = catalogue
+        self.studio = catalogue == .aniLiberty ? "AniLiberty" : dubbingDisplayName(studio ?? label)
+        self.quality = quality ?? (catalogue == .aniLiberty && label.hasSuffix("p") ? Int(label.dropLast()) : nil)
+        if let upstreamPlayer { self.playerName = upstreamPlayer }
+        else if case .website(let reference) = location { self.playerName = reference.player }
+        else {
+            switch catalogue {
+            case .aniLiberty: self.playerName = "AniLiberty"
+            case .animeGo: self.playerName = "AniBoom"
+            case .yummy: self.playerName = "CVH"
+            case .other: self.playerName = source
+            }
+        }
+    }
+
+    var engine: PlaybackEngine {
+        switch location {
+        case .direct: return .directMedia
+        case .embedded: return .cvh
+        case .deferred: return .aniBoom
+        case .website: return .providerWebsite
+        }
+    }
 
     var webReference: ProviderWebReference? {
         if case .website(let value) = location { return value }
         return nil
     }
     var isNative: Bool { webReference == nil }
-    var playerName: String {
-        if let upstreamPlayer { return upstreamPlayer }
-        if let webReference { return webReference.player }
-        switch providerID {
-        case .aniLiberty: return "AniLiberty"
-        case .animeGo: return "AniBoom"
-        case .yummy: return "CVH"
-        case .other: return source
-        }
-    }
+
 }
 
 /// Compare studio names conservatively; player names and quality are not studios.
@@ -157,29 +197,32 @@ struct CatalogTitleMetadata {
     let title: String
     let originalTitle: String?
     let alternateTitles: [String]
+    let alias: String?
     let year: Int?
     let shikimoriID: Int?
     let posterURL: URL?
     let description: String?
     let websiteURL: URL?
     var names: [String] { [title, originalTitle].compactMap { $0 } + alternateTitles }
+    var lookupNames: [String] { names + [alias].compactMap { $0 } }
 
     init(_ value: Release) {
         provider = .aniLiberty; providerID = String(value.id)
         title = value.name.main; originalTitle = value.name.english
-        alternateTitles = []; year = value.year; shikimoriID = value.shikimori?.id
+        alternateTitles = []; alias = value.alias; year = value.year; shikimoriID = value.shikimori?.id
         posterURL = value.posterURL; description = value.description; websiteURL = nil
     }
     init(_ value: AnimeGoTitle) {
         provider = .animeGo; providerID = value.path
         title = value.title; originalTitle = value.english
-        alternateTitles = []; year = value.year; shikimoriID = nil
+        alternateTitles = []; alias = nil; year = value.year; shikimoriID = nil
         posterURL = value.posterURL; description = nil; websiteURL = value.pageURL
     }
     init(_ value: YummyTitle) {
         provider = .yummy; providerID = String(value.id)
         title = value.title; originalTitle = value.originalTitle
         alternateTitles = (value.otherTitles ?? []) + [value.japanese].compactMap { $0 }
+        alias = value.alias
         year = value.year; shikimoriID = value.remoteIDs?.shikimoriID
         posterURL = value.posterURL; description = value.description; websiteURL = value.pageURL
     }
@@ -314,7 +357,8 @@ struct Episode: Decodable, Identifiable {
         CatalogEpisode(id: "aniliberty:\(id)", number: ordinal,
                        options: streams.map { quality, url in
             PlaybackOption(id: "aniliberty:\(id):\(quality)", source: "AniLiberty",
-                           label: quality, location: .direct(url))
+                           label: quality, location: .direct(url), upstreamPlayer: "AniLiberty",
+                           provider: .aniLiberty, studio: "AniLiberty", quality: Int(quality.dropLast()))
         }, opening: opening?.playbackSegment, ending: ending?.playbackSegment)
     }
 }
@@ -364,22 +408,6 @@ enum PlaybackProviderID: String, CaseIterable {
 }
 
 extension PlaybackOption {
-    var providerID: PlaybackProviderID {
-        if id.hasPrefix("aniliberty:") || source == "AniLiberty" { return .aniLiberty }
-        if id.hasPrefix("animego:") || source == "AnimeGo" { return .animeGo }
-        if id.hasPrefix("yummy:") || source == "YummyAnime" { return .yummy }
-        return .other
-    }
-
-    var studio: String {
-        providerID == .aniLiberty ? "AniLiberty" : dubbingDisplayName(label)
-    }
-
-    var quality: Int? {
-        guard providerID == .aniLiberty, label.hasSuffix("p") else { return nil }
-        return Int(label.dropLast())
-    }
-
     var qualityLabel: String { quality.map { "\($0)p" } ?? "Авто" }
 
     var voiceKey: String {

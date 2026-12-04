@@ -263,6 +263,10 @@ struct UnifiedPlaybackModelTests {
         #expect(web.webReference?.episode == 1)
         #expect(web.webReference?.player == "Kodik")
         #expect(web.webReference?.canOpen == true)
+        #expect(web.engine == .providerWebsite)
+        #expect(web.providerID == .yummy)
+        #expect(web.studio == "AniDUB")
+        #expect(episode.options.first(where: { $0.isNative })?.engine == .cvh)
         #expect(playbackCandidates(preferred: web, options: episode.options, failedIDs: [], allowOtherVoices: true).isEmpty)
     }
 

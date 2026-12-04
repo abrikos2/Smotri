@@ -77,7 +77,7 @@ enum CatalogPlaybackAPI {
                                  studio: voice.name, player: voice.playerName))
             return PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
                                   source: voice.source, label: voice.name, location: location,
-                                  upstreamPlayer: voice.playerName)
+                                  upstreamPlayer: voice.playerName, provider: .animeGo, studio: voice.name)
         }
     }
 
@@ -101,8 +101,10 @@ enum CatalogPlaybackAPI {
 
     static func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
         switch option.location {
-        case .direct, .embedded, .website:
+        case .direct, .website:
             return option.location
+        case .embedded(let reference):
+            return .direct(try await CVHPlaybackAPI.stream(for: reference))
         case .deferred(let reference):
             switch reference.resolver {
             case .animeGo:

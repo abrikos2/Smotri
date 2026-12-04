@@ -72,6 +72,15 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         let unknownYear = exactNames.filter { $0.year == nil }.count
         discoveryDiagnostics.append("AnimeGo: результатов \(candidates.count), подтверждённых соответствий \(matches.count)")
         discoveryDiagnostics.append("AnimeGo: запросов \(catalogLookupNames(names).count), точных названий \(exactNames.count), без года среди точных \(unknownYear)")
+        if matches.isEmpty {
+            let best = candidates.map { candidate in
+                (candidate, names.map { titleSearchScore(query: $0, names: candidate.searchNames) }.max() ?? 0)
+            }.sorted { $0.1 > $1.1 }.prefix(3)
+            let labels = best.map { "\($0.0.title.prefix(100)) [\($0.0.year.map(String.init) ?? "год неизвестен")]" }
+            if !labels.isEmpty {
+                discoveryDiagnostics.append("AnimeGo: ближайшие результаты (не объединены): " + labels.joined(separator: " | "))
+            }
+        }
         if !exactNames.isEmpty && matches.isEmpty {
             let years = Set(exactNames.compactMap(\.year)).sorted().map(String.init).joined(separator: ", ")
             discoveryDiagnostics.append("AnimeGo: годы точных результатов: " + (years.isEmpty ? "не указаны" : years))
@@ -292,14 +301,14 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
         for candidate in candidates {
-            guard case .animeGo(let title) = candidate.source,
+            guard candidate.source.metadata.provider == .animeGo,
                   let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else { continue }
             do {
-                let voices = try await CatalogPlaybackAPI.animeGoVoices(for: matchedEpisode, title: title)
+                let variants = try await CatalogPlaybackAPI.options(for: matchedEpisode, source: candidate.source)
                 try Task.checkCancellation()
-                let labels = voices.filter { !$0.supportsNative }.map { "\($0.name) · \($0.playerName)" }
-                discoveryDiagnostics.append("AnimeGo / серия \(episode.number): озвучек \(voices.count), нативных \(voices.filter(\.supportsNative).count), веб-вариантов \(labels.count)")
-                result += try CatalogPlaybackAPI.animeGoOptions(for: voices, episode: matchedEpisode, title: title)
+                let nativeCount = variants.filter(\.isNative).count
+                discoveryDiagnostics.append("\(candidate.source.metadata.provider.rawValue) / серия \(episode.number): вариантов \(variants.count), нативных \(nativeCount), веб-вариантов \(variants.count - nativeCount)")
+                result += variants
             } catch {
                 try Task.checkCancellation()
                 recordFailure("AnimeGo / озвучки", error)
@@ -597,8 +606,7 @@ final class PlaybackSession {
                 let url: URL
                 switch location {
                 case .direct(let stream): url = stream
-                case .embedded(let reference): url = try await CVHPlaybackAPI.stream(for: reference)
-                case .deferred, .website: throw URLError(.unsupportedURL)
+                case .embedded, .deferred, .website: throw URLError(.unsupportedURL)
                 }
                 guard requestID == request, !Task.isCancelled else { return }
                 guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }

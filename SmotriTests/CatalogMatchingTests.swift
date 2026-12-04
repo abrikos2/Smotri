@@ -69,7 +69,8 @@ struct CatalogMatchingTests {
         #expect(dub.webReference?.episode == 1)
         #expect(dub.playerName == "Other Player")
         #expect(!dub.isNative)
-        #expect(playbackCandidates(preferred: options[0], options: unified, failedIDs: [], allowOtherVoices: true).allSatisfy(\.isNative))
+        let candidates = playbackCandidates(preferred: options[0], options: unified, failedIDs: [], allowOtherVoices: true)
+        #expect(candidates.filter { !$0.isNative }.isEmpty)
     }
 
     @Test func animeGoParserDoesNotInventMissingYearOrUseNextCardYear() {
