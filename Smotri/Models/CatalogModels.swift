@@ -606,8 +606,11 @@ func isYummyProviderPage(_ url: URL) -> Bool {
 /// User-facing summary never asserts a region restriction from a generic 404.
 func playbackFailureSummary(error: String, diagnostics: [String]) -> String {
     let details = ([error] + diagnostics).joined(separator: " ")
-    if details.contains("RegionUnavailable") || details.contains("ограничил доступ в этом регионе") {
-        return "Видео недоступно в вашем регионе. Включите VPN в Happ и повторите попытку."
+    if details.contains("CVH.RegionUnavailable") || details.contains("CVH вернул tags=") {
+        return "CVH вернул флаг 5 в плейлисте. Нельзя подтвердить, что причина в вашем регионе. Проверьте сетевое подключение и доступность этой же озвучки у источника."
     }
-    return "Не удалось открыть видео. Возможны региональные ограничения. Проверьте подключение или включите VPN в Happ и повторите попытку."
+    if details.contains("AniLiberty.RegionUnavailable") {
+        return "AniLiberty сообщает о недоступности видео в вашем регионе."
+    }
+    return "Не удалось открыть видео. Возможны ошибка источника, недоступность потока или проблема подключения. Проверьте причины ошибок."
 }
