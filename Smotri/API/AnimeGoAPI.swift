@@ -6,7 +6,7 @@ struct AnimeGoVoice: Identifiable, Equatable {
     var source: String = "AnimeGo"
     var playerName: String = "AniBoom"
     var supportsNative: Bool {
-        playerName.caseInsensitiveCompare("AniBoom") == .orderedSame &&
+        normalizedPlayerName(playerName) == "AniBoom" &&
         ["aniboom.one", "aniboom.tv"].contains(embedURL.host?.lowercased() ?? "")
     }
     var id: String { source + "|" + name + "|" + playerName + "|" + embedURL.absoluteString }

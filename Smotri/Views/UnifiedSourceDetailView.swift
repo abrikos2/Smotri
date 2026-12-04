@@ -345,6 +345,7 @@ final class PlaybackSession {
     var options: [PlaybackOption] = []
     var selectedOption: PlaybackOption?
     var webSelection: ProviderWebReference?
+    private var resumeNativeAfterWeb = false
     var webOptions: [PlaybackOption] { options.filter { !$0.isNative } }
     var nativeOptions: [PlaybackOption] { options.filter(\.isNative) }
     var webLabels: [String] { Array(Set(webOptions.map(\.label))).sorted() }
@@ -354,6 +355,21 @@ final class PlaybackSession {
     var error: String?
     var showingPlayer = false
     var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(options) }
+    var selectedVoiceGroup: PlaybackVoiceGroup? {
+        voiceGroups.first { $0.id == selectedOption?.voiceKey }
+    }
+
+    func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
+        group.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
+    }
+
+    func dismissWebPlayer() {
+        webSelection = nil
+        if resumeNativeAfterWeb && showingPlayer && player.currentItem?.status == .readyToPlay {
+            player.play()
+        }
+        resumeNativeAfterWeb = false
+    }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
          history: WatchHistory? = nil,
@@ -493,6 +509,7 @@ final class PlaybackSession {
         if let reference = option.webReference {
             guard reference.canOpen else { return }
             saveProgress()
+            resumeNativeAfterWeb = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             player.pause()
             webSelection = reference
             return
@@ -662,6 +679,7 @@ final class PlaybackSession {
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
         webSelection = nil
+        resumeNativeAfterWeb = false
         showingPlayer = false
     }
 
@@ -915,31 +933,19 @@ private struct UnifiedPlaybackView: View {
                             onBack: { session.closePlayer() }) {
             Menu {
                 ForEach(session.voiceGroups) { group in
-                    let native = group.variants.filter(\.isNative)
-                    let web = group.variants.filter { !$0.isNative }
-                    if let preferred = native.first(where: { !session.failedOptionIDs.contains($0.id) }) {
+                    if let preferred = session.preferredOption(for: group) {
                         Button {
                             Task { await session.select(preferred) }
                         } label: {
                             if session.selectedOption?.voiceKey == group.id {
                                 Label(group.name, systemImage: "checkmark")
-                            } else { Text(group.name) }
+                            } else {
+                                Text(group.name)
+                            }
                         }.disabled(session.loading)
-                    } else if !native.isEmpty {
-                        Label(group.name + " — нативный поток недоступен", systemImage: "exclamationmark.triangle")
+                    } else {
+                        Label(group.name + " — недоступна", systemImage: "exclamationmark.triangle")
                     }
-                    ForEach(web) { option in
-                        Button {
-                            Task { await session.select(option) }
-                        } label: {
-                            Label("\(group.name) · \(option.playerName) — " + (option.engine == .providerEmbed ? "плеер" : "веб"), systemImage: "play.rectangle")
-                        }
-                        .disabled(session.loading || option.webReference?.canOpen != true)
-                    }
-                }
-                if let url = session.yummyPageURL {
-                    Divider()
-                    Link("Открыть YummyAnime в браузере", destination: url)
                 }
                 if !session.failedOptionIDs.isEmpty {
                     Divider()
@@ -950,19 +956,27 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.options.isEmpty && session.yummyPageURL == nil)
+            .disabled(session.options.isEmpty)
             Menu {
-                let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? session.options
-                ForEach(variants) { option in
+                // The second menu selects the actual provider/quality without
+                // expanding the main voice menu into a flat list of duplicates.
+                let groups = session.selectedVoiceGroup.map { [$0] } ?? session.voiceGroups
+                ForEach(groups) { group in
+                    Section(group.name) {
+                        ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
+                                                        verifiedIDs: session.verifiedOptionIDs)) { option in
                     Button {
                         Task { await session.select(option) }
                     } label: {
                         let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
-                        let name = option.providerID.rawValue + " · " + option.playerName + " · " + (option.isNative ? option.qualityLabel : "Веб") + status
+                        let capability = option.isNative ? option.qualityLabel : (option.engine == .providerEmbed ? "Плеер" : "Страница")
+                        let name = option.providerID.rawValue + " · " + option.playerName + " · " + capability + status
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
                     .disabled(session.loading || session.failedOptionIDs.contains(option.id) || (!option.isNative && option.webReference?.canOpen != true))
+                        }
+                    }
                 }
             } label: {
                 Text(session.selectedOption?.quality.map { $0 >= 720 ? "HD" : "SD" } ?? "AUTO")
@@ -981,7 +995,7 @@ private struct UnifiedPlaybackView: View {
                 await session.recoverFailedItem()
             }
         }
-        .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 })) { reference in
+        .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 }), onDismiss: { session.dismissWebPlayer() }) { reference in
             if let url = reference.playablePageURL ?? reference.playableEmbedURL {
                 YummyProviderPageView(url: url, reference: reference)
             }

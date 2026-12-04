@@ -68,6 +68,21 @@ struct PlaybackReference: Equatable {
     let url: URL
 }
 
+/// Display normalization is not a resolver or a host trust decision.
+func normalizedPlayerName(_ raw: String) -> String {
+    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: #"(?i)^(?:плеер|player)\s*[:–—-]?\s+"#, with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    switch matchKey(name) {
+    case "kodik": return "Kodik"
+    case "cvh": return "CVH"
+    case "alloha": return "Alloha"
+    case "aniboom": return "AniBoom"
+    case "sibnet": return "Sibnet"
+    default: return name.isEmpty ? "Неизвестный плеер" : name
+    }
+}
+
 enum PlaybackEngine: Equatable {
     case directMedia
     case cvh
@@ -104,8 +119,8 @@ struct PlaybackOption: Identifiable, Equatable {
         self.providerID = catalogue
         self.studio = catalogue == .aniLiberty ? "AniLiberty" : dubbingDisplayName(studio ?? label)
         self.quality = quality ?? (catalogue == .aniLiberty && label.hasSuffix("p") ? Int(label.dropLast()) : nil)
-        if let upstreamPlayer { self.playerName = upstreamPlayer }
-        else if case .website(let reference) = location { self.playerName = reference.player }
+        if let upstreamPlayer { self.playerName = normalizedPlayerName(upstreamPlayer) }
+        else if case .website(let reference) = location { self.playerName = normalizedPlayerName(reference.player) }
         else {
             switch catalogue {
             case .aniLiberty: self.playerName = "AniLiberty"
@@ -452,6 +467,42 @@ struct PlaybackVoiceGroup: Identifiable {
     let id: String
     let name: String
     let variants: [PlaybackOption]
+
+    /// One row per studio. Prefer confirmed native playback, then untested
+    /// native playback, then a provider-owned web player, then its catalogue.
+    /// No web page is ever passed to the native retry loop.
+    func preferredOption(failedIDs: Set<String>, verifiedIDs: Set<String>) -> PlaybackOption? {
+        let eligible = variants.filter { option in
+            !failedIDs.contains(option.id) && (option.isNative || option.webReference?.canOpen == true)
+        }
+        let native = eligible.filter(\.isNative)
+        return native.first { verifiedIDs.contains($0.id) } ?? native.first
+            ?? eligible.first { $0.engine == .providerEmbed }
+            ?? eligible.first { $0.engine == .providerWebsite }
+    }
+
+    /// Keep all actual variants, but don't repeat the same catalogue/player/
+    /// engine/quality in the menu. A successful variant wins within a bucket.
+    /// Alternatives remain in variants for the native retry policy.
+    func sourceMenuOptions(failedIDs: Set<String>, verifiedIDs: Set<String>) -> [PlaybackOption] {
+        var order: [String] = []
+        var chosen: [String: PlaybackOption] = [:]
+        func rank(_ option: PlaybackOption) -> Int {
+            if verifiedIDs.contains(option.id) { return 0 }
+            if failedIDs.contains(option.id) || (!option.isNative && option.webReference?.canOpen != true) { return 2 }
+            return 1
+        }
+        for option in variants {
+            let key = "\(option.providerID.rawValue)|\(matchKey(option.playerName))|\(option.engine)|\(option.quality ?? 0)"
+            if let current = chosen[key] {
+                if rank(option) < rank(current) { chosen[key] = option }
+            } else {
+                order.append(key)
+                chosen[key] = option
+            }
+        }
+        return order.compactMap { chosen[$0] }
+    }
 }
 
 func orderedPlaybackOptions(_ options: [PlaybackOption]) -> [PlaybackOption] {

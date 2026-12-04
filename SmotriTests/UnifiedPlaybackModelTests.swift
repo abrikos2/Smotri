@@ -21,6 +21,26 @@ struct UnifiedPlaybackModelTests {
         #expect(groups.last?.variants.count == 1)
     }
 
+    @Test func voiceMenuUsesOneStudioAndPrefersNativeThenWeb() throws {
+        let url = try #require(URL(string: "https://example.test/video.m3u8"))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/test-title"))
+        let embed = try #require(URL(string: "https://kodik.info/player"))
+        let native = PlaybackOption(id: "n", source: "YummyAnime", label: "AniDUB", location: .direct(url))
+        let web = PlaybackOption(id: "w", source: "YummyAnime", label: "AniDUB",
+            location: .website(.init(provider: .yummy, pageURL: page, episode: 1, studio: "AniDUB", player: "Плеер Kodik", embedURL: embed)))
+        let duplicate = PlaybackOption(id: "w2", source: "YummyAnime", label: "AniDUB",
+            location: .website(.init(provider: .yummy, pageURL: page, episode: 1, studio: "AniDUB", player: "Kodik", embedURL: embed)))
+        let groups = playbackVoiceGroups([web, duplicate, native])
+        #expect(groups.count == 1)
+        let group = try #require(groups.first)
+        #expect(group.variants.count == 3)
+        #expect(web.playerName == "Kodik")
+        #expect(group.preferredOption(failedIDs: [], verifiedIDs: [])?.id == "n")
+        #expect(group.preferredOption(failedIDs: ["n"], verifiedIDs: [])?.id == "w")
+        #expect(group.preferredOption(failedIDs: ["n", "w", "w2"], verifiedIDs: []) == nil)
+        #expect(group.sourceMenuOptions(failedIDs: ["w"], verifiedIDs: []).map(\.id) == ["w2", "n"])
+    }
+
     @Test func preservesHistoryVoiceFormat() throws {
         let url = try #require(URL(string: "https://example.test/video.m3u8"))
         let option = PlaybackOption(id: "yummy:42", source: "YummyAnime", label: "Studio · CVH", location: .direct(url))
