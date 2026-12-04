@@ -11,6 +11,18 @@ enum SmotriTheme {
     static let catalogPoster = CGSize(width: 160, height: 240)
     static let releaseAvatar: CGFloat = 220
     static let playerInset: CGFloat = 32
+    static let playerDrawerWidth: CGFloat = 400
+    static let playerControlSize: CGFloat = 48
+    static let playerPlaySize: CGFloat = 90
+    static let playerSpeeds: [Float] = [2, 1.75, 1.5, 1.25, 1, 0.75, 0.5]
+    static func playbackFraction(_ value: Double, maximum: Double) -> Double {
+        guard value.isFinite, maximum.isFinite, maximum > 0 else { return 0 }
+        return min(max(value / maximum, 0), 1)
+    }
+    static func playbackValue(_ fraction: Double, maximum: Double) -> Double {
+        guard fraction.isFinite, maximum.isFinite, maximum > 0 else { return 0 }
+        return min(max(fraction, 0), 1) * maximum
+    }
     static let toolbarHeight: CGFloat = 64
     static func sideInset(_ width: CGFloat) -> CGFloat { width * 0.05 }
     static func carouselPoster(_ size: CGSize) -> CGSize {
@@ -35,8 +47,10 @@ struct LibrixButtonStyle: ButtonStyle {
 
 struct LibrixIconButtonStyle: ButtonStyle {
     var size: CGFloat = 44
+    @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .foregroundStyle(Color.white.opacity(isEnabled ? 1 : 0.30))
             .frame(width: size, height: size)
             .contentShape(Circle())
             .background(.white.opacity(configuration.isPressed ? 0.18 : 0), in: Circle())

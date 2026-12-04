@@ -334,14 +334,16 @@ struct UnifiedSourceDetailView: View {
     let onBack: () -> Void
     let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
+    var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
     @State private var relatedReleases: [Release] = []
     @State private var relatedError: String?
 
     init(source: CatalogPlaybackSource, autoStart: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
-         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
+         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
          onBack: @escaping () -> Void) {
         _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy)))
+        self.onLibraryPage = onLibraryPage
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
@@ -351,7 +353,10 @@ struct UnifiedSourceDetailView: View {
     var body: some View {
         Group {
             if session.showingPlayer {
-                UnifiedPlaybackView(session: session)
+                UnifiedPlaybackView(session: session, onLibraryPage: { page in
+                    session.closePlayer()
+                    if let onLibraryPage { onLibraryPage(page) } else { onBack() }
+                })
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -508,6 +513,7 @@ private struct RelatedYummyTitles: View {
 
 private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
+    var onLibraryPage: ((LibraryPage) -> Void)? = nil
 
     var body: some View {
         UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.error,
@@ -516,6 +522,7 @@ private struct UnifiedPlaybackView: View {
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
+                            onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: { session.closePlayer() }) {
             Menu {
@@ -547,7 +554,11 @@ private struct UnifiedPlaybackView: View {
                     }
                 }
             } label: {
-                Text(session.selectedOption?.qualityLabel ?? "Авто").font(.system(size: 13, weight: .bold))
+                Text(session.selectedOption?.quality.map { $0 >= 720 ? "HD" : "SD" } ?? "AUTO")
+                    .font(.system(size: 11, weight: .black))
+                    .padding(.horizontal, 3).padding(.vertical, 2)
+                    .overlay { RoundedRectangle(cornerRadius: 2).stroke(.white, lineWidth: 1.5) }
+                    .help(session.selectedOption?.qualityLabel ?? "Авто")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .disabled(session.selectedOption == nil)

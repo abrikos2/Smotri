@@ -50,15 +50,16 @@ struct AniLibertyView: View {
             UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, onRelatedYummy: { next in
                 autoStart = false
                 route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
-            }) { autoStart = false; route = parent }
+            }, onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
             .id("yummy:\(title.id)")
         } else if case let .animeGo(title) = route {
-            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart) { autoStart = false; route = nil }
+            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart, onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
                 .id(title.id)
         } else if case let .release(selected) = route {
             ReleaseDetailView(release: selected, animeGo: animeGo.first { matches(selected, $0) },
                               yummyTitle: yummyItems.first { matchesYummy(selected, $0) },
                               autoStart: autoStart,
+                              onLibraryPage: navigateFromPlayer,
                               onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
                 autoStart = false
                 route = nil
@@ -124,6 +125,13 @@ struct AniLibertyView: View {
                 await history.syncFromAniLiberty()
             }
         }
+    }
+
+    private func navigateFromPlayer(_ destination: LibraryPage) {
+        autoStart = false
+        route = nil
+        search = ""
+        page = destination
     }
 
     private func releaseWheel(viewport: CGSize) -> some View {

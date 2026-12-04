@@ -60,6 +60,21 @@ struct UnifiedPlaybackModelTests {
         #expect(episodeDisplayTitle(release.latestEpisodeNumber ?? 0) == "Серия 11")
     }
 
+    @Test func referencePlayerLayoutAndTimelineBounds() {
+        #expect(SmotriTheme.playerInset == 32)
+        #expect(SmotriTheme.playerDrawerWidth == 400)
+        #expect(SmotriTheme.playerPlaySize == 90)
+        #expect(SmotriTheme.playerSpeeds == [2, 1.75, 1.5, 1.25, 1, 0.75, 0.5])
+        #expect(SmotriTheme.playbackFraction(50, maximum: 200) == 0.25)
+        #expect(SmotriTheme.playbackFraction(-1, maximum: 200) == 0)
+        #expect(SmotriTheme.playbackFraction(300, maximum: 200) == 1)
+        #expect(SmotriTheme.playbackFraction(10, maximum: 0) == 0)
+        #expect(SmotriTheme.playbackFraction(.nan, maximum: 200) == 0)
+        #expect(SmotriTheme.playbackValue(0.75, maximum: 200) == 150)
+        #expect(SmotriTheme.playbackValue(1.5, maximum: 200) == 200)
+        #expect(SmotriTheme.playbackValue(-0.2, maximum: 200) == 0)
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

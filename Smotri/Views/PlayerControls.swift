@@ -152,6 +152,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var selectedEpisodeID: String? = nil
     var title: String = ""
     var posterURL: URL? = nil
+    var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
     let onBack: () -> Void
     @ViewBuilder let toolbar: Toolbar
@@ -166,6 +167,11 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var playing = false
     @State private var volume = 1.0
     @State private var speed: Float = 1
+    @State private var feedbackIcon: String?
+    @State private var feedbackTask: Task<Void, Never>?
+    @State private var speedMenu = false
+    @State private var pipController: AVPictureInPictureController?
+    @State private var pipPossible = false
 
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
 
@@ -173,7 +179,11 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         ZStack(alignment: .bottom) {
             Color.black
             if player.currentItem != nil {
-                PlayerSurface(player: player)
+                PlayerSurface(player: player, onLayer: { layer in
+                    if AVPictureInPictureController.isPictureInPictureSupported() {
+                        pipController = AVPictureInPictureController(playerLayer: layer)
+                    }
+                })
                     .contentShape(Rectangle())
                     .gesture(TapGesture(count: 2).onEnded { toggleFullscreen() }
                         .exclusively(before: TapGesture().onEnded { togglePlayback() }))
@@ -186,6 +196,15 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             } else if player.currentItem == nil {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let feedbackIcon {
+                Image(systemName: feedbackIcon)
+                    .font(.system(size: 32, weight: .medium))
+                    .frame(width: 70, height: 70)
+                    .background(.black.opacity(0.30), in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
             if showToolbar || showsEpisodes || player.currentItem == nil || loading {
                 VStack(spacing: 8) {
@@ -201,19 +220,27 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         Text("\(clock(position)) / \(clock(duration))")
                             .font(.system(size: 13, weight: .bold).monospacedDigit())
                     }
-                    Slider(value: $position, in: 0...max(duration, 1)) { active in
+                    LibrixTrack(value: $position, maximum: duration, color: SmotriTheme.accent, timeLabel: true) { active in
                         editing = active
                         if !active { seek(position) }
                     }
-                    .tint(SmotriTheme.accent)
-                    .disabled(duration <= 0)
                     .accessibilityLabel("Позиция воспроизведения")
                     HStack(spacing: 0) {
                         HStack(spacing: 0) {
+                            if let onLibraryPage {
+                                Button { onLibraryPage(.releases) } label: {
+                                    Image(systemName: "rectangle.split.3x1").font(.system(size: 24))
+                                }.help("К списку релизов")
+                            }
                             Button(action: onBack) {
                                 AsyncImage(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
                                     .frame(width: 24, height: 24).clipShape(Circle())
                             }.help("К релизу")
+                            if let onLibraryPage {
+                                Button { onLibraryPage(.favorites) } label: {
+                                    Image(systemName: "star.fill").font(.system(size: 24))
+                                }.help("Избранное")
+                            }
                             Button { showsEpisodes.toggle(); revealToolbar() } label: {
                                 Image(systemName: "list.bullet.rectangle").font(.system(size: 24))
                             }.help("Эпизоды")
@@ -230,7 +257,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             Button { togglePlayback() } label: {
                                 Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 40))
                             }
-                            .buttonStyle(LibrixIconButtonStyle(size: 90))
+                            .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerPlaySize))
                             .disabled(loading || player.currentItem == nil)
                             .help(playing ? "Пауза" : "Воспроизвести")
                             Button { step(1) } label: { Image(systemName: "forward.end.fill").font(.system(size: 24)) }
@@ -243,51 +270,88 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                 volume = volume == 0 ? 1 : 0; player.volume = Float(volume)
                             } label: { Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 20)) }
                             .help("Звук")
-                            Slider(value: $volume, in: 0...1)
-                                .frame(width: 65).onChange(of: volume) { _, value in player.volume = Float(value) }
-                                .accessibilityLabel("Громкость")
+                            LibrixTrack(value: $volume, maximum: 1, color: .white, step: 0.1) { _ in
+                                player.volume = Float(volume)
+                            }
+                            .frame(width: 70)
+                            .onChange(of: volume) { _, value in player.volume = Float(value) }
+                            .accessibilityLabel("Громкость")
                             toolbar
-                            Menu {
-                                ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { rate in
-                                    Button("\(rate.formatted())×") {
-                                        speed = rate
-                                        if player.rate != 0 { player.rate = rate }
+                            Button {
+                                speedMenu.toggle(); revealToolbar()
+                            } label: {
+                                Text("\(speed.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .popover(isPresented: $speedMenu, arrowEdge: .bottom) {
+                                VStack(spacing: 0) {
+                                    ForEach(SmotriTheme.playerSpeeds, id: \.self) { rate in
+                                        Button {
+                                            speed = rate
+                                            if player.rate != 0 { player.rate = rate }
+                                            speedMenu = false
+                                            revealToolbar()
+                                        } label: {
+                                            HStack {
+                                                Text("\(rate.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
+                                                Spacer()
+                                                if rate == speed { Image(systemName: "checkmark") }
+                                            }
+                                            .font(.system(size: 13))
+                                            .padding(.horizontal, 16).frame(height: 40)
+                                            .background(rate == speed ? Color.white.opacity(0.12) : .clear)
+                                            .contentShape(Rectangle())
+                                        }.buttonStyle(.plain)
                                     }
                                 }
-                            } label: { Text("\(speed.formatted())×").font(.system(size: 13, weight: .bold)) }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .frame(width: 126)
+                                .background(SmotriTheme.surface)
+                            }
+                            if AVPictureInPictureController.isPictureInPictureSupported() {
+                                Button {
+                                    guard let pipController else { return }
+                                    if pipController.isPictureInPictureActive { pipController.stopPictureInPicture() }
+                                    else if pipController.isPictureInPicturePossible { pipController.startPictureInPicture() }
+                                } label: {
+                                    Image(systemName: "pip.enter").font(.system(size: 22))
+                                }
+                                .disabled(!pipPossible)
+                                .help("Картинка в картинке")
+                            }
                             Button { toggleFullscreen() } label: {
                                 Image(systemName: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right").font(.system(size: 24))
                             }.help("Полноэкранный режим")
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    .buttonStyle(LibrixIconButtonStyle())
+                    .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerControlSize))
                 }
                 .padding(.horizontal, SmotriTheme.playerInset)
                 .padding(.bottom, SmotriTheme.playerInset)
-                .padding(.top, 30)
+                .padding(.top, 0)
                 .background(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.5), location: 0.5), .init(color: .black.opacity(0.5), location: 1)], startPoint: .top, endPoint: .bottom))
                 .onHover { hoveringToolbar = $0; revealToolbar() }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if showsEpisodes {
-                HStack(spacing: 0) {
+                ZStack(alignment: .leading) {
+                    Color.black.opacity(0.46)
+                        .onTapGesture { showsEpisodes = false; revealToolbar() }
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
-                            Text("Эпизоды").font(.title2.bold())
+                            Text("Эпизоды").font(.system(size: 20, weight: .medium))
                             Spacer()
                             Button { showsEpisodes = false; revealToolbar() } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
                         }
+                        Text("Список всех эпизодов релиза").font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
                         ScrollView {
                             UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false) { episode in
                                 showsEpisodes = false; onEpisode?(episode); revealToolbar()
                             }
                         }
                     }
-                    .padding(16).frame(width: 330).frame(maxHeight: .infinity)
+                    .padding(16).frame(width: SmotriTheme.playerDrawerWidth).frame(maxHeight: .infinity)
                     .background(SmotriTheme.surface)
-                    Spacer(minLength: 0)
                 }
                 .transition(.move(edge: .leading))
             }
@@ -297,10 +361,15 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         .background(PlayerMouseActivity { revealToolbar() })
         .focusable().focusEffectDisabled()
         .onKeyPress(.space) { togglePlayback(); return .handled }
-        .onKeyPress(.leftArrow) { seek(position - 5); revealToolbar(); return .handled }
-        .onKeyPress(.rightArrow) { seek(position + 5); revealToolbar(); return .handled }
+        .onKeyPress(.leftArrow) { seek(position - 10); showFeedback("backward.fill"); revealToolbar(); return .handled }
+        .onKeyPress(.rightArrow) { seek(position + 10); showFeedback("forward.fill"); revealToolbar(); return .handled }
+        .onKeyPress("f") { toggleFullscreen(); return .handled }
         .onAppear { fullScreen = NSApplication.shared.keyWindow?.styleMask.contains(.fullScreen) ?? false; revealToolbar() }
-        .onDisappear { hideTask?.cancel() }
+        .onDisappear {
+            hideTask?.cancel()
+            feedbackTask?.cancel()
+            if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in fullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in fullScreen = false }
         .task {
@@ -311,6 +380,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 duration = total.isFinite ? max(total, 0) : 0
                 if !editing { position = seconds.isFinite ? min(max(seconds, 0), max(duration, 1)) : 0 }
                 playing = player.rate != 0
+                pipPossible = pipController?.isPictureInPicturePossible == true || pipController?.isPictureInPictureActive == true
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
@@ -337,8 +407,24 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     }
 
     private func togglePlayback() {
-        if player.rate == 0 { player.playImmediately(atRate: speed) } else { player.pause() }
+        if player.rate == 0 {
+            player.playImmediately(atRate: speed)
+            showFeedback("play.fill")
+        } else {
+            player.pause()
+            showFeedback("pause.fill")
+        }
         revealToolbar()
+    }
+
+    private func showFeedback(_ icon: String) {
+        feedbackTask?.cancel()
+        feedbackIcon = icon
+        feedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.12)) { feedbackIcon = nil }
+        }
     }
 
     private func step(_ delta: Int) {
@@ -353,7 +439,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         hideTask?.cancel()
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(2500))
-            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes, player.rate != 0 else { return }
+            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes, !speedMenu, player.rate != 0 else { return }
             withAnimation(.easeOut(duration: 0.2)) { showToolbar = false }
         }
     }
@@ -415,10 +501,14 @@ private struct PlayerSkipControls: View {
 
 struct PlayerSurface: NSViewRepresentable {
     let player: AVPlayer
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeNSView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.playerLayer.player = player
+        let callback = onLayer
+        let layer = view.playerLayer
+        Task { @MainActor in callback?(layer) }
         return view
     }
 
@@ -554,5 +644,82 @@ struct PlayerControls: View {
             return String(format: "%d:%02d:%02d", value / 3600, (value / 60) % 60, value % 60)
         }
         return String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+
+/// Vuetify-like thin track, circular thumb and time label; no native Aqua slider chrome.
+struct LibrixTrack: View {
+    @Binding var value: Double
+    let maximum: Double
+    let color: Color
+    var timeLabel = false
+    var step: Double? = nil
+    let editingChanged: (Bool) -> Void
+    @State private var hovering = false
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width - 12)
+            let x = width * SmotriTheme.playbackFraction(value, maximum: maximum) + 6
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.30))
+                    .frame(width: width, height: 2)
+                    .offset(x: 6)
+                Capsule().fill(color)
+                    .frame(width: max(0, x - 6), height: 2)
+                    .offset(x: 6)
+                Circle().fill(color)
+                    .frame(width: hovering || dragging ? 16 : 12, height: hovering || dragging ? 16 : 12)
+                    .position(x: x, y: geometry.size.height / 2)
+                if timeLabel && (hovering || dragging) {
+                    Text(timeString(value))
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                        .frame(width: 56, height: 25)
+                        .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
+                        .position(x: min(max(x, 28), max(28, geometry.size.width - 28)), y: -8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .gesture(DragGesture(minimumDistance: 0).onChanged { gesture in
+                guard maximum > 0 else { return }
+                if !dragging { dragging = true; editingChanged(true) }
+                setValue(fraction: (gesture.location.x - 6) / width)
+            }.onEnded { gesture in
+                guard dragging else { return }
+                setValue(fraction: (gesture.location.x - 6) / width)
+                dragging = false
+                editingChanged(false)
+            })
+        }
+        .frame(height: 26)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(timeLabel ? timeString(value) : "\(Int(value * 100))%")
+        .accessibilityAdjustableAction { direction in
+            guard maximum > 0 else { return }
+            editingChanged(true)
+            let delta = step ?? 10
+            switch direction {
+            case .increment: value = min(maximum, value + delta)
+            case .decrement: value = max(0, value - delta)
+            @unknown default: break
+            }
+            editingChanged(false)
+        }
+    }
+
+    private func setValue(fraction: Double) {
+        let raw = SmotriTheme.playbackValue(fraction, maximum: maximum)
+        value = step.map { min(maximum, (raw / $0).rounded() * $0) } ?? raw
+    }
+
+    private func timeString(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "0:00" }
+        let total = Int(seconds)
+        return total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60) : String(format: "%d:%02d", total / 60, total % 60)
     }
 }

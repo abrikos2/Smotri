@@ -77,15 +77,17 @@ struct ReleaseDetailView: View {
     let onYummy: (YummyTitle) -> Void
     let onBack: () -> Void
     let autoStart: Bool
+    let onLibraryPage: ((LibraryPage) -> Void)?
     @State private var current: Release
     @State private var seasonStack: [Release] = []
 
     init(release: Release, animeGo: AnimeGoTitle?, yummyTitle: YummyTitle?,
-         autoStart: Bool = false, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
+         autoStart: Bool = false, onLibraryPage: ((LibraryPage) -> Void)? = nil, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
         self.release = release
         self.animeGo = animeGo
         self.yummyTitle = yummyTitle
         self.autoStart = autoStart
+        self.onLibraryPage = onLibraryPage
         self.onYummy = onYummy
         self.onBack = onBack
         _current = State(initialValue: release)
@@ -97,6 +99,7 @@ struct ReleaseDetailView: View {
                                 onRelatedYummy: onYummy,
                                 animeGo: current.id == release.id ? animeGo : nil,
                                 yummy: current.id == release.id ? yummyTitle : nil,
+                                onLibraryPage: onLibraryPage,
                                 onRelatedRelease: { next in
                                     seasonStack.append(current)
                                     current = next

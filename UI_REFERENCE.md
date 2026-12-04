@@ -30,3 +30,9 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Carousel has an explicit height and leading scroll position, keeps selected poster visible, and uses the full 90% content width. Reduced vertical gaps, darkened search, matched uppercase navigation/actions and description line spacing.
 - Latest release chip uses the API's latest_episode.ordinal, with fallback to loaded episode list; genres come from release metadata.
 - Added explicit SmotriTests -> Smotri dependency to project.xcproj after xcodebuild reported both targets with no dependencies and could not resolve the Smotri module. Xcode verification still required.
+
+## Player parity and CI
+
+- Custom Vuetify-style track (2-point bar, circular thumb, time tooltip) replaces Aqua sliders; volume track 70 points, stepped by 0.1. Speed list matches original 2x through 0.5x including 1.75x.
+- 400-point temporary episodes drawer, modal backdrop, 90-point center play control, 48-point action buttons, release/favorites/episode navigation, playback feedback (70 points / 600 ms), 10-second keyboard seeks and F fullscreen. Native PiP is shown when supported by AVKit and enabled when possible.
+- macOS tests workflow runs on xcode-27 with Xcode 27.2, stores result bundle and log. CI overrides minimum OS to 27.0 only to support the hosted image. Layout and timeline regression tests added; actual pixel comparison and live video playback remain separate from unit tests.
