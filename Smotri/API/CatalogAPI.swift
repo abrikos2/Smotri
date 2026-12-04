@@ -308,20 +308,48 @@ enum CVHPlaybackAPI {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 25
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 35
         return URLSession(configuration: config)
     }
 
+    /// Retry an interrupted read once; never retry a provider refusal,
+    /// rate limit, or an application-level restriction.
+    static func getResponse(_ request: URLRequest,
+                            fetch: (URLRequest) async throws -> (Data, URLResponse)) async throws -> Data {
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await fetch(request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                guard (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "CVH.HTTP", code: http.statusCode)
+                }
+                return data
+            } catch {
+                try Task.checkCancellation()
+                let failure = error as NSError
+                if attempt == 0, failure.domain == NSURLErrorDomain,
+                   [URLError.timedOut.rawValue, URLError.networkConnectionLost.rawValue].contains(failure.code) {
+                    continue
+                }
+                if failure.domain == NSURLErrorDomain, failure.code == URLError.timedOut.rawValue {
+                    let stage = request.url?.path.hasSuffix("/playlist") == true ? "CVH.Playlist.Timeout" : "CVH.Video.Timeout"
+                    throw NSError(domain: stage, code: failure.code)
+                }
+                throw error
+            }
+        }
+        throw URLError(.timedOut)
+    }
+
     private static func request<T: Decodable>(_ url: URL, referer: URL, session: URLSession) async throws -> T {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
         request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(response.statusCode) else {
-            throw NSError(domain: "CVH.HTTP", code: response.statusCode)
+        let data = try await getResponse(request) { request in
+            try await session.data(for: request)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
