@@ -80,6 +80,35 @@ class ImportTests(unittest.TestCase):
         redirected = handler.redirect_request(req, None, 302, "", {}, "https://example.test/new")
         self.assertEqual(redirected.full_url, "https://example.test/new")
 
+    def test_tls_context_keeps_certificate_and_hostname_verification(self):
+        import ssl
+        from unittest.mock import patch
+        with patch.object(module.sys, "platform", "linux"):
+            context, source = module.subscription_tls_context()
+        self.assertEqual(source, "Python CA store")
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_macos_tls_uses_system_store_when_available(self):
+        import ssl
+        import types
+        from unittest.mock import patch
+        fake = types.SimpleNamespace(SSLContext=lambda protocol: ssl.SSLContext(protocol))
+        with patch.object(module.sys, "platform", "darwin"), patch.dict(module.sys.modules, {"truststore": fake}):
+            context, source = module.subscription_tls_context()
+        self.assertEqual(source, "macOS system trust")
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_tls_diagnostic_does_not_expose_exception_text(self):
+        import ssl
+        error = ssl.SSLCertVerificationError("private subscription secret")
+        error.verify_code = 20
+        result = module.tls_failure_reason(error)
+        self.assertIn("20", result)
+        self.assertNotIn("private", result)
+        self.assertNotIn("secret", module.tls_failure_reason(ssl.SSLError("secret")))
+
     def test_no_unknown_profiles_and_no_direct_fallback(self):
         self.assertEqual(module.parse_subscription(uri("").encode()), [])
         with self.assertRaises(ValueError):

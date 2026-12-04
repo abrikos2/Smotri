@@ -301,6 +301,42 @@ def make_config(nodes):
                                "strategy": {"type": "leastPing"}}]}}
 
 
+def subscription_tls_context():
+    # Prefer the OS trust store on macOS if the optional dependency is installed.
+    # Do not monkey-patch ssl, disable verification, or retry a rejected certificate.
+    if sys.platform == "darwin" and sys.version_info >= (3, 10):
+        try:
+            import truststore
+        except ImportError:
+            pass
+        else:
+            context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.verify_mode = ssl.CERT_REQUIRED
+            context.check_hostname = True
+            return context, "macOS system trust"
+    context = ssl.create_default_context()
+    return context, "Python CA store"
+
+
+def tls_failure_reason(error):
+    # The raw exception message can contain server names. Report only fixed text
+    # and a numeric certificate verification code, if provided by OpenSSL.
+    if isinstance(error, ssl.SSLCertVerificationError):
+        code = getattr(error, "verify_code", None)
+        reasons = {
+            9: "Срок действия сертификата ещё не начался.",
+            10: "Истёк срок действия сертификата.",
+            18: "Самоподписанный сертификат не является доверенным.",
+            19: "Недоверенный сертификат в цепочке.",
+            20: "Не найден доверенный сертификат издателя.",
+            21: "Не удалось проверить цепочку сертификатов.",
+            62: "Имя сервера не соответствует сертификату.",
+        }
+        suffix = f" (код {code})" if isinstance(code, int) else ""
+        return "Проверка TLS-сертификата не пройдена" + suffix + ". " + reasons.get(code, "Сертификат не подтверждён доверенным хранилищем.")
+    return "Ошибка TLS-соединения (протокол или рукопожатие)."
+
+
 def read_subscription(path):
     if path:
         with Path(path).open("rb") as f:
@@ -311,7 +347,10 @@ def read_subscription(path):
     if url.scheme != "https" or not url.hostname or url.username or url.password:
         raise SubscriptionError("Требуется обычная HTTPS-подписка.")
     # Do not forward the private subscription to a configured system proxy.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SameOriginRedirect())
+    context, trust_source = subscription_tls_context()
+    print("Проверка TLS: " + trust_source, flush=True)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), SameOriginRedirect(),
+                                        urllib.request.HTTPSHandler(context=context))
     req = urllib.request.Request(link, headers={"Accept": "application/json, text/plain, */*;q=0.1",
                                                "Accept-Encoding": "identity", "User-Agent": "Smotri/1.0"})
     try:
@@ -324,12 +363,14 @@ def read_subscription(path):
         raise SubscriptionError(f"HTTP {error.code}: сервер подписки не вернул данные.") from None
     except urllib.error.URLError as error:
         if isinstance(error.reason, ssl.SSLError):
-            reason = "Ошибка проверки TLS-сертификата."
+            reason = tls_failure_reason(error.reason)
         elif isinstance(error.reason, TimeoutError):
             reason = "Истекло время ожидания ответа."
         else:
             reason = "Ошибка сетевого соединения с сервером подписки."
         raise SubscriptionError(reason) from None
+    except ssl.SSLError as error:
+        raise SubscriptionError(tls_failure_reason(error)) from None
     except TimeoutError:
         raise SubscriptionError("Истекло время ожидания ответа.") from None
 
