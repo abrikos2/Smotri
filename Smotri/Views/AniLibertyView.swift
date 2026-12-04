@@ -424,17 +424,14 @@ private struct HappNetworkSettingsView: View {
             Picker("Локальный прокси", selection: $transport) {
                 Text("HTTP · 127.0.0.1:10809").tag("http")
                 Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
-                Text("Встроенное управление Xray · 127.0.0.1:17809").tag("xray")
+                Text("Встроенный Xray · 127.0.0.1:17809").tag("xray")
             }.disabled(!enabled || checking)
             if transport == "xray" {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(managedXray.status).font(.caption).textSelection(.enabled)
                     HStack {
-                        Button(managedXray.hasBinary ? "Заменить ядро Xray" : "Импортировать Xray") {
-                            managedXray.importBinary()
-                        }
                         Button("Перезапустить") { managedXray.restart() }
-                            .disabled(!enabled || !managedXray.hasBinary || !managedXray.hasSubscription)
+                            .disabled(!enabled || !managedXray.hasSubscription)
                     }
                     SecureField(managedXray.hasSubscription ? "Новая ссылка подписки (сохранена в Keychain)" : "HTTPS-ссылка подписки", text: $subscriptionInput)
                         .textFieldStyle(.roundedBorder)
@@ -494,7 +491,7 @@ private struct HappNetworkSettingsView: View {
             Text("По умолчанию сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(transport == "xray" ? "Импортируй установленное ядро Xray и сохрани подписку один раз. Smotri запускает ядро автоматически и останавливает при обычном выходе. Python и Happ не нужны. AVPlayer использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+            Text(transport == "xray" ? "Сохрани подписку один раз. Прокси работает внутри Smotri и запускается автоматически. AVPlayer использует системное подключение." : "Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }

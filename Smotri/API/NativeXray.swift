@@ -6,20 +6,18 @@ import Darwin
 
 /// Only fixed, safe status messages are surfaced to the UI.
 enum NativeXrayError: LocalizedError {
-    case invalidLink, missingLink, missingBinary, invalidBinary, noServers, tooLarge
+    case invalidLink, missingLink, noServers, tooLarge
     case http(Int), keychain(OSStatus), portBusy, launchFailed, notReady
     var errorDescription: String? {
         switch self {
         case .invalidLink: return "Нужна обычная HTTPS-ссылка подписки."
         case .missingLink: return "Сохрани ссылку подписки."
-        case .missingBinary: return "Импортируй установленный бинарник Xray."
-        case .invalidBinary: return "Выбранный файл не является подходящим бинарником Xray."
         case .noServers: return "Нет подходящих именованных серверов VLESS TCP REALITY."
         case .tooLarge: return "Ответ подписки превышает допустимый размер."
         case .http(let code): return "Сервер подписки: HTTP \(code)."
         case .keychain(let code): return "Keychain: \(code)."
         case .portBusy: return "Порт 17809 занят. Останови ранее запущенный помощник."
-        case .launchFailed: return "Не удалось запустить ядро Xray. Проверь бинарник и подпись приложения."
+        case .launchFailed: return "Не удалось запустить ядро Xray. Проверь параметры серверов в подписке."
         case .notReady: return "Xray не открыл локальный порт или завершился."
         }
     }
@@ -221,53 +219,16 @@ final class ManagedXray: ObservableObject {
     @Published private(set) var status = "Xray остановлен"
     @Published private(set) var ready = false
     @Published private(set) var hasSubscription = false
-    @Published private(set) var hasBinary = false
-    private var process: Process?
+    private var running = false
     private var startup: Task<Void, Never>?
     private var generation = UUID()
     private init() {}
 
-    private var directory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Smotri-Xray", isDirectory: true)
-    }
-    private var binary: URL { directory.appendingPathComponent("xray") }
     private var enabled: Bool { HappProxySettings.enabled && HappProxySettings.usesStandaloneXray }
 
     func refresh() {
-        hasBinary = FileManager.default.isExecutableFile(atPath: binary.path)
         do { hasSubscription = try NativeXraySecret.load() != nil }
         catch { hasSubscription = false; status = safeMessage(error) }
-    }
-
-    /// The sandbox cannot execute a file in Homebrew's external location.
-    /// Import an explicitly selected existing Mach-O into the private container.
-    func importBinary() {
-        let panel = NSOpenPanel()
-        panel.title = "Выбери установленный Xray"
-        panel.message = "Выбирай только доверенное ядро Xray, например из Homebrew."
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin", isDirectory: true)
-        guard panel.runModal() == .OK, let selected = panel.url else { return }
-        do {
-            let accessed = selected.startAccessingSecurityScopedResource()
-            defer { if accessed { selected.stopAccessingSecurityScopedResource() } }
-            guard selected.lastPathComponent == "xray" else { throw NativeXrayError.invalidBinary }
-            let values = try selected.resourceValues(forKeys: [.fileSizeKey])
-            guard let size = values.fileSize, size > 4, size <= 100 * 1024 * 1024 else { throw NativeXrayError.invalidBinary }
-            let data = try Data(contentsOf: selected)
-            let magic = Array(data.prefix(4))
-            guard [[UInt8](arrayLiteral: 0xcf, 0xfa, 0xed, 0xfe), [0xfe, 0xed, 0xfa, 0xcf],
-                   [0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]].contains(magic) else { throw NativeXrayError.invalidBinary }
-            stop()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: binary, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
-            refresh()
-            synchronize()
-        } catch { status = safeMessage(error) }
     }
 
     func saveSubscription(_ link: String) {
@@ -286,10 +247,9 @@ final class ManagedXray: ObservableObject {
 
     func synchronize() {
         guard enabled else { stop(); return }
-        if startup != nil || (process?.isRunning == true && ready) { return }
+        if startup != nil || (running && ready) { return }
         refresh()
         startupError = nil
-        guard hasBinary else { status = NativeXrayError.missingBinary.localizedDescription; return }
         guard hasSubscription else { status = NativeXrayError.missingLink.localizedDescription; return }
         let token = UUID()
         generation = token
@@ -309,7 +269,7 @@ final class ManagedXray: ObservableObject {
                 try self.launch(config)
                 for _ in 0..<80 {
                     try Task.checkCancellation()
-                    guard self.generation == token, self.process?.isRunning == true else { throw NativeXrayError.notReady }
+                    guard self.generation == token, self.running else { throw NativeXrayError.notReady }
                     if Self.portProbe(bind: false) {
                         self.ready = true
                         self.status = "Xray запущен · серверов: \(nodes.count) · 127.0.0.1:17809"
@@ -320,7 +280,7 @@ final class ManagedXray: ObservableObject {
                 throw NativeXrayError.notReady
             } catch {
                 guard self.generation == token else { return }
-                self.stopProcess()
+                self.stopCore()
                 self.ready = false
                 self.startupError = error as? NativeXrayError
                 self.status = self.safeMessage(error)
@@ -333,8 +293,7 @@ final class ManagedXray: ObservableObject {
         if let startup { await startup.value }
         try Task.checkCancellation()
         guard enabled else { throw NativeXrayError.notReady }
-        guard ready, process?.isRunning == true else {
-            if !hasBinary { throw NativeXrayError.missingBinary }
+        guard ready, running else {
             if !hasSubscription { throw NativeXrayError.missingLink }
             throw startupError ?? NativeXrayError.notReady
         }
@@ -344,23 +303,13 @@ final class ManagedXray: ObservableObject {
         generation = UUID()
         startup?.cancel()
         startup = nil
-        stopProcess()
+        stopCore()
         ready = false
         status = "Xray остановлен"
     }
-    private func stopProcess() {
-        guard let child = process else { return }
-        process = nil
-        if child.isRunning {
-            child.terminate()
-            // Bound shutdown; never terminate another application's proxy.
-            for _ in 0..<20 {
-                if !child.isRunning { break }
-                Thread.sleep(forTimeInterval: 0.01)
-            }
-            if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
-            child.waitUntilExit()
-        }
+    private func stopCore() {
+        if running { SmotriXrayStop() }
+        running = false
     }
     private func download(_ url: URL) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
@@ -389,32 +338,12 @@ final class ManagedXray: ObservableObject {
     }
     private func launch(_ config: Data) throws {
         guard Self.portProbe(bind: true) else { throw NativeXrayError.portBusy }
-        let temp = directory.appendingPathComponent("config-\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: temp.path, contents: config, attributes: [.posixPermissions: 0o600]) else { throw NativeXrayError.launchFailed }
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let input = try FileHandle(forReadingFrom: temp)
-        defer { try? input.close() }
-        // Unlink the secret configuration before spawning. Only the inherited
-        // read-only descriptor remains; the configuration never appears in argv.
-        try FileManager.default.removeItem(at: temp)
-        let child = Process()
-        child.executableURL = binary
-        child.arguments = ["run", "-config", "stdin:"]
-        child.currentDirectoryURL = directory
-        child.standardInput = input
-        child.standardOutput = FileHandle.nullDevice
-        child.standardError = FileHandle.nullDevice
-        let token = generation
-        child.terminationHandler = { _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == token else { return }
-                self.process = nil
-                self.ready = false
-                self.status = "Ядро Xray завершилось."
-            }
+        guard let length = Int32(exactly: config.count) else { throw NativeXrayError.tooLarge }
+        let result = config.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            SmotriXrayStart(bytes.baseAddress, length)
         }
-        do { try child.run(); process = child }
-        catch { throw NativeXrayError.launchFailed }
+        guard result == 0 else { throw NativeXrayError.launchFailed }
+        running = true
     }
     private static func portProbe(bind: Bool) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
