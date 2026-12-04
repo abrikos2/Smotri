@@ -1,0 +1,47 @@
+name: macOS tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode and inspect host
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+          xcodebuild -list -project Smotri.xcodeproj
+      - name: Build and run all native tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p TestResults
+          # The hosted image can run macOS 27.0 even though the SDK is 27.2.
+          # Override the deployment target for CI only, not the shipping project.
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/Smotri.xcresult \
+            -parallel-testing-enabled NO \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            clean test 2>&1 | tee TestResults/xcodebuild.log
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-test-results
+          path: TestResults/
+          if-no-files-found: warn
+          retention-days: 7
