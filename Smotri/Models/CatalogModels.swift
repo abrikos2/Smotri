@@ -49,7 +49,9 @@ func isKnownProviderEmbed(_ url: URL) -> Bool {
     guard url.scheme?.lowercased() == "https",
           url.user == nil, url.password == nil, url.port == nil || url.port == 443,
           let host = url.host?.lowercased() else { return false }
-    return ["kodik.info", "kodik.biz", "video.sibnet.ru", "alloha.yani.tv",
+    // Kodik changed its advertised player origin in March 2026.
+    return ["kodik.info", "kodik.biz", "kodik.cc", "kodikplayer.com",
+            "video.sibnet.ru", "alloha.yani.tv",
             "aniboom.one", "aniboom.tv"].contains(host)
 }
 
