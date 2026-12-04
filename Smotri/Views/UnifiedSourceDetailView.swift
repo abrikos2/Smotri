@@ -289,7 +289,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }
         if result.isEmpty, let lastError { throw lastError }
         try Task.checkCancellation()
-        return orderedPlaybackOptions(result.filter(\.isNative))
+        // Keep advertised studios in the catalog even if no native stream is available.
+        return orderedPlaybackOptions(result)
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
@@ -323,13 +324,14 @@ final class PlaybackSession {
     var loading = false
     var error: String?
     var showingPlayer = false
-    var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(nativeOptions) }
+    var voiceGroups: [PlaybackVoiceGroup] { playbackVoiceGroups(options) }
     var selectedVoiceGroup: PlaybackVoiceGroup? {
         voiceGroups.first { $0.id == selectedOption?.voiceKey }
     }
 
     func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
-        group.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
+        let nativeGroup = PlaybackVoiceGroup(id: group.id, name: group.name, variants: group.variants.filter(\.isNative))
+        return nativeGroup.preferredOption(failedIDs: failedOptionIDs, verifiedIDs: verifiedOptionIDs)
     }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
@@ -880,7 +882,7 @@ private struct UnifiedPlaybackView: View {
                             }
                         }.disabled(session.loading)
                     } else {
-                        Label(group.name + " — недоступна", systemImage: "exclamationmark.triangle")
+                        Label(group.name + (group.variants.contains(where: \.isNative) ? " — недоступна" : " — нет нативного потока"), systemImage: "exclamationmark.triangle")
                     }
                 }
                 if !session.failedOptionIDs.isEmpty {
@@ -892,7 +894,7 @@ private struct UnifiedPlaybackView: View {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.nativeOptions.isEmpty)
+            .disabled(session.voiceGroups.isEmpty)
             Menu {
                 // The second menu selects the actual provider/quality without
                 // expanding the main voice menu into a flat list of duplicates.
@@ -900,12 +902,12 @@ private struct UnifiedPlaybackView: View {
                 ForEach(groups) { group in
                     Section(group.name) {
                         ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
-                                                        verifiedIDs: session.verifiedOptionIDs)) { option in
+                                                        verifiedIDs: session.verifiedOptionIDs).filter(\.isNative)) { option in
                     Button {
                         Task { await session.select(option) }
                     } label: {
                         let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
-                        let capability = option.isNative ? option.qualityLabel : (option.engine == .providerEmbed ? "Плеер" : "Страница")
+                        let capability = option.qualityLabel
                         let name = option.providerID.rawValue + " · " + option.playerName + " · " + capability + status
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
