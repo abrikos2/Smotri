@@ -10,6 +10,44 @@ struct CatalogMatchingTests {
                 poster: nil, description: nil, episodes: nil)
     }
 
+    @Test func animeGoRefreshesRealCatalogPageOnceAfterServerError() async throws {
+        let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
+        var requests: [URLRequest] = []
+        let html = try await AnimeGoAPI.playerHTML("/player/42", catalogPage: page, fetch: { request in
+            requests.append(request)
+            let status = requests.count == 1 ? 500 : 200
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status,
+                                                        httpVersion: nil, headerFields: nil))
+            return (Data(#"{"status":"success","data":{"content":"ok"}}"#.utf8), response)
+        })
+        #expect(html == "ok")
+        #expect(requests.compactMap { $0.url?.path } == ["/player/42", "/anime/sample-42", "/player/42"])
+        #expect(requests.first?.value(forHTTPHeaderField: "Referer") == page.absoluteString)
+        #expect(requests.last?.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
+    }
+
+    @Test func animeGoNeverRetriesExplicitDenial() async throws {
+        let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
+        for status in [401, 403, 429, 451] {
+            var count = 0
+            do {
+                _ = try await AnimeGoAPI.playerHTML("/player/42", catalogPage: page, fetch: { request in
+                    count += 1
+                    let url = try #require(request.url)
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: status,
+                                                                httpVersion: nil, headerFields: nil))
+                    return (Data(), response)
+                })
+                Issue.record("Expected explicit provider denial")
+            } catch {
+                #expect((error as NSError).code == status)
+                #expect(CatalogNetwork.isExplicitDenial(error))
+            }
+            #expect(count == 1)
+        }
+    }
+
     @Test func animeGoParserHandlesAttributeOrderAndNestedYear() throws {
         let html = """
         <article class='g-col-6 ani-grid__item'>
