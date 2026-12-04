@@ -45,3 +45,5 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - Playback options use canonical studio labels, per-episode failed variant tracking, automatic fallback and manual retry. Real provider availability and gesture feel require device/runtime validation.
 
 - Catalog state persists across detail navigation; autocomplete results are rendered at the root overlay for reliable selection. Initial native stream verification now also checks advancing playback; retry refreshes provider data and stream links, and runtime failure-to-end notifications trigger fallback.
+
+- Retry bypasses cached AniLiberty detail responses, uses refreshed metadata for cross-provider matching, retains playback position, and reports sanitized per-variant error domain/code without temporary stream URLs. Exact localized title and year provide a conservative alternate AnimeGo match. Added deterministic stale-link refresh regression test.

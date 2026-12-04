@@ -25,10 +25,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
         var primaryError: Error?
+        var freshLiberty: Release?
         let primary: [CatalogEpisode]
         do {
             if case .aniLiberty(let release) = source,
-               let fresh: Release = try? await AniAPI.fetch("/anime/releases/\(release.id)") {
+               let fresh: Release = try? await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true) {
+                freshLiberty = fresh
                 primary = (fresh.episodes ?? []).map(\.catalogEpisode)
             } else {
                 primary = try await CatalogPlaybackAPI.episodes(for: source)
@@ -40,7 +42,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         var liberty: Release?
         switch source {
         case .aniLiberty(let release):
-            liberty = release
+            liberty = freshLiberty ?? release
         case .animeGo(let title):
             let candidates: [Release] = (try? await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: title.english ?? title.title)])) ?? []
             let matchesFound = candidates.filter { matches($0, title) }
@@ -58,7 +60,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 if let hintedAnimeGo, matches(liberty, hintedAnimeGo) {
                     additional.append(.animeGo(hintedAnimeGo))
                 } else {
-                    let candidates = (try? await AnimeGoSearch.search(liberty.name.english ?? liberty.name.main)) ?? []
+                    var candidates = (try? await AnimeGoSearch.search(liberty.name.english ?? liberty.name.main)) ?? []
+                    try Task.checkCancellation()
+                    if candidates.filter({ matches(liberty, $0) }).isEmpty,
+                       liberty.name.english != nil {
+                        candidates = (try? await AnimeGoSearch.search(liberty.name.main)) ?? []
+                    }
                     let found = candidates.filter { matches(liberty, $0) }
                     if found.count == 1, let title = found.first { additional.append(.animeGo(title)) }
                 }
@@ -126,6 +133,7 @@ final class PlaybackSession {
     private let prepare: @MainActor (URL, AVPlayer, Double, Bool) async throws -> Void
     var failedOptionIDs = Set<String>()
     var verifiedOptionIDs = Set<String>()
+    var optionFailures: [String: String] = [:]
     var playbackNotice: String?
     private var lastKnownPosition = 0.0
 
@@ -235,6 +243,7 @@ final class PlaybackSession {
         options = []
         failedOptionIDs = []
         verifiedOptionIDs = []
+        optionFailures = [:]
         playbackNotice = nil
         lastKnownPosition = 0
         showingPlayer = true
@@ -297,6 +306,13 @@ final class PlaybackSession {
     func retryUnavailable() async {
         guard !loading, let episode = selectedEpisode else { return }
         let preferred = selectedOption ?? options.first
+        let previousItem = player.currentItem
+        let previousOption = selectedOption
+        let currentPosition = player.currentTime().seconds
+        if previousItem != nil, currentPosition.isFinite, currentPosition >= 0 { lastKnownPosition = currentPosition }
+        let position = lastKnownPosition
+        let autoplay = previousItem == nil || player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        saveProgress()
         let current = UUID()
         requestID = current
         loading = true
@@ -304,6 +320,7 @@ final class PlaybackSession {
         playbackNotice = nil
         failedOptionIDs.removeAll()
         verifiedOptionIDs.removeAll()
+        optionFailures.removeAll()
         do {
             let refreshed = try await provider.episodes(for: source)
             guard requestID == current, !Task.isCancelled else { return }
@@ -324,17 +341,34 @@ final class PlaybackSession {
             options.first { $0.id == old.id } ?? options.first { $0.voiceKey == old.voiceKey }
         } ?? options.first
         if let choice {
-            await tryCandidates(choice, position: lastKnownPosition, autoplay: true, request: current, allowOtherVoices: true)
+            await tryCandidates(choice, position: position, autoplay: autoplay, request: current, allowOtherVoices: true)
         } else {
             error = "Для этой серии нет доступных вариантов воспроизведения."
         }
-        if requestID == current { loading = false }
+        guard requestID == current, !Task.isCancelled else { return }
+        if error != nil, let previousItem, let previousOption, previousItem.status == .readyToPlay {
+            player.replaceCurrentItem(with: previousItem)
+            selectedOption = previousOption
+            await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+            guard requestID == current, !Task.isCancelled else { return }
+            if autoplay { player.play() }
+            failedOptionIDs.remove(previousOption.id)
+            optionFailures[previousOption.id] = nil
+            verifiedOptionIDs.insert(previousOption.id)
+            playbackNotice = "Проверка новых ссылок не удалась. Продолжаем предыдущий поток."
+            error = nil
+        }
+        loading = false
     }
 
     func recoverFailedItem(force: Bool = false) async {
         guard showingPlayer, !loading, let selectedOption, force || player.currentItem?.status == .failed else { return }
         failedOptionIDs.insert(selectedOption.id)
         verifiedOptionIDs.remove(selectedOption.id)
+        if let failure = player.currentItem?.error { optionFailures[selectedOption.id] = Self.failureCode(failure) }
+        else { optionFailures[selectedOption.id] = "AVPlayerItem: поток прерван" }
+        let seconds = player.currentTime().seconds
+        if seconds.isFinite, seconds > 0 { lastKnownPosition = seconds }
         let current = UUID()
         requestID = current
         loading = true
@@ -366,6 +400,7 @@ final class PlaybackSession {
                 selectedOption = option
                 verifiedOptionIDs.insert(option.id)
                 failedOptionIDs.remove(option.id)
+                optionFailures[option.id] = nil
                 error = nil
                 if option.id != preferred.id {
                     playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
@@ -375,13 +410,25 @@ final class PlaybackSession {
                 guard requestID == request, !Task.isCancelled else { return }
                 failedOptionIDs.insert(option.id)
                 verifiedOptionIDs.remove(option.id)
+                optionFailures[option.id] = Self.failureCode(error)
             }
         }
         guard requestID == request, !Task.isCancelled else { return }
         player.pause()
         player.replaceCurrentItem(with: nil)
         selectedOption = nil
+        let details = options.compactMap { option -> String? in
+            guard let code = optionFailures[option.id] else { return nil }
+            return "\(option.studio) · \(option.providerID.rawValue) · \(option.qualityLabel): \(code)"
+        }
         error = "Не удалось открыть ни один из проверенных вариантов. Выберите другую озвучку или повторите проверку."
+            + (details.isEmpty ? "" : "\n" + details.prefix(6).joined(separator: "\n"))
+    }
+
+    private static func failureCode(_ error: Error) -> String {
+        let failure = error as NSError
+        // Intentionally omit localized descriptions, URL query strings, and credentials.
+        return "\(failure.domain) (\(failure.code))"
     }
 
     func closePlayer() {
@@ -661,12 +708,13 @@ private struct UnifiedPlaybackView: View {
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .disabled(session.options.isEmpty)
             Menu {
-                let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? []
+                let variants = session.voiceGroups.first { $0.id == session.selectedOption?.voiceKey }?.variants ?? session.options
                 ForEach(variants) { option in
                     Button {
                         Task { await session.select(option) }
                     } label: {
-                        let name = option.providerID.rawValue + " · " + option.qualityLabel + (session.failedOptionIDs.contains(option.id) ? " — недоступно" : "")
+                        let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
+                        let name = option.providerID.rawValue + " · " + option.qualityLabel + status
                         if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
                         else { Text(name) }
                     }
@@ -680,7 +728,7 @@ private struct UnifiedPlaybackView: View {
                     .help(session.selectedOption?.qualityLabel ?? "Авто")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.selectedOption == nil || session.loading)
+            .disabled(session.options.isEmpty || session.loading)
         }
         .task {
             while !Task.isCancelled {

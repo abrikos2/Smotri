@@ -18,6 +18,13 @@ struct CatalogMatchingTests {
         #expect(!matches(release(year: nil, english: "Fullmetal Alchemist Brotherhood", shikimoriID: nil), title))
     }
 
+    @Test func matchesExactRussianTitleWhenEnglishDiffers() {
+        let title = AnimeGoTitle(path: "/anime/test-1", title: "Название",
+                                 english: "Different transliteration", year: 2022, posterURL: nil)
+        #expect(matches(release(year: 2022, english: "Other transliteration", shikimoriID: nil), title))
+        #expect(!matches(release(year: 2023, english: "Other transliteration", shikimoriID: nil), title))
+    }
+
     @Test func matchesYummyOnlyByKnownShikimoriID() throws {
         let data = Data(#"{"anime_id":42,"anime_url":"sample","title":"Тайтл","year":2024,"remote_ids":{"shikimori_id":123}}"#.utf8)
         let yummy = try JSONDecoder().decode(YummyTitle.self, from: data)
@@ -176,6 +183,57 @@ struct PlaybackFallbackTests {
         #expect(session.verifiedOptionIDs == [good.id])
         #expect(session.error == nil)
         #expect(session.playbackNotice != nil)
+        session.closePlayer()
+    }
+}
+
+
+@MainActor
+private final class RefreshingPlaybackProvider: PlaybackProviding {
+    private let stale: CatalogEpisode
+    private let fresh: CatalogEpisode
+    private var loads = 0
+
+    init(stale: CatalogEpisode, fresh: CatalogEpisode) {
+        self.stale = stale
+        self.fresh = fresh
+    }
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        loads += 1
+        return [loads == 1 ? stale : fresh]
+    }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] { episode.options }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation { option.location }
+}
+
+@MainActor
+struct PlaybackRetryTests {
+    @Test func refreshReplacesExpiredLinkAndClearsFailure() async throws {
+        let staleURL = try #require(URL(string: "https://example.test/expired"))
+        let freshURL = try #require(URL(string: "https://example.test/current"))
+        let stale = PlaybackOption(id: "aniliberty:1", source: "AniLiberty", label: "720p", location: .direct(staleURL))
+        let fresh = PlaybackOption(id: stale.id, source: stale.source, label: stale.label, location: .direct(freshURL))
+        let first = CatalogEpisode(id: "episode", number: 1, options: [stale])
+        let updated = CatalogEpisode(id: first.id, number: 1, options: [fresh])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        var attempted: [URL] = []
+        let session = PlaybackSession(source: .aniLiberty(release),
+                                      provider: RefreshingPlaybackProvider(stale: first, fresh: updated),
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
+            attempted.append(url)
+            if url == staleURL { throw NSError(domain: NSURLErrorDomain, code: -1001, userInfo: [NSLocalizedDescriptionKey: "private token"]) }
+        })
+        await session.load()
+        await session.open(first)
+        #expect(session.failedOptionIDs == [stale.id])
+        #expect(session.error?.contains("-1001") == true)
+        #expect(session.error?.contains("private token") == false)
+        await session.retryUnavailable()
+        #expect(attempted == [staleURL, freshURL])
+        #expect(session.selectedOption == fresh)
+        #expect(session.error == nil)
+        #expect(session.failedOptionIDs.isEmpty)
+        #expect(session.optionFailures.isEmpty)
         session.closePlayer()
     }
 }

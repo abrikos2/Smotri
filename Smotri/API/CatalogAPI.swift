@@ -142,13 +142,17 @@ enum CVHPlaybackAPI {
 }
 
 enum AniAPI {
-    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
         var components = URLComponents(string: "https://api.anilibria.app/api/v1" + path)
         components?.queryItems = query.isEmpty ? nil : query
         guard let url = components?.url else { throw URLError(.badURL) }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        var request = URLRequest(url: url)
+        if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
+        request.timeoutInterval = 20
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AniLiberty.HTTP", code: http.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
