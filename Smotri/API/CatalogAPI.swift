@@ -11,14 +11,7 @@ enum CatalogPlaybackAPI {
     static func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         switch source {
         case .aniLiberty(let release):
-            let detail: Release
-            if let episodes = release.episodes, !episodes.isEmpty,
-               episodes.allSatisfy({ !$0.streams.isEmpty }) {
-                detail = release
-            } else {
-                detail = try await AniAPI.fetch("/anime/releases/\(release.id)")
-            }
-            return (detail.episodes ?? []).map(\.catalogEpisode)
+            return try await nativeEpisodes(for: release)
         case .animeGo(let title):
             let animeID = try animeGoID(title)
             return try await AnimeGoAPI.episodes(animeID: animeID).map { number in
@@ -28,6 +21,24 @@ enum CatalogPlaybackAPI {
         case .yummy(let title):
             return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id))
         }
+    }
+
+    /// Always refresh from the documented detail endpoint, including retries.
+    /// Never reuse a cached stream after a detail request has been denied.
+    static func nativeEpisodes(for release: Release,
+                               fetchDetail: ((Int) async throws -> Release)? = nil) async throws -> [CatalogEpisode] {
+        if let error = release.availabilityError { throw error }
+        let detail: Release
+        if let fetchDetail {
+            detail = try await fetchDetail(release.id)
+        } else {
+            detail = try await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true)
+        }
+        guard detail.id == release.id else {
+            throw NSError(domain: "AniLiberty.ReleaseIdentityMismatch", code: 1)
+        }
+        if let error = detail.availabilityError { throw error }
+        return (detail.episodes ?? []).map(\.catalogEpisode)
     }
 
     /// AnimeGo loads translations per episode; other sources already contain their options.
@@ -204,7 +215,10 @@ enum AniAPI {
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "AniLiberty.HTTP", code: http.statusCode)
+            // Path only: no query, response body, temporary URLs or credentials.
+            throw NSError(domain: "AniLiberty.HTTP", code: http.statusCode,
+                          userInfo: ["AniLibertyPath": path,
+                                     "AniLibertyResponseType": http.mimeType ?? "unknown"])
         }
         return try JSONDecoder().decode(T.self, from: data)
     }

@@ -58,6 +58,46 @@ final class LiveAniLibertyTests: XCTestCase {
         print("SMOTRI_LIVE_PLAYBACK: started \(session.selectedOption?.qualityLabel ?? "unknown") via PlaybackSession")
     }
 
+    @MainActor
+    func testSecondSeasonNativeStartup() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_LIVE_CHECK"] == "1" else {
+            throw XCTSkip("Live provider check is enabled only in the dedicated CI step.")
+        }
+        let query = "Восхождение в тени! 2"
+        let results = try await AniAPI.searchReleases(query)
+        let candidates = results.filter { $0.year == 2023 && titleSearchScore(query: query, names: $0.searchNames) == 10000 }
+        guard let release = candidates.first, candidates.count == 1 else {
+            XCTFail("Second season: expected one exact 2023 release; found \(candidates.count)")
+            return
+        }
+        print("SMOTRI_LIVE_METADATA: season 2 ID \(release.id); geo=\(String(describing: release.isBlockedByGeo)); copyright=\(String(describing: release.isBlockedByCopyrights))")
+        let episodes: [CatalogEpisode]
+        do {
+            episodes = try await CatalogPlaybackAPI.nativeEpisodes(for: release)
+        } catch {
+            XCTFail("Second season detail failed: " + safeCode(error))
+            return
+        }
+        guard let episode = episodes.first(where: { $0.number == 1 }) else {
+            XCTFail("Second season first episode not decoded")
+            return
+        }
+        let player = AVPlayer()
+        player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        for option in orderedPlaybackOptions(episode.options) {
+            guard case .direct(let url) = option.location else { continue }
+            do {
+                try await DirectPlaybackPreparation.start(url, player: player)
+                print("SMOTRI_LIVE_PLAYBACK: started season 2 \(option.qualityLabel)")
+                return
+            } catch {
+                print("Season 2 \(option.qualityLabel): " + safeCode(error))
+            }
+        }
+        XCTFail("Second season native startup unavailable")
+    }
+
     private func safeCode(_ error: Error) -> String {
         switch error {
         case DecodingError.typeMismatch(_, let context),

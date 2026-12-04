@@ -151,6 +151,19 @@ struct Release: Decodable, Identifiable {
     struct ReleaseType: Decodable { let value: String?; let description: String? }
     var type: ReleaseType? = nil
     var alias: String? = nil
+    var isBlockedByGeo: Bool? = nil
+    var isBlockedByCopyrights: Bool? = nil
+
+    var availabilityError: NSError? {
+        if isBlockedByCopyrights == true {
+            return NSError(domain: "AniLiberty.CopyrightUnavailable", code: 1)
+        }
+        if isBlockedByGeo == true {
+            return NSError(domain: "AniLiberty.RegionUnavailable", code: 1)
+        }
+        return nil
+    }
+
     struct LatestEpisode: Decodable { let ordinal: Double? }
     var genres: [Genre]? = nil
     var latestEpisode: LatestEpisode? = nil
@@ -158,6 +171,8 @@ struct Release: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, shikimori, name, year, poster, description, episodes, genres, type, alias
         case latestEpisode = "latest_episode"
+        case isBlockedByGeo = "is_blocked_by_geo"
+        case isBlockedByCopyrights = "is_blocked_by_copyrights"
     }
 
     var genreNames: [String] { genres?.map(\.name) ?? [] }

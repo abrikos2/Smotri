@@ -156,6 +156,40 @@ struct UnifiedPlaybackModelTests {
         #expect(!matchesYummy(native, wrongYear))
     }
 
+    @Test func nativeDetail404IsNotHiddenByCachedEpisode() async throws {
+        let json = #"{"id":9265,"name":{"main":"Восхождение в тени!"},"episodes":[{"id":"e","ordinal":1,"hls_720":"https://example.test/video.m3u8"}]}"#
+        let release = try JSONDecoder().decode(Release.self, from: Data(json.utf8))
+        var ids: [Int] = []
+        do {
+            _ = try await CatalogPlaybackAPI.nativeEpisodes(for: release, fetchDetail: { id in
+                ids.append(id)
+                throw NSError(domain: "AniLiberty.HTTP", code: 404)
+            })
+            Issue.record("A 404 must not be hidden by old streams")
+        } catch {
+            #expect((error as NSError).code == 404)
+        }
+        #expect(ids == [9265])
+    }
+
+    @Test func nativeAvailabilityFlagsPreventPlayback() async throws {
+        for flag in ["is_blocked_by_geo", "is_blocked_by_copyrights"] {
+            let json = #"{"id":9265,"name":{"main":"Test"},"\#(flag)":true}"#
+            let release = try JSONDecoder().decode(Release.self, from: Data(json.utf8))
+            var called = false
+            do {
+                _ = try await CatalogPlaybackAPI.nativeEpisodes(for: release, fetchDetail: { _ in
+                    called = true
+                    return release
+                })
+                Issue.record("Explicit provider restriction was ignored")
+            } catch {
+                #expect((error as NSError).domain == release.availabilityError?.domain)
+            }
+            #expect(!called)
+        }
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

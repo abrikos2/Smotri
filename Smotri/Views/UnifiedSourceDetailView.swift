@@ -38,7 +38,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
 
     private func recordFailure(_ stage: String, _ error: Error) {
         let code = error as NSError
-        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))")
+        let path = code.userInfo["AniLibertyPath"] as? String
+        let type = code.userInfo["AniLibertyResponseType"] as? String
+        let detail = path.map { " · " + $0 } ?? ""
+        let response = type.map { " · " + $0 } ?? ""
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response)
     }
 
     private func libertySearch(_ query: String) async throws -> [Release] {
@@ -54,27 +58,23 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         sources = []
         discoveryDiagnostics = []
         var primaryError: Error?
-        var freshLiberty: Release?
         let primary: [CatalogEpisode]
         do {
-            if case .aniLiberty(let release) = source,
-               let fresh: Release = try? await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true) {
-                freshLiberty = fresh
-                primary = (fresh.episodes ?? []).map(\.catalogEpisode)
-            } else {
-                primary = try await loadEpisodes(source)
-            }
-        }
-        catch {
+            primary = try await loadEpisodes(source)
+        } catch {
             primaryError = error; primary = []
-            recordFailure("Основной источник / серии", error)
+            if case .aniLiberty(let release) = source {
+                recordFailure("AniLiberty #\(release.id) / серии", error)
+            } else {
+                recordFailure("Основной источник / серии", error)
+            }
         }
         try Task.checkCancellation()
         sources = [(source, primary)]
         var liberty: Release?
         switch source {
         case .aniLiberty(let release):
-            liberty = freshLiberty ?? release
+            liberty = release
         case .animeGo(let title):
             if let hintedLiberty, matches(hintedLiberty, title) { liberty = hintedLiberty }
             else {
@@ -183,7 +183,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 try Task.checkCancellation()
                 let label: String
                 switch candidate {
-                case .aniLiberty: label = "AniLiberty"
+                case .aniLiberty(let release): label = "AniLiberty #\(release.id)"
                 case .animeGo: label = "AnimeGo"
                 case .yummy: label = "YummyAnime"
                 }
@@ -205,6 +205,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 result += try await CatalogPlaybackAPI.options(for: matchedEpisode, source: candidate.source)
             } catch {
                 try Task.checkCancellation()
+                recordFailure("AnimeGo / озвучки", error)
                 lastError = error
             }
         }
