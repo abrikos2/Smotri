@@ -8,12 +8,12 @@ struct LibraryNavigationBar: View {
         HStack(spacing: 10) {
             ForEach(LibraryPage.allCases, id: \.self) { item in
                 Button { page = item; onSelect?(item) } label: {
-                    Text(item.rawValue.uppercased())
+                    Label(item.rawValue, systemImage: item.icon)
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .foregroundStyle(page == item ? Color.white : Color.white.opacity(0.65))
-                        .background(page == item ? Color.white.opacity(0.14) : .clear,
+                        .background(page == item ? SmotriTheme.accent.opacity(0.35) : .clear,
                                     in: RoundedRectangle(cornerRadius: 3))
                 }
                 .buttonStyle(.plain)
@@ -22,13 +22,14 @@ struct LibraryNavigationBar: View {
         }
         .padding(.horizontal, 28)
         .padding(.top, 22)
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .background(SmotriTheme.background)
     }
 }
 
 struct FeaturedReleaseView: View {
     let releases: [Release]
     let featured: Release
+    let openDetail: (Release) -> Void
     let open: (Release) -> Void
     @State private var selectedID: Int?
 
@@ -36,51 +37,62 @@ struct FeaturedReleaseView: View {
         releases.first(where: { $0.id == selectedID }) ?? featured
     }
 
+    private var selectedIndex: Int { releases.firstIndex { $0.id == selected.id } ?? 0 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(releases) { release in
-                        AsyncImage(url: release.posterURL) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Rectangle().fill(.white.opacity(0.08))
-                            }
-                            .frame(width: 170, height: 240)
-                            .clipped()
-                            .overlay { Color.black.opacity(selected.id == release.id ? 0 : 0.42) }
-                            .overlay(alignment: .bottom) {
-                                if selected.id == release.id {
-                                    Rectangle().fill(Color.red).frame(height: 3)
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Последние релизы").font(.title2.bold())
+            HStack(spacing: 12) {
+                Button { move(-1) } label: { Image(systemName: "chevron.left").font(.title2) }
+                    .buttonStyle(.plain).disabled(selectedIndex == 0).help("Предыдущий релиз")
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 10) {
+                            ForEach(releases) { release in
+                                AsyncImage(url: release.posterURL) { image in image.resizable().scaledToFill() } placeholder: {
+                                    Rectangle().fill(SmotriTheme.surface).overlay { Image(systemName: "film").foregroundStyle(.secondary) }
                                 }
+                                .frame(width: 170, height: 240).clipped()
+                                .overlay { Color.black.opacity(selected.id == release.id ? 0 : 0.48) }
+                                .overlay(alignment: .bottom) {
+                                    if selected.id == release.id { Rectangle().fill(SmotriTheme.accent).frame(height: 4) }
+                                }
+                                .contentShape(Rectangle())
+                                .gesture(TapGesture(count: 2).onEnded { open(release) }
+                                    .exclusively(before: TapGesture().onEnded { selectedID = release.id }))
+                                .accessibilityLabel(release.name.main)
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction { selectedID = release.id }
+                                .id(release.id)
                             }
-                        .contentShape(Rectangle())
-                        .gesture(TapGesture(count: 2).onEnded { open(release) }
-                            .exclusively(before: TapGesture().onEnded { selectedID = release.id }))
-                        .accessibilityLabel(release.name.main)
-                        .accessibilityAddTraits(.isButton)
+                        }
                     }
+                    .onChange(of: selectedID) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
                 }
+                Button { move(1) } label: { Image(systemName: "chevron.right").font(.title2) }
+                    .buttonStyle(.plain).disabled(selectedIndex + 1 >= releases.count).help("Следующий релиз")
             }
-            Text(selected.name.main).font(.system(size: 38, weight: .bold))
-            if let english = selected.name.english, !english.isEmpty {
-                Text(english).font(.title3).foregroundStyle(.secondary)
+            Text(selected.name.main).font(.system(size: 36, weight: .black)).lineLimit(2)
+            if let english = selected.name.english, !english.isEmpty { Text(english).font(.title3).foregroundStyle(.secondary) }
+            HStack {
+                BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
+                if let year = selected.year { Text(String(year)).padding(8).background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4)) }
+                Text("\(selectedIndex + 1) / \(releases.count)").font(.caption).foregroundStyle(.secondary)
             }
-            if let year = selected.year {
-                Text(String(year)).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            if let description = selected.description, !description.isEmpty { Text(description).foregroundStyle(.secondary).lineLimit(3) }
+            HStack(spacing: 12) {
+                Button { open(selected) } label: { Label("СМОТРЕТЬ", systemImage: "play.fill").font(.headline).padding(5) }
+                    .buttonStyle(.borderedProminent).tint(SmotriTheme.accent)
+                Button { openDetail(selected) } label: { Label("О РЕЛИЗЕ", systemImage: "info.circle").font(.headline).padding(5) }
+                    .buttonStyle(.bordered)
             }
-            if let description = selected.description, !description.isEmpty {
-                Text(description).foregroundStyle(.secondary).lineLimit(3)
-            }
-            Button { open(selected) } label: {
-                Label("СМОТРЕТЬ", systemImage: "play.fill")
-                    .font(.subheadline.bold())
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-            }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
         }
+    }
+
+    private func move(_ step: Int) {
+        let next = selectedIndex + step
+        guard releases.indices.contains(next) else { return }
+        selectedID = releases[next].id
     }
 }
 
@@ -149,7 +161,7 @@ struct HistoryPage: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .background(SmotriTheme.background)
     }
 }
 
@@ -234,7 +246,7 @@ struct BookmarksPage: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .background(SmotriTheme.background)
         .task(id: YummyAnime.shared.isSignedIn) {
             await store.importYummyLists()
         }
@@ -288,7 +300,7 @@ struct FavoritesView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .background(SmotriTheme.background)
         .task(id: account.token) {
             items = []
             error = nil

@@ -41,10 +41,11 @@ struct UniversalTitleHeader: View {
                 AsyncImage(url: content.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
-                    Circle().fill(.white.opacity(0.08))
+                    Rectangle().fill(SmotriTheme.surface)
                 }
-                .frame(width: 180, height: 180)
-                .clipShape(Circle())
+                .frame(width: 160, height: 240)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 4))
                 VStack(alignment: .leading, spacing: 12) {
                     Text(content.title).font(.largeTitle.weight(.black))
                     if let subtitle = content.subtitle, !subtitle.isEmpty {
@@ -84,7 +85,7 @@ struct CatalogTitleRow: View {
                 Rectangle().fill(.white.opacity(0.08))
                     .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
             }
-            .frame(width: 150, height: 220)
+            .frame(width: 160, height: 240)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 4))
             VStack(alignment: .leading, spacing: 10) {
@@ -108,6 +109,8 @@ struct CatalogTitleRow: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(SmotriTheme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
     }
 }

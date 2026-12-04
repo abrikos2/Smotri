@@ -58,6 +58,7 @@ struct AniLibertyView: View {
             .id("yummy:\(title.id)")
         } else if case let .animeGo(title) = route {
             UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart) { autoStart = false; route = nil }
+                .id(title.id)
         } else if case let .release(selected) = route {
             ReleaseDetailView(release: selected, animeGo: animeGo.first { matches(selected, $0) },
                               yummyTitle: yummyItems.first { matchesYummy(selected, $0) },
@@ -74,9 +75,23 @@ struct AniLibertyView: View {
                         olderPage = 0
                         hasOlder = true
                         olderError = nil
-                        Task { await load() }
                     }
                 }
+                HStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Поиск по каталогу…", text: $search)
+                        .textFieldStyle(.plain)
+                        .onChange(of: search) { _, value in if !value.isEmpty { page = .catalog } }
+                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
+                    Spacer()
+                    Button { showYummySettings = true } label: { Image(systemName: "gearshape") }.help("Настройки YummyAnime")
+                    Button { if let url = URL(string: "https://animego.org/login") { openURL(url) } } label: { Image(systemName: "person.crop.circle") }.help("Вход AnimeGo")
+                    Button { showAccount = true } label: { Image(systemName: "person.crop.circle.badge.checkmark") }.help("Аккаунт AniLiberty")
+                }
+                .buttonStyle(.borderless)
+                .padding(12)
+                .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+                .padding(.horizontal, 28).padding(.vertical, 12)
                 switch page {
                 case .releases:
                     releaseWheel
@@ -92,6 +107,9 @@ struct AniLibertyView: View {
                     }
                 }
             }
+            .background(SmotriTheme.background)
+            .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
+            .sheet(isPresented: $showAccount) { AccountView(account: account) }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
@@ -108,7 +126,9 @@ struct AniLibertyView: View {
                                            description: Text(error))
                     Button("Повторить") { Task { await load() } }
                 } else if let featured = releases.first {
-                    FeaturedReleaseView(releases: releases, featured: featured) {
+                    FeaturedReleaseView(releases: releases, featured: featured, openDetail: {
+                        autoStart = false; route = .release($0)
+                    }) {
                         autoStart = true
                         route = .release($0)
                     }
@@ -122,7 +142,7 @@ struct AniLibertyView: View {
             .padding(28)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
+        .background(SmotriTheme.background)
         .task(id: yummy.revision) { await load() }
     }
 
@@ -141,7 +161,7 @@ struct AniLibertyView: View {
             let known = Set(releases.map(\.id))
             releases.append(contentsOf: result.data.filter { !known.contains($0.id) })
             olderPage = result.meta.pagination.currentPage
-            hasOlder = !result.data.isEmpty
+            hasOlder = olderPage < result.meta.pagination.totalPages && !result.data.isEmpty
         } catch {
             olderError = "Не удалось загрузить дополнительные релизы."
         }
@@ -149,23 +169,7 @@ struct AniLibertyView: View {
 
     private var catalog: some View {
         VStack(alignment: .leading, spacing: 20) {
-            HStack {
-                TextField("Поиск релиза…", text: $search)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 560)
-                Spacer(minLength: 10)
-                Button { showYummySettings = true } label: { Image(systemName: "gearshape") }
-                    .help("Настройки YummyAnime")
-                Button {
-                    if let url = URL(string: "https://animego.org/login") { openURL(url) }
-                } label: {
-                    Image(systemName: "person.crop.circle")
-                }
-                .help("Открыть вход AnimeGo в браузере")
-                Button { showAccount = true } label: {
-                    Image(systemName: "person.crop.circle.badge.checkmark")
-                }
-            }
+            Text(search.isEmpty ? "Каталог" : "Результаты поиска").font(.title2.bold())
 
             if let historyError = historyError ?? history.syncError {
                 Text(historyError).font(.caption).foregroundStyle(.secondary)
@@ -290,9 +294,7 @@ struct AniLibertyView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(red: 0.045, green: 0.045, blue: 0.065))
-        .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
-        .sheet(isPresented: $showAccount) { AccountView(account: account) }
+        .background(SmotriTheme.background)
         .task(id: "\(search):\(yummy.revision)") {
             if !search.isEmpty {
                 try? await Task.sleep(for: .milliseconds(350))
@@ -365,7 +367,7 @@ struct AniLibertyView: View {
         async let goResult = loadAnimeGo(query)
         async let yummyResult = loadYummy(query)
         let (liberty, go, yummyResponse) = await (libertyResult, goResult, yummyResult)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, query == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         switch liberty {
         case .success(let values): releases = values
         case .failure(let failure):

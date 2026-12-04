@@ -8,7 +8,6 @@ enum DirectPlaybackPreparation {
     static func start(_ url: URL, player: AVPlayer, position: Double = 0, autoplay: Bool = true) async throws {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
-        if autoplay { player.play() }
         for _ in 0..<120 {
             try Task.checkCancellation()
             guard player.currentItem === item else { throw CancellationError() }
@@ -17,6 +16,9 @@ enum DirectPlaybackPreparation {
                 if position.isFinite, position > 0 {
                     await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
                 }
+                try Task.checkCancellation()
+                guard player.currentItem === item else { throw CancellationError() }
+                if autoplay { player.play() }
                 return
             }
             try await Task.sleep(for: .milliseconds(100))
@@ -148,6 +150,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var ending: PlaybackSegment? = nil
     var episodes: [CatalogEpisode] = []
     var selectedEpisodeID: String? = nil
+    var title: String = ""
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
     let onBack: () -> Void
     @ViewBuilder let toolbar: Toolbar
@@ -155,76 +158,110 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var showToolbar = true
     @State private var hoveringToolbar = false
     @State private var hideTask: Task<Void, Never>?
+    @State private var fullScreen = false
+
+    private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
 
     var body: some View {
         ZStack(alignment: .leading) {
-        ZStack(alignment: .top) {
-        PlayerFrame {
+            Color.black
             if player.currentItem != nil {
-                NativePlayerView(player: player)
-            } else if loading {
-                ProgressView("Загрузка…")
+                PlayerSurface(player: player)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { toggleFullscreen() }
+                    .onTapGesture { if player.rate == 0 { player.play() } else { player.pause() }; revealToolbar() }
+            }
+            if loading {
+                ProgressView("Загрузка видео…").padding(20).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
             } else if let error {
-                ContentUnavailableView("Не удалось открыть видео", systemImage: "exclamationmark.triangle",
-                                       description: Text(error))
-            } else {
+                ContentUnavailableView("Не удалось открыть видео", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else if player.currentItem == nil {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
             }
-        } toolbar: {
-            EmptyView()
-        } controls: {
-            if player.currentItem != nil {
-                PlayerSkipControls(player: player, opening: opening, ending: ending)
-            }
-        }
-        if showToolbar || showsEpisodes || player.currentItem == nil {
-            PlayerToolbar {
-                Button(action: onBack) { Label("К эпизодам", systemImage: "chevron.left") }
-                Button { showsEpisodes.toggle() } label: {
-                    Label("Эпизоды", systemImage: "list.bullet")
+            if showToolbar || showsEpisodes || player.currentItem == nil || loading {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button(action: onBack) { Label("К эпизодам", systemImage: "chevron.left") }
+                        Spacer()
+                        Button { showsEpisodes.toggle(); revealToolbar() } label: { Label("Эпизоды", systemImage: "list.bullet") }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(18)
+                    .background(LinearGradient(colors: [.black.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom))
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(title).font(.title2.bold()).lineLimit(1)
+                                if let index { Text("Серия \(episodes[index].number.formatted())").foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            Button { step(-1) } label: { Image(systemName: "backward.end.fill") }.disabled(index.map { $0 == 0 } ?? true)
+                                .help("Предыдущий эпизод")
+                            Button { step(1) } label: { Image(systemName: "forward.end.fill") }.disabled(index.map { $0 + 1 >= episodes.count } ?? true)
+                                .help("Следующий эпизод")
+                            toolbar
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(.horizontal, 18)
+                        PlayerControls(player: player, toggleFullScreen: { toggleFullscreen() }, isFullScreen: fullScreen, opening: opening, ending: ending)
+                    }
+                    .padding(.top, 32)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.93)], startPoint: .top, endPoint: .bottom))
+                    .onHover { hoveringToolbar = $0; revealToolbar() }
                 }
-                .disabled(episodes.isEmpty)
-                toolbar
-                Spacer()
+                .transition(.opacity)
             }
-            .onHover { hoveringToolbar = $0; revealToolbar() }
+            if showsEpisodes {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("Эпизоды").font(.title2.bold())
+                        Spacer()
+                        Button { showsEpisodes = false; revealToolbar() } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain)
+                    }
+                    ScrollView {
+                        UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false) { episode in
+                            showsEpisodes = false
+                            onEpisode?(episode)
+                            revealToolbar()
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(width: 330)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .background(SmotriTheme.surface)
+                .transition(.move(edge: .leading))
+            }
         }
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(.white)
         .background(PlayerMouseActivity { revealToolbar() })
         .onAppear { revealToolbar() }
         .onDisappear { hideTask?.cancel() }
-        if showsEpisodes {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Эпизоды").font(.title2.bold())
-                    Spacer()
-                    Button { showsEpisodes = false } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain)
-                        .help("Закрыть список эпизодов")
-                }
-                Text("Список всех эпизодов релиза").foregroundStyle(.secondary)
-                ScrollView {
-                    UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false) { episode in
-                        showsEpisodes = false
-                        onEpisode?(episode)
-                    }
-                }
-            }
-            .padding(20)
-            .frame(width: 400)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(red: 0.08, green: 0.08, blue: 0.1))
-        }
-        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in fullScreen = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in fullScreen = false }
+    }
+
+    private func step(_ delta: Int) {
+        guard let index, episodes.indices.contains(index + delta) else { return }
+        onEpisode?(episodes[index + delta])
+        revealToolbar()
+    }
+
+    private func toggleFullscreen() {
+        NSApplication.shared.keyWindow?.toggleFullScreen(nil)
+        revealToolbar()
     }
 
     private func revealToolbar() {
-        showToolbar = true
+        withAnimation(.easeOut(duration: 0.15)) { showToolbar = true }
         hideTask?.cancel()
         hideTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes else { return }
-            showToolbar = false
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes, player.rate != 0 else { return }
+            withAnimation(.easeOut(duration: 0.2)) { showToolbar = false }
         }
     }
 }
@@ -331,6 +368,7 @@ struct PlayerControls: View {
     @State private var volume: Double = 1
     @State private var editingPosition = false
     @State private var isPlaying = false
+    @State private var speed: Float = 1
 
     var body: some View {
         VStack(spacing: 4) {
@@ -354,7 +392,7 @@ struct PlayerControls: View {
 
             HStack(spacing: 12) {
                 Button {
-                    if player.rate == 0 { player.play() } else { player.pause() }
+                    if player.rate == 0 { player.playImmediately(atRate: speed) } else { player.pause() }
                     isPlaying = player.rate != 0
                 } label: {
                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
@@ -366,7 +404,15 @@ struct PlayerControls: View {
                     .foregroundStyle(.white.opacity(0.85))
 
                 Spacer()
-
+                Menu {
+                    ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { value in
+                        Button("\(value.formatted())×") {
+                            speed = value
+                            if player.rate != 0 { player.rate = value }
+                        }
+                    }
+                } label: { Text("\(speed.formatted())×") }
+                .help("Скорость воспроизведения")
                 Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 Slider(value: $volume, in: 0...1)
                     .frame(width: 100)
@@ -391,6 +437,7 @@ struct PlayerControls: View {
                 let total = player.currentItem?.duration.seconds ?? 0
                 if !editingPosition, current.isFinite { position = max(0, current) }
                 duration = total.isFinite ? max(0, total) : 0
+                if !editingPosition { position = min(position, max(duration, 1)) }
                 isPlaying = player.rate != 0
                 try? await Task.sleep(for: .milliseconds(300))
             }

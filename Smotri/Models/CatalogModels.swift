@@ -66,10 +66,10 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
     for episode in additional {
         if let index = result.firstIndex(where: { $0.number == episode.number }) {
             let current = result[index]
-            let knownIDs = Set(current.options.map(\.id))
+            var knownIDs = Set(current.options.map(\.id))
             result[index] = CatalogEpisode(id: current.id, number: current.number, name: current.name,
-                                           options: current.options + episode.options.filter { !knownIDs.contains($0.id) },
-                                           opening: current.opening, ending: current.ending)
+                                           options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
+                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending)
         } else {
             result.append(episode)
         }
@@ -171,7 +171,7 @@ struct Episode: Decodable, Identifiable {
     var streams: [(String, URL)] {
         [("1080p", hls1080), ("720p", hls720), ("480p", hls480)]
             .compactMap { quality, address in
-                guard let address, let url = URL(string: address) else { return nil }
+                guard let address, let url = URL(string: address), url.scheme?.lowercased() == "https", url.host != nil else { return nil }
                 return (quality, url)
             }
     }
@@ -209,4 +209,86 @@ struct FavoritesPage: Decodable {
     }
     let data: [Release]
     let meta: Meta
+}
+
+
+// The provider identifies the adapter, not the name of its upstream video host.
+enum PlaybackProviderID: String, CaseIterable {
+    case aniLiberty = "AniLiberty"
+    case animeGo = "AnimeGo"
+    case yummy = "YummyAnime"
+    case other = "Другой источник"
+
+    var priority: Int {
+        switch self {
+        case .aniLiberty: 0
+        case .animeGo: 1
+        case .yummy: 2
+        case .other: 3
+        }
+    }
+}
+
+extension PlaybackOption {
+    var providerID: PlaybackProviderID {
+        if id.hasPrefix("aniliberty:") || source == "AniLiberty" { return .aniLiberty }
+        if id.hasPrefix("animego:") || source == "AnimeGo" { return .animeGo }
+        if id.hasPrefix("yummy:") || source == "YummyAnime" { return .yummy }
+        return .other
+    }
+
+    var studio: String {
+        providerID == .aniLiberty ? "AniLiberty" : dubbingDisplayName(label)
+    }
+
+    var quality: Int? {
+        guard providerID == .aniLiberty, label.hasSuffix("p") else { return nil }
+        return Int(label.dropLast())
+    }
+
+    var qualityLabel: String { quality.map { "\($0)p" } ?? "Авто" }
+
+    var voiceKey: String {
+        dubbingIdentity(studio) ?? "\(providerID.rawValue):\(id)"
+    }
+
+    // Retain compatibility with persisted history from the previous player.
+    var historyVoice: String? {
+        switch providerID {
+        case .aniLiberty: nil
+        case .animeGo: source == "AnimeGo" ? label : source + " · " + label
+        case .yummy: "YummyAnime · " + label
+        case .other: source + " · " + label
+        }
+    }
+}
+
+struct PlaybackVoiceGroup: Identifiable {
+    let id: String
+    let name: String
+    let variants: [PlaybackOption]
+}
+
+func orderedPlaybackOptions(_ options: [PlaybackOption]) -> [PlaybackOption] {
+    var ids = Set<String>()
+    return options.filter { ids.insert($0.id).inserted }.enumerated().sorted { lhs, rhs in
+        let a = lhs.element, b = rhs.element
+        if a.providerID.priority != b.providerID.priority { return a.providerID.priority < b.providerID.priority }
+        if a.voiceKey == b.voiceKey, a.quality != b.quality { return (a.quality ?? 0) > (b.quality ?? 0) }
+        return lhs.offset < rhs.offset
+    }.map(\.element)
+}
+
+func playbackVoiceGroups(_ options: [PlaybackOption]) -> [PlaybackVoiceGroup] {
+    let ordered = orderedPlaybackOptions(options)
+    var keys: [String] = []
+    var grouped: [String: [PlaybackOption]] = [:]
+    for option in ordered {
+        if grouped[option.voiceKey] == nil { keys.append(option.voiceKey) }
+        grouped[option.voiceKey, default: []].append(option)
+    }
+    return keys.compactMap { key in
+        guard let variants = grouped[key], let first = variants.first else { return nil }
+        return PlaybackVoiceGroup(id: key, name: first.studio, variants: variants)
+    }
 }
