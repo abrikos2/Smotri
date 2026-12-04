@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 [[ "$PLATFORM_NAME" == macosx ]] || exit 0
+# Scheme pre-actions can inherit the unresolved SDKROOT=auto.
+unset SDKROOT
+SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+export SDKROOT
 out="$BUILD_DIR/SmotriProxy"
 mkdir -p "$out"
 work=$(mktemp -d "$out/build.XXXXXX")
@@ -16,23 +20,30 @@ host=$(uname -m)
 export GOROOT="$out/go126-$host"
 if [[ ! -x "$GOROOT/bin/go" ]]; then
     curl -fsSL --retry 3 'https://go.dev/dl/?mode=json&include=all' -o releases.json
-    /usr/bin/python3 - "$host" <<'PY' > release
-import json, sys
-for release in json.load(open("releases.json")):
-    if release["stable"] and release["version"].startswith("go1.26."):
-        for f in release["files"]:
-            if (f["os"], f["arch"], f["kind"]) == ("darwin", sys.argv[1], "archive"):
-                print(f["filename"], f["sha256"])
-                sys.exit(0)
-sys.exit("No matching Go release")
-PY
+    /usr/bin/perl -MJSON::PP - "$host" <<'PERL' > release
+use strict;
+use warnings;
+my $arch = shift;
+open my $in, '<', 'releases.json' or die $!;
+local $/;
+for my $r (@{decode_json(<$in>)}) {
+    next unless $r->{stable} && $r->{version} =~ /\Ago1\.26\.\d+\z/;
+    for my $f (@{$r->{files}}) {
+        next unless $f->{os} eq 'darwin' && $f->{arch} eq $arch && $f->{kind} eq 'archive';
+        my $name = "$r->{version}.darwin-$arch.tar.gz";
+        die "Invalid Go archive metadata\n" unless $f->{filename} eq $name && $f->{sha256} =~ /\A[0-9a-f]{64}\z/;
+        print "$name $f->{sha256}\n";
+        exit 0;
+    }
+}
+die "No matching Go release\n";
+PERL
     read -r name digest < release
     curl -fsSL --retry 3 "https://go.dev/dl/$name" -o go.tar.gz
     echo "$digest  go.tar.gz" | shasum -a 256 -c -
     tar xzf go.tar.gz
-    /usr/bin/python3 -c 'import os; os.rename("go", os.environ["GOROOT"])' || test -x "$GOROOT/bin/go"
+    /usr/bin/perl -e 'rename("go", $ENV{GOROOT}) or exit 1' || test -x "$GOROOT/bin/go"
 fi
-export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export CC=clang
 for arch in arm64 amd64; do
     GOARCH=$arch "$GOROOT/bin/go" build -trimpath -mod=mod -buildmode=c-archive -o "$arch.a" .
