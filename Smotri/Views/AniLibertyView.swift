@@ -429,9 +429,9 @@ private struct HappNetworkSettingsView: View {
             if transport == "xray" {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("Сервер подписки", selection: $node) {
-                        Text("Автоматически").tag(0)
+                        Text("Автоматически · проверять доступ CVH").tag(0)
                         ForEach(0..<max(node, managedXray.nodeCount), id: \.self) { index in
-                            Text("Сервер № \(index + 1)").tag(index + 1)
+                            Text("№ \(index + 1) · " + (managedXray.names.indices.contains(index) ? managedXray.names[index] : "недоступен")).tag(index + 1)
                         }
                     }.onChange(of: node) { _, _ in managedXray.restart() }
                     Text(managedXray.status).font(.caption).textSelection(.enabled)

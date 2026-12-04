@@ -20,6 +20,9 @@ extension PlaybackProviding {
 /// prevent the primary catalogue from being displayed.
 @MainActor
 final class CatalogPlaybackProvider: PlaybackProviding {
+    private var failedRoutes: [String: [Int: NSError]] = [:]
+    private var generation: UUID?
+    private(set) var pinnedNode: Int?
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
@@ -298,6 +301,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        failedRoutes.removeAll()
         var result = episode.options
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
@@ -323,7 +327,52 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
-        try await CatalogPlaybackAPI.resolve(option)
+        guard case .embedded(let reference) = option.location,
+              HappProxySettings.cvhProxyOnly, HappProxySettings.usesStandaloneXray else {
+            pinnedNode = nil
+            return try await CatalogPlaybackAPI.resolve(option)
+        }
+        let core = ManagedXray.shared
+        try await core.ensureReady()
+        let token = core.generation
+        if generation != token {
+            failedRoutes.removeAll()
+            pinnedNode = nil
+            generation = token
+        }
+        let query = URLComponents(url: reference, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let key = query.filter { ["anime_id", "episode"].contains($0.name) }.map { $0.value ?? "" }.joined(separator: "/")
+        var routes = Array(0..<(core.choice == 0 ? core.nodeCount : 1))
+        if let preferred = pinnedNode, let index = routes.firstIndex(of: preferred) {
+            routes.swapAt(0, index)
+        }
+        var last: Error = NativeXrayError.noServers
+        for node in routes.prefix(12) {
+            try Task.checkCancellation()
+            if let failure = failedRoutes[key]?[node] { last = failure; continue }
+            let number = core.choice == 0 ? node + 1 : core.choice
+            do {
+                let location = try await CVHPlaybackAPI.$pinnedNode.withValue(node) {
+                    try await CatalogPlaybackAPI.resolve(option)
+                }
+                guard core.generation == token else { throw NativeXrayError.notReady }
+                pinnedNode = node
+                discoveryDiagnostics.append("CVH · сервер № \(number): ссылка получена")
+                return location
+            } catch {
+                try Task.checkCancellation()
+                guard core.generation == token else { throw NativeXrayError.notReady }
+                let failure = error as NSError
+                discoveryDiagnostics.append("CVH · сервер № \(number): \(failure.domain) (\(failure.code))")
+                guard ["CVH.RegionUnavailable", "CVH.XrayConnection"].contains(failure.domain) ||
+                      (failure.domain == "CVH.HTTP" && (500...599).contains(failure.code)) else { throw error }
+                failedRoutes[key, default: [:]][node] = failure
+                last = failure
+            }
+        }
+        let hint = "CVH: серверы не дали доступ. В настройках сети выберите профиль, который работает в Happ."
+        if !discoveryDiagnostics.contains(hint) { discoveryDiagnostics.append(hint) }
+        throw last
     }
 }
 
@@ -628,7 +677,7 @@ final class PlaybackSession {
                 embeddedURL = nil
                 var nextRelay: MediaRelay?
                 if case .embedded = option.location, HappProxySettings.cvhProxyOnly {
-                    nextRelay = try MediaRelay(url)
+                    nextRelay = try MediaRelay(url, node: (provider as? CatalogPlaybackProvider)?.pinnedNode)
                 }
                 try await prepare(nextRelay?.local ?? url, player, position, autoplay)
                 guard requestID == request, !Task.isCancelled else { return }
@@ -730,9 +779,9 @@ final class PlaybackSession {
 
 private final class MediaRelay {
     let local: URL
-    init(_ upstream: URL) throws {
+    init(_ upstream: URL, node: Int?) throws {
         let port = HappProxySettings.localPort(socks: HappProxySettings.usesSOCKS, standalone: HappProxySettings.usesStandaloneXray)
-        guard let address = SmotriMediaOpen(upstream.absoluteString, Int32(port)) else {
+        guard let address = SmotriMediaOpen(upstream.absoluteString, Int32(port), Int32(node ?? -1)) else {
             throw NSError(domain: "CVH.LocalRelay", code: 1)
         }
         defer { free(address) }

@@ -53,7 +53,7 @@ PERL
     /usr/bin/perl -e 'rename("go", $ENV{GOROOT}) or exit 1' || test -x "$GOROOT/bin/go"
 fi
 export CC=clang
-"$GOROOT/bin/go" test -mod=mod media.go media_test.go
+"$GOROOT/bin/go" test -timeout 30s -mod=mod .
 for arch in arm64 amd64; do
     GOARCH=$arch "$GOROOT/bin/go" build -trimpath -mod=mod -buildmode=c-archive -o "$arch.a" .
 done

@@ -3,6 +3,10 @@ package main
 import "C"
 import (
  "bufio"
+ "context"
+ "github.com/xtls/xray-core/core"
+ xnet "github.com/xtls/xray-core/common/net"
+ "github.com/xtls/xray-core/common/session"
  "crypto/rand"
  "fmt"
  "io"
@@ -97,13 +101,14 @@ func (r *relay) ServeHTTP(w http.ResponseWriter,q *http.Request) {
 }
 
 //export SmotriMediaOpen
-func SmotriMediaOpen(raw *C.char, port C.int) *C.char {
+func SmotriMediaOpen(raw *C.char, port, node C.int) *C.char {
  u,err:=url.Parse(C.GoString(raw))
  if err!=nil || !allowed(u) { return nil }
  scheme:="http"
  switch port {case 10808: scheme="socks5"; case 10809,17809: default:return nil}
  proxy,_:=url.Parse(fmt.Sprintf("%s://127.0.0.1:%d",scheme,port))
  tr:=&http.Transport{Proxy:http.ProxyURL(proxy),MaxIdleConnsPerHost:8,IdleConnTimeout:30*time.Second}
+ if node>=0 { tr=pinnedTransport(int(node)); if tr==nil { return nil } }
  client:=&http.Client{Transport:tr,Timeout:90*time.Second,CheckRedirect:func(req *http.Request,via []*http.Request)error{
   if !allowed(req.URL)||len(via)>5 { return fmt.Errorf("invalid redirect") }
   req.Header.Del("Referer")
@@ -126,4 +131,50 @@ func SmotriMediaClose(local *C.char) {
   r.server.Close()
   r.client.CloseIdleConnections()
  }
+}
+
+// Bind both the API and CDN connections to a concrete outbound on this
+// instance. No OS proxy settings, local DNS or latency balancer are involved.
+func pinnedTransport(node int) *http.Transport {
+ coreLock.Lock()
+ instance:=active
+ coreLock.Unlock()
+ if instance==nil || node<0 { return nil }
+ return &http.Transport{MaxIdleConnsPerHost:8,IdleConnTimeout:30*time.Second,TLSHandshakeTimeout:6*time.Second,
+  DialContext:func(ctx context.Context, network,addr string)(net.Conn,error){
+   h,p,err:=net.SplitHostPort(addr)
+   if err!=nil || p!="443" || (h!="plapi.cdnvideohub.com" && !allowed(&url.URL{Scheme:"https",Host:h})) {
+    return nil,fmt.Errorf("invalid destination")
+   }
+   coreLock.Lock()
+   defer coreLock.Unlock()
+   if active!=instance { return nil,fmt.Errorf("route changed") }
+   ctx=session.SetForcedOutboundTagToContext(ctx,fmt.Sprintf("node-%d",node))
+   return core.Dial(ctx,instance,xnet.TCPDestination(xnet.DomainAddress(h),443))
+  },
+ }
+}
+
+var apiPath=regexp.MustCompile(`^/api/v1/player/sv/(playlist|video/[0-9]+)$`)
+
+//export SmotriCVHGet
+func SmotriCVHGet(raw,referer *C.char,node C.int,status *C.int)*C.char{
+ *status=0
+ req,err:=http.NewRequest("GET",C.GoString(raw),nil)
+ if err!=nil || req.URL.Scheme!="https" || req.URL.Host!="plapi.cdnvideohub.com" || req.URL.User!=nil || !apiPath.MatchString(req.URL.EscapedPath()) {return nil}
+ tr:=pinnedTransport(int(node))
+ if tr==nil {return nil}
+ defer tr.CloseIdleConnections()
+ client:=http.Client{Transport:tr,Timeout:7*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
+ req.Header.Set("Origin","https://ru.yummyani.me")
+ req.Header.Set("Referer",C.GoString(referer))
+ req.Header.Set("Accept","application/json")
+ res,err:=client.Do(req)
+ if err!=nil{return nil}
+ defer res.Body.Close()
+ *status=C.int(res.StatusCode)
+ if res.StatusCode!=200{return nil}
+ b,err:=io.ReadAll(io.LimitReader(res.Body,8<<20+1))
+ if err!=nil || len(b)>8<<20 || strings.IndexByte(string(b),0)>=0 {*status=0;return nil}
+ return C.CString(string(b))
 }

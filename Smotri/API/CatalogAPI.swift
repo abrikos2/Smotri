@@ -124,6 +124,7 @@ enum CatalogPlaybackAPI {
 
 /// CVH issues temporary media URLs. Resolve them on selection; never persist or log them.
 enum CVHPlaybackAPI {
+    @TaskLocal static var pinnedNode: Int?
     struct Playlist: Decodable {
         struct Item: Decodable {
             let vkId: String?
@@ -264,6 +265,18 @@ enum CVHPlaybackAPI {
     }
 
     private static func request<T: Decodable>(_ url: URL, referer: URL) async throws -> T {
+        if let node = pinnedNode {
+            let data = try await Task.detached {
+                var status: Int32 = 0
+                guard let body = SmotriCVHGet(url.absoluteString, referer.absoluteString, Int32(node), &status) else {
+                    throw NSError(domain: status == 0 ? "CVH.XrayConnection" : "CVH.HTTP", code: Int(status))
+                }
+                defer { free(body) }
+                return Data(bytes: body, count: strlen(body))
+            }.value
+            try Task.checkCancellation()
+            return try JSONDecoder().decode(T.self, from: data)
+        }
         var request = URLRequest(url: url)
         request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
         request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")

@@ -116,7 +116,7 @@ enum NativeXrayConfig {
         return node(host: host, port: port, id: id, encryption: user["encryption"] as? String ?? "none",
                     flow: user["flow"] as? String, reality: fields)
     }
-    static func parse(_ data: Data) throws -> [[String: Any]] {
+    static func parse(_ data: Data, names: (([String]) -> Void)? = nil) throws -> [[String: Any]] {
         guard data.count <= maxBytes else { throw NativeXrayError.tooLarge }
         guard var text = String(data: data, encoding: .utf8) else { throw NativeXrayError.noServers }
         text = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
@@ -126,20 +126,32 @@ enum NativeXrayConfig {
             guard let decoded = Data(base64Encoded: compact), let value = String(data: decoded, encoding: .utf8) else { throw NativeXrayError.noServers }
             text = value.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         }
+        var labels: [String] = []
         let nodes: [[String: Any]]
         if text.hasPrefix("[") || text.hasPrefix("{") {
             guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { throw NativeXrayError.noServers }
-            nodes = profiles(object).compactMap(jsonNode)
+            nodes = profiles(object).compactMap { profile in
+                guard let node = jsonNode(profile) else { return nil }
+                labels.append(profileName(profile))
+                return node
+            }
         } else {
             nodes = text.split(whereSeparator: \.isNewline).compactMap {
-                uriNode(String($0).trimmingCharacters(in: .whitespacesAndNewlines))
+                let line = String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let node = uriNode(line) else { return nil }
+                labels.append(URLComponents(string: line)?.fragment ?? "")
+                return node
             }
         }
         var seen = Set<Data>()
-        let unique = nodes.filter { value in
+        var display: [String] = []
+        let unique = nodes.enumerated().filter { index, value in
             guard let key = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else { return false }
-            return seen.insert(key).inserted
-        }
+            guard seen.insert(key).inserted else { return false }
+            display.append(String(labels[index].prefix(64)))
+            return true
+        }.map { $0.element }
+        names?(display)
         guard !unique.isEmpty else { throw NativeXrayError.noServers }
         return unique
     }
@@ -222,7 +234,9 @@ final class ManagedXray: ObservableObject {
     @Published private(set) var nodeCount = 0
     private var running = false
     private var startup: Task<Void, Never>?
-    private var generation = UUID()
+    private(set) var generation = UUID()
+    @Published private(set) var names: [String] = []
+    private(set) var choice = 0
     private init() {}
 
     private var enabled: Bool { HappProxySettings.enabled && HappProxySettings.usesStandaloneXray }
@@ -264,10 +278,11 @@ final class ManagedXray: ObservableObject {
                 let data = try await self.download(url)
                 try Task.checkCancellation()
                 guard self.generation == token, self.enabled else { return }
-                let nodes = try NativeXrayConfig.parse(data)
+                let nodes = try NativeXrayConfig.parse(data) { self.names = $0 }
                 self.nodeCount = nodes.count
                 let choice = UserDefaults.standard.integer(forKey: "smotri.node")
                 guard choice >= 0 && choice <= nodes.count else { throw NativeXrayError.noServers }
+                self.choice = choice
                 let config = try NativeXrayConfig.make(choice == 0 ? nodes : [nodes[choice - 1]])
                 self.status = "Запуск Xray…"
                 try self.launch(config)
