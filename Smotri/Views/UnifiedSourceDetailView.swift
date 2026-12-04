@@ -340,7 +340,7 @@ final class PlaybackSession {
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
         return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
                                             providers: providers, optionCount: options.count,
-                                            viaПрокси: selectedEpisode?.metadataViaHapp == true)
+                                            viaHapp: selectedEpisode?.metadataViaHapp == true)
     }
 
     var playbackErrorSummary: String? {
@@ -933,7 +933,7 @@ private struct UnifiedPlaybackView: View {
 
 /// Include discovery even when playback never obtained a native option.
 func makePlaybackDiagnosticReport(error: String, discovery: [String], providers: String,
-                                  optionCount: Int, viaПрокси: Bool) -> String {
+                                  optionCount: Int, viaHapp: Bool) -> String {
     let details = [
         "Нативных вариантов: \(optionCount)",
         "Источники: " + (providers.isEmpty ? "нет" : providers),
