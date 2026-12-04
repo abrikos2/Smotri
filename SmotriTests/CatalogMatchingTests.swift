@@ -416,6 +416,31 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func metadataCacheExpiresAndRefreshInvalidatesOnlyMatchingEntries() {
+        let start = Date(timeIntervalSince1970: 100)
+        var cache = PlaybackMetadataCache<String, [String]>(capacity: 3)
+        cache.insert(["AniDUB"], for: "title1:episode1", ttl: 90, now: start)
+        cache.insert(["AniStar"], for: "title1:episode2", ttl: 90, now: start)
+        cache.insert(["Other"], for: "title2:episode1", ttl: 90, now: start)
+        #expect(cache.value(for: "title1:episode1", now: start.addingTimeInterval(10)) == ["AniDUB"])
+        cache.remove { $0.hasPrefix("title1:") }
+        #expect(cache.value(for: "title1:episode1", now: start) == nil)
+        #expect(cache.value(for: "title1:episode2", now: start) == nil)
+        #expect(cache.value(for: "title2:episode1", now: start) == ["Other"])
+        #expect(cache.value(for: "title2:episode1", now: start.addingTimeInterval(90)) == nil)
+    }
+
+    @Test func metadataCacheEvictsOldestExpiryAtCapacity() {
+        let start = Date(timeIntervalSince1970: 100)
+        var cache = PlaybackMetadataCache<Int, String>(capacity: 2)
+        cache.insert("first", for: 1, ttl: 10, now: start)
+        cache.insert("second", for: 2, ttl: 20, now: start)
+        cache.insert("third", for: 3, ttl: 30, now: start)
+        #expect(cache.value(for: 1, now: start) == nil)
+        #expect(cache.value(for: 2, now: start) == "second")
+        #expect(cache.value(for: 3, now: start) == "third")
+    }
+
     @Test func selectingCurrentVoiceDoesNotResolveOrPrepareAgain() async throws {
         let media = try #require(URL(string: "https://example.test/first.m3u8"))
         let alternate = try #require(URL(string: "https://example.test/second.m3u8"))
@@ -649,6 +674,8 @@ private final class RefreshingPlaybackProvider: PlaybackProviding {
     private let stale: CatalogEpisode
     private let fresh: CatalogEpisode
     private var loads = 0
+    private(set) var invalidations = 0
+    func invalidateCache() { invalidations += 1 }
 
     init(stale: CatalogEpisode, fresh: CatalogEpisode) {
         self.stale = stale
@@ -698,8 +725,9 @@ struct PlaybackRetryTests {
         let updated = CatalogEpisode(id: first.id, number: 1, options: [fresh])
         let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
         var attempted: [URL] = []
+        let provider = RefreshingPlaybackProvider(stale: first, fresh: updated)
         let session = PlaybackSession(source: .aniLiberty(release),
-                                      provider: RefreshingPlaybackProvider(stale: first, fresh: updated),
+                                      provider: provider,
                                       history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
             attempted.append(url)
             if url == staleURL { throw NSError(domain: NSURLErrorDomain, code: -1001, userInfo: [NSLocalizedDescriptionKey: "private token"]) }
@@ -710,6 +738,7 @@ struct PlaybackRetryTests {
         #expect(session.error?.contains("-1001") == true)
         #expect(session.error?.contains("private token") == false)
         await session.retryUnavailable()
+        #expect(provider.invalidations == 1)
         #expect(attempted == [staleURL, freshURL])
         #expect(session.selectedOption == fresh)
         #expect(session.error == nil)
