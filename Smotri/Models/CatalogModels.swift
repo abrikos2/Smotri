@@ -29,9 +29,14 @@ struct ProviderWebReference: Equatable, Identifiable {
     }
 
     var playableEmbedURL: URL? {
-        guard provider == .animeGo || provider == .yummy,
-              let embedURL, isKnownProviderEmbed(embedURL) else { return nil }
-        return embedURL
+        guard provider == .animeGo || provider == .yummy, let embedURL else { return nil }
+        if isKnownProviderEmbed(embedURL) { return embedURL }
+        // AnimeGO can advertise its own episode-specific iframe, not a catalogue page.
+        if provider == .animeGo, isAnimeGoWebsiteOrigin(embedURL),
+           embedURL.path.hasPrefix("/cdn-iframe/"), embedURL.path.count > "/cdn-iframe/".count {
+            return embedURL
+        }
+        return nil
     }
 
     var canOpen: Bool { playableEmbedURL != nil || playablePageURL != nil }
