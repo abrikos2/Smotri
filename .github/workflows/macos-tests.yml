@@ -24,6 +24,7 @@ jobs:
           sw_vers
           xcodebuild -list -project Smotri.xcodeproj
       - name: Build and run all native tests
+        id: native_build
         shell: bash
         run: |
           set -o pipefail
@@ -57,7 +58,8 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
             -resultBundlePath TestResults/LivePlayback.xcresult \
             -parallel-testing-enabled NO \
-            -only-testing:SmotriTests/LiveAniLibertyTests \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testRegressionTitleNativeStartup \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testSecondSeasonNativeStartup \
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             test-without-building 2>&1 | tee TestResults/live-playback.log
           grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
@@ -78,6 +80,29 @@ jobs:
             test-without-building 2>&1 | tee TestResults/kodik-live.log
           grep -q 'SMOTRI_KODIK_LIVE: started AniDUB' TestResults/kodik-live.log
           grep -q 'SMOTRI_KODIK_LIVE: started AniStar' TestResults/kodik-live.log
+      - name: Verify native YummyAnime voices (live smoke, configured key)
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_YUMMY_APP_KEY: ${{ secrets.SMOTRI_YUMMY_APP_KEY }}
+        run: |
+          set -o pipefail
+          if [ -z "$TEST_RUNNER_SMOTRI_YUMMY_APP_KEY" ]; then
+            echo "YummyAnime live playback not tested: SMOTRI_YUMMY_APP_KEY is not configured."
+            echo "YummyAnime live playback not tested: application key missing." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/YummyLive.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testYummyCVHNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/yummy-live.log
+          for studio in 'SHIZA Project' 'Animedia' 'Persona99' 'Get Smart Group'; do
+            grep -q "SMOTRI_CVH_LIVE: started $studio" TestResults/yummy-live.log || exit 1
+          done
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
