@@ -264,6 +264,57 @@ struct UnifiedPlaybackModelTests {
         #expect(web.contains("веб-плееров"))
     }
 
+    @Test func happFallbackNeverUsesProxyAfterSuccessfulSystemRequest() async throws {
+        var calls: [AniRequestRoute] = []
+        let (value, route) = try await HappMetadataFallback.load(enabled: true) { route in
+            calls.append(route)
+            return 42
+        }
+        #expect(value == 42)
+        #expect(route == .system)
+        #expect(calls == [.system])
+    }
+
+    @Test func happFallbackRetriesOnlyTheFailedRequest() async throws {
+        var calls: [AniRequestRoute] = []
+        let (value, route) = try await HappMetadataFallback.load(enabled: true) { route in
+            calls.append(route)
+            if route == .system { throw NSError(domain: "AniLiberty.HTTP", code: 404) }
+            return 9265
+        }
+        #expect(value == 9265)
+        #expect(route == .happ)
+        #expect(calls == [.system, .happ])
+    }
+
+    @Test func happFallbackRespectsDisabledAndExplicitDenials() async throws {
+        for (enabled, status) in [(false, 404), (true, 401), (true, 403), (true, 429), (true, 451)] {
+            var calls: [AniRequestRoute] = []
+            do {
+                let _: (Int, AniRequestRoute) = try await HappMetadataFallback.load(enabled: enabled) { route in
+                    calls.append(route)
+                    throw NSError(domain: "AniLiberty.HTTP", code: status)
+                }
+                Issue.record("Unexpected retry")
+            } catch {
+                #expect((error as NSError).code == status)
+            }
+            #expect(calls == [.system])
+        }
+        #expect(!HappMetadataFallback.canRetry(NSError(domain: "AniLiberty.RegionUnavailable", code: 1)))
+        #expect(!HappMetadataFallback.canRetry(NSError(domain: "AniLiberty.CopyrightUnavailable", code: 1)))
+    }
+
+    @Test func happProxyUsesAnIsolatedSession() {
+        for socks in [false, true] {
+            let config = HappProxySettings.configuration(socks: socks)
+            #expect(config.proxyConfigurations.count == 1)
+            #expect(config.proxyConfigurations.first?.allowFailover == false)
+            #expect(config.httpShouldSetCookies == false)
+            #expect(config.urlCredentialStorage == nil)
+        }
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

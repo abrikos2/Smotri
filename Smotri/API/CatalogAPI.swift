@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Source-specific identifiers are kept here while the player consumes one episode model.
 enum CatalogPlaybackSource {
@@ -29,16 +30,24 @@ enum CatalogPlaybackAPI {
                                fetchDetail: ((Int) async throws -> Release)? = nil) async throws -> [CatalogEpisode] {
         if let error = release.availabilityError { throw error }
         let detail: Release
+        let route: AniRequestRoute
         if let fetchDetail {
             detail = try await fetchDetail(release.id)
+            route = .system
         } else {
-            detail = try await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true)
+            (detail, route) = try await HappMetadataFallback.load(enabled: HappProxySettings.enabled) { route in
+                try await AniAPI.fetch("/anime/releases/\(release.id)", fresh: true, route: route)
+            }
         }
         guard detail.id == release.id else {
             throw NSError(domain: "AniLiberty.ReleaseIdentityMismatch", code: 1)
         }
         if let error = detail.availabilityError { throw error }
-        return (detail.episodes ?? []).map(\.catalogEpisode)
+        return (detail.episodes ?? []).map { episode in
+            var value = episode.catalogEpisode
+            value.metadataViaHapp = route == .happ
+            return value
+        }
     }
 
     /// AnimeGo loads translations per episode; other sources already contain their options.
@@ -158,10 +167,76 @@ enum CVHPlaybackAPI {
     }
 }
 
+enum AniRequestRoute: Equatable {
+    case system
+    case happ
+}
+
+enum HappProxySettings {
+    static let enabledKey = "happSelectiveProxyEnabled"
+    static let protocolKey = "happSelectiveProxyProtocol"
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+    static var usesSOCKS: Bool { UserDefaults.standard.string(forKey: protocolKey) == "socks5" }
+
+    // Only public AniLiberty metadata uses this isolated session. No cookies,
+    // account credentials, global network preferences or automatic direct failover.
+    static func configuration(socks: Bool) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        let port = NWEndpoint.Port(rawValue: socks ? 10808 : 10809)!
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: port)
+        var proxy = socks ? ProxyConfiguration(socksv5Proxy: endpoint)
+                          : ProxyConfiguration(httpCONNECTProxy: endpoint)
+        proxy.allowFailover = false
+        config.proxyConfigurations = [proxy]
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 15
+        return config
+    }
+}
+
+enum HappMetadataFallback {
+    static func canRetry(_ error: Error) -> Bool {
+        let code = error as NSError
+        if code.domain == "AniLiberty.HTTP" { return code.code == 404 || (500...599).contains(code.code) }
+        guard code.domain == NSURLErrorDomain else { return false }
+        return [URLError.timedOut, .cannotFindHost, .cannotConnectToHost,
+                .networkConnectionLost, .dnsLookupFailed, .notConnectedToInternet].contains(URLError.Code(rawValue: code.code))
+    }
+
+    static func isExplicitDenial(_ error: Error) -> Bool {
+        let code = error as NSError
+        if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable"].contains(code.domain) { return true }
+        return code.domain == "AniLiberty.HTTP" && [401, 403, 429, 451].contains(code.code)
+    }
+
+    static func load<T>(enabled: Bool, operation: (AniRequestRoute) async throws -> T) async throws -> (T, AniRequestRoute) {
+        do { return (try await operation(.system), .system) }
+        catch {
+            try Task.checkCancellation()
+            guard enabled, canRetry(error) else { throw error }
+            do { return (try await operation(.happ), .happ) }
+            catch {
+                try Task.checkCancellation()
+                let failure = error as NSError
+                // Keep actual server restrictions intact. Label the failed route
+                // without logging URLs, credentials or response bodies.
+                if isExplicitDenial(error) { throw error }
+                throw NSError(domain: "Happ.MetadataUnavailable", code: failure.code,
+                              userInfo: ["NSLocalizedDescription": "Резервный маршрут Happ не вернул данные релиза.",
+                                         "AniLibertyResponseType": failure.domain])
+            }
+        }
+    }
+}
+
 enum AniAPI {
     /// Quick search is fuzzy and limited. If it misses an exact title, also
     /// ask the documented paginated catalog search, without assuming the first hit is correct.
-    static func searchReleases(_ query: String) async throws -> [Release] {
+    static func searchReleases(_ query: String, route: AniRequestRoute = .system) async throws -> [Release] {
         let variants = releaseSearchQueries(query)
         guard let original = variants.first else { return [] }
         var results: [Release] = []
@@ -171,7 +246,7 @@ enum AniAPI {
         for variant in variants {
             do {
                 let quick: [Release] = try await fetch("/app/search/releases",
-                    query: [.init(name: "query", value: variant)])
+                    query: [.init(name: "query", value: variant)], route: route)
                 receivedResponse = true
                 results += quick.filter { ids.insert($0.id).inserted }
                 if results.contains(where: { titleSearchScore(query: original, names: $0.searchNames) == 10000 }) {
@@ -186,11 +261,12 @@ enum AniAPI {
         }
         do {
             let catalog: FavoritesPage = try await fetch("/anime/catalog/releases",
-                query: [.init(name: "f[search]", value: variants.last ?? original), .init(name: "limit", value: "30")])
+                query: [.init(name: "f[search]", value: variants.last ?? original), .init(name: "limit", value: "30")], route: route)
             receivedResponse = true
             results += catalog.data.filter { ids.insert($0.id).inserted }
         } catch {
             try Task.checkCancellation()
+            if HappMetadataFallback.isExplicitDenial(error) { throw error }
             lastError = error
         }
         if !receivedResponse, let lastError { throw lastError }
@@ -232,9 +308,25 @@ enum AniAPI {
         }
     }
 
-    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
-        let request = try makeRequest(path, query: query, fresh: fresh)
-        let (data, response) = try await URLSession.shared.data(for: request)
+    static func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], fresh: Bool = false,
+                                      route: AniRequestRoute = .system) async throws -> T {
+        var request = try makeRequest(path, query: query, fresh: fresh)
+        let data: Data
+        let response: URLResponse
+        switch route {
+        case .system:
+            (data, response) = try await URLSession.shared.data(for: request)
+        case .happ:
+            guard HappProxySettings.enabled,
+                  request.url?.host == "api.anilibria.app",
+                  path.hasPrefix("/anime/releases/") || path == "/app/search/releases" || path == "/anime/catalog/releases"
+            else { throw URLError(.unsupportedURL) }
+            request.timeoutInterval = 8
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let session = URLSession(configuration: HappProxySettings.configuration(socks: HappProxySettings.usesSOCKS))
+            defer { session.finishTasksAndInvalidate() }
+            (data, response) = try await session.data(for: request)
+        }
         try validateResponse(response, path: path)
         return try JSONDecoder().decode(T.self, from: data)
     }

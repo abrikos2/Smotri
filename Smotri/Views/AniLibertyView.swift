@@ -33,6 +33,7 @@ struct AniLibertyView: View {
     @State private var yummyItems: [YummyTitle] = []
     @State private var yummyError: String?
     @State private var showYummySettings = false
+    @State private var showNetworkSettings = false
     @State private var account = AniLibertyAccount.shared
     @State private var showAccount = false
     @State private var animeGoError = false
@@ -92,7 +93,12 @@ struct AniLibertyView: View {
                                 else { Task { await load() } }
                             } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
-                            Button { showYummySettings = true } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }.help("Настройки YummyAnime")
+                            Menu {
+                                Button("Настройки сети / Happ") { showNetworkSettings = true }
+                                Button("Настройки YummyAnime") { showYummySettings = true }
+                            } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Настройки")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
                                 Button("Вход AnimeGo") { if let url = URL(string: "https://animego.org/login") { openURL(url) } }
@@ -141,6 +147,7 @@ struct AniLibertyView: View {
             })
             .task(id: search) { await updateSearch() }
             .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
+            .sheet(isPresented: $showNetworkSettings) { HappNetworkSettingsView() }
             .sheet(isPresented: $showAccount) { AccountView(account: account) }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
@@ -393,5 +400,31 @@ private struct SearchFieldBounds: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
+    }
+}
+
+
+private struct HappNetworkSettingsView: View {
+    @AppStorage(HappProxySettings.enabledKey) private var enabled = false
+    @AppStorage(HappProxySettings.protocolKey) private var transport = "http"
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Сетевые настройки").font(.title2.bold())
+            Toggle("Резервный маршрут через Happ", isOn: $enabled)
+            Picker("Локальный прокси", selection: $transport) {
+                Text("HTTP · 127.0.0.1:10809").tag("http")
+                Text("SOCKS5 · 127.0.0.1:10808").tag("socks5")
+            }.disabled(!enabled)
+            Text("Сначала используется системное подключение. Happ запрашивается только для данных выбранного релиза AniLiberty при ошибке соединения, 404 или отсутствии точного соответствия. Явные ограничения сервиса сохраняются.")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Happ должен быть запущен с локальным прокси. Smotri не меняет системный VPN. Видео AVPlayer пока использует системное подключение.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(24).frame(width: 440)
     }
 }

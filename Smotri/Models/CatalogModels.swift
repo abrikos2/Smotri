@@ -81,6 +81,7 @@ struct CatalogEpisode: Identifiable, Equatable {
     // Browser-only entries are not native stream candidates. Retain their labels
     // so the UI can explain why a provider offers more players than AVPlayer.
     var webPlayerLabels: [String] = []
+    var metadataViaHapp: Bool = false
 }
 
 /// Merge only episodes from titles already established to be the same release.
@@ -93,7 +94,8 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
                                            opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
-                                           webPlayerLabels: Array(Set(current.webPlayerLabels + episode.webPlayerLabels)).sorted())
+                                           webPlayerLabels: Array(Set(current.webPlayerLabels + episode.webPlayerLabels)).sorted(),
+                                           metadataViaHapp: current.metadataViaHapp || episode.metadataViaHapp)
         } else {
             result.append(episode)
         }

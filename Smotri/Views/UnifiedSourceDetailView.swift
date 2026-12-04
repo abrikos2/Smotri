@@ -28,6 +28,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
     private(set) var discoveryDiagnostics: [String] = []
     private(set) var yummyWebsiteURL: URL?
+    private var allowHappDiscovery = true
 
     init(animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil,
          loadEpisodes: (@MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode])? = nil,
@@ -61,18 +62,28 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation)
     }
 
-    private func libertySearch(_ query: String) async throws -> [Release] {
-        do { return try await AniAPI.searchReleases(query) }
+    private func libertySearch(_ query: String, route: AniRequestRoute = .system) async throws -> [Release] {
+        do { return try await AniAPI.searchReleases(query, route: route) }
         catch {
             try Task.checkCancellation()
-            recordFailure("AniLiberty / поиск", error)
+            if HappMetadataFallback.isExplicitDenial(error) { allowHappDiscovery = false }
+            recordFailure(route == .happ ? "AniLiberty / Happ / поиск" : "AniLiberty / поиск", error)
             return []
         }
+    }
+
+    private func discoverViaHapp(_ query: String, matching: (Release) -> Bool) async throws -> Release? {
+        guard HappProxySettings.enabled, allowHappDiscovery else { return nil }
+        let candidates = try await libertySearch(query, route: .happ)
+        guard let release = uniqueMatch(candidates, where: matching) else { return nil }
+        discoveryDiagnostics.append("AniLiberty: соответствие найдено через Happ")
+        return release
     }
 
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
         sources = []
         discoveryDiagnostics = []
+        allowHappDiscovery = true
         yummyWebsiteURL = nil
         if case .yummy(let title) = source { yummyWebsiteURL = title.pageURL }
         var primaryError: Error?
@@ -89,6 +100,9 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }
         try Task.checkCancellation()
         sources = [(source, primary)]
+        if primary.contains(where: { $0.metadataViaHapp }) {
+            discoveryDiagnostics.append("AniLiberty: данные релиза получены через Happ")
+        }
         var liberty: Release?
         switch source {
         case .aniLiberty(let release):
@@ -102,7 +116,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                     candidates += try await libertySearch(english)
                 }
                 var seen = Set<Int>()
-                liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matches($0, title) })
+                let distinct = candidates.filter { seen.insert($0.id).inserted }
+                liberty = uniqueMatch(distinct, where: { matches($0, title) })
+                if liberty == nil, !distinct.contains(where: { matches($0, title) }) {
+                    liberty = try await discoverViaHapp(title.title, matching: { matches($0, title) })
+                }
             }
         case .yummy(let title):
             if let hintedLiberty, matchesYummy(hintedLiberty, title) { liberty = hintedLiberty }
@@ -117,12 +135,17 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                             if matchesYummy(detail, title) { candidates.append(detail) }
                         } catch {
                             try Task.checkCancellation()
+                            if HappMetadataFallback.isExplicitDenial(error) { allowHappDiscovery = false }
                             recordFailure("AniLiberty / поиск по alias", error)
                         }
                     }
                 }
                 var seen = Set<Int>()
-                liberty = uniqueMatch(candidates.filter { seen.insert($0.id).inserted }, where: { matchesYummy($0, title) })
+                let distinct = candidates.filter { seen.insert($0.id).inserted }
+                liberty = uniqueMatch(distinct, where: { matchesYummy($0, title) })
+                if liberty == nil, !distinct.contains(where: { matchesYummy($0, title) }) {
+                    liberty = try await discoverViaHapp(title.title, matching: { matchesYummy($0, title) })
+                }
             }
         }
         try Task.checkCancellation()
@@ -194,6 +217,9 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 let episodes = try await loadEpisodes(candidate)
                 try Task.checkCancellation()
                 sources.append((candidate, episodes))
+                if episodes.contains(where: { $0.metadataViaHapp }) {
+                    discoveryDiagnostics.append("AniLiberty: данные релиза получены через Happ")
+                }
                 merged = mergeCatalogEpisodes(primary: merged, additional: episodes)
                 if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
                     discoveryDiagnostics.append("AniLiberty: нет прямых вариантов в эпизодах")
@@ -523,7 +549,9 @@ final class PlaybackSession {
                 failedOptionIDs.remove(option.id)
                 optionFailures[option.id] = nil
                 error = nil
-                if option.id != preferred.id {
+                if option.providerID == .aniLiberty, selectedEpisode?.metadataViaHapp == true {
+                    playbackNotice = "Данные AniLiberty получены через Happ. Видео — системное подключение."
+                } else if option.id != preferred.id {
                     playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
                 }
                 return
