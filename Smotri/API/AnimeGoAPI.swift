@@ -248,7 +248,9 @@ enum KodikPlaybackAPI {
         guard let html = String(data: data, encoding: .utf8), !html.isEmpty else {
             throw NSError(domain: "Kodik.EmptyPlayerResponse", code: 10)
         }
-        let visible = html.replacingOccurrences(of: #"(?is)<[^>]+>"#, with: " ", options: .regularExpression)
+        let visible = html
+            .replacingOccurrences(of: #"(?is)<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"(?is)<[^>]+>"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)&nbsp;|&#160;"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .lowercased()
