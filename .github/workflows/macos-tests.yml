@@ -69,3 +69,17 @@ jobs:
           path: TestResults/
           if-no-files-found: warn
           retention-days: 7
+      - name: Inspect AnimeGo episode provider names
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json,urllib.request,urllib.parse,html.parser
+          class Parse(html.parser.HTMLParser):
+              def handle_starttag(self,t,attrs):
+                  a=dict(attrs)
+                  if a.get('data-player'):
+                      u=urllib.parse.urlsplit(a['data-player'])
+                      print('VOICE', t, a.get('data-translation-title'),a.get('data-provider-title'),u.hostname,u.path.split('/')[1:2])
+          q=urllib.request.Request('https://animego.me/player/3360',headers={'X-Requested-With':'XMLHttpRequest'})
+          Parse().feed(json.load(urllib.request.urlopen(q,timeout=10))['data']['content'])
+          PY
