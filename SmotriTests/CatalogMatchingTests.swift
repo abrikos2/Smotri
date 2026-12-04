@@ -298,6 +298,30 @@ private struct TestPlaybackProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func listsAdvertisedStudiosWithoutOfferingWebsitePlayback() async throws {
+        let media = try #require(URL(string: "https://example.test/video.m3u8"))
+        let page = try #require(URL(string: "https://animego.me/anime/test-42"))
+        let embed = try #require(URL(string: "https://example.test/embed"))
+        let native = PlaybackOption(id: "native", source: "AnimeGo", label: "JAM CLUB", location: .direct(media))
+        let web = PlaybackOption(id: "web", source: "AnimeGo", label: "AniDUB",
+            location: .website(.init(provider: .animeGo, pageURL: page, episode: 1,
+                                    studio: "AniDUB", player: "Kodik", embedURL: embed)))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [native, web])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil), prepare: { _, _, _, _ in })
+        await session.load()
+        await session.open(episode)
+        #expect(Set(session.voiceGroups.map(\.name)) == Set(["JAM CLUB", "AniDUB"]))
+        #expect(session.nativeOptions == [native])
+        let unavailable = try #require(session.voiceGroups.first { $0.name == "AniDUB" })
+        #expect(session.preferredOption(for: unavailable) == nil)
+        await session.select(web)
+        #expect(session.selectedOption == native)
+        #expect(session.embeddedURL == nil)
+        session.closePlayer()
+    }
+
     @Test func rejectsUnsupportedEmbeddedEpisode() async throws {
         let url = try #require(URL(string: "https://example.test/player"))
         let option = PlaybackOption(id: "option", source: "YummyAnime", label: "Тест", location: .embedded(url))
