@@ -8,11 +8,14 @@ struct LibraryNavigationBar: View {
         HStack(spacing: 4) {
             ForEach([LibraryPage.releases, .catalog, .favorites], id: \.self) { item in
                 Button { page = item; onSelect?(item) } label: {
-                    Label(item.rawValue, systemImage: item.icon)
-                        .font(.system(size: 14, weight: .bold))
+                    HStack(spacing: 8) {
+                        Image(systemName: item.icon).font(.system(size: 16, weight: .medium))
+                        Text(item.rawValue.uppercased()).font(.system(size: 12, weight: .medium)).tracking(1)
+                    }
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .frame(height: 38)
-                        .background(page == item ? Color.white.opacity(0.10) : .clear,
+                        .background(page == item ? Color(white: 0.30) : .clear,
                                     in: RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
@@ -29,6 +32,7 @@ struct FeaturedReleaseView: View {
     let openDetail: (Release) -> Void
     let open: (Release) -> Void
     @State private var selectedID: Int?
+    @State private var scrollID: Int?
 
     private var selected: Release { releases.first { $0.id == selectedID } ?? featured }
     private var selectedIndex: Int { releases.firstIndex { $0.id == selected.id } ?? 0 }
@@ -39,8 +43,7 @@ struct FeaturedReleaseView: View {
             HStack(spacing: 0) {
                 Button { move(-1) } label: { Image(systemName: "arrow.left").font(.system(size: 22)) }
                     .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex == 0)
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
+                ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(releases) { release in
                             AsyncImage(url: release.posterURL) { image in
@@ -54,44 +57,62 @@ struct FeaturedReleaseView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .contentShape(Rectangle())
                             .gesture(TapGesture(count: 2).onEnded { open(release) }
-                                .exclusively(before: TapGesture().onEnded { selectedID = release.id }))
+                                .exclusively(before: TapGesture().onEnded { select(release.id) }))
                             .accessibilityLabel(release.name.main)
                             .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { selectedID = release.id }
+                            .accessibilityAction { select(release.id) }
                             .id(release.id)
                         }
                     }
+                    .scrollTargetLayout()
                 }
-                    .scrollIndicators(.hidden)
-                    .onChange(of: selectedID) { _, id in
-                        if let id { withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) } }
+                .frame(height: posterSize.height)
+                .scrollIndicators(.hidden)
+                .scrollPosition(id: $scrollID, anchor: .leading)
+                .onAppear { select(selected.id, animated: false) }
+                .onChange(of: releases.map(\.id)) { _, ids in
+                    guard let first = ids.first else { return }
+                    select(ids.contains(selectedID ?? -1) ? selectedID ?? first : first, animated: false)
+                }
+                .onChange(of: scrollID) { _, id in
+                    // A manual horizontal scroll must never leave the active poster offscreen.
+                    if let id, let first = releases.firstIndex(where: { $0.id == id }) {
+                        let visibleCount = max(1, Int((viewport.width * 0.90) / posterSize.width))
+                        if selectedIndex < first || selectedIndex >= first + visibleCount {
+                            selectedID = id
+                        }
                     }
                 }
                 Button { move(1) } label: { Image(systemName: "arrow.right").font(.system(size: 22)) }
                     .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex + 1 >= releases.count)
             }
+            .padding(.horizontal, -min(44, SmotriTheme.sideInset(viewport.width)))
             VStack(alignment: .leading, spacing: 4) {
-                Text(selected.name.main).font(.system(size: 45, weight: .black)).lineLimit(1)
+                Text(selected.name.main).font(.system(size: 46, weight: .black)).lineLimit(1)
                 if let english = selected.name.english, !english.isEmpty {
                     Text(english).font(.system(size: 16))
                 }
+                if !selected.genreNames.isEmpty {
+                    Text(selected.genreNames.joined(separator: " | ")).font(.system(size: 14))
+                }
                 HStack(spacing: 4) {
                     BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
-                    if let episode = selected.episodes?.max(by: { $0.ordinal < $1.ordinal }) {
-                        Text(episodeDisplayTitle(episode.ordinal)).font(.system(size: 14, weight: .black))
+                    if let number = selected.latestEpisodeNumber {
+                        Text(episodeDisplayTitle(number)).font(.system(size: 14, weight: .black))
                             .padding(.horizontal, 12).frame(height: 36)
                             .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
                 .padding(.vertical, 8)
                 if let description = selected.description, !description.isEmpty {
-                    Text(description).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
+                    Text(description).font(.system(size: 16)).foregroundStyle(SmotriTheme.muted)
+                        .lineSpacing(5)
                         .lineLimit(3).frame(maxHeight: 75, alignment: .topLeading)
                 }
             }
             HStack(spacing: 4) {
-                Button("Смотреть") { open(selected) }.buttonStyle(LibrixButtonStyle())
-                Button("Релиз") { openDetail(selected) }.buttonStyle(LibrixButtonStyle())
+                Button { open(selected) } label: { Text("СМОТРЕТЬ").tracking(1) }.buttonStyle(LibrixButtonStyle())
+                Button { openDetail(selected) } label: { Text("РЕЛИЗ").tracking(1) }.buttonStyle(LibrixButtonStyle())
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,7 +127,19 @@ struct FeaturedReleaseView: View {
     private func move(_ step: Int) {
         let next = selectedIndex + step
         guard releases.indices.contains(next) else { return }
-        selectedID = releases[next].id
+        select(releases[next].id)
+    }
+
+    private func select(_ id: Int, animated: Bool = true) {
+        guard let index = releases.firstIndex(where: { $0.id == id }) else { return }
+        selectedID = id
+        let capacity = max(1, Int((viewport.width * 0.90) / posterSize.width))
+        let first = max(0, min(index - capacity / 2, releases.count - capacity))
+        if animated {
+            withAnimation(.easeInOut(duration: 0.25)) { scrollID = releases[first].id }
+        } else {
+            scrollID = releases[first].id
+        }
     }
 }
 

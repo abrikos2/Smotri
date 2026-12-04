@@ -51,6 +51,15 @@ struct UnifiedPlaybackModelTests {
         }
     }
 
+    @Test func latestReleaseMetadataDoesNotRequireFullEpisodeList() throws {
+        let json = #"{"id":42,"name":{"main":"Test"},"genres":[{"name":"Приключения"}],"latest_episode":{"ordinal":11,"name":"Ignored"}}"#
+        let release = try JSONDecoder().decode(Release.self, from: Data(json.utf8))
+        #expect(release.genreNames == ["Приключения"])
+        #expect(release.latestEpisodeNumber == 11)
+        #expect(release.episodes == nil)
+        #expect(episodeDisplayTitle(release.latestEpisodeNumber ?? 0) == "Серия 11")
+    }
+
     @Test func rejectsInvalidNativeStreamURL() throws {
         let json = #"{"id":"e","ordinal":1,"hls_480":"http://example.test/video.m3u8","hls_720":"https://example.test/video.m3u8"}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))

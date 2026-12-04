@@ -132,6 +132,20 @@ struct Release: Decodable, Identifiable {
     let poster: Poster?
     let description: String?
     let episodes: [Episode]?
+    struct Genre: Decodable { let name: String }
+    struct LatestEpisode: Decodable { let ordinal: Double? }
+    var genres: [Genre]? = nil
+    var latestEpisode: LatestEpisode? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, shikimori, name, year, poster, description, episodes, genres
+        case latestEpisode = "latest_episode"
+    }
+
+    var genreNames: [String] { genres?.map(\.name) ?? [] }
+    var latestEpisodeNumber: Double? {
+        latestEpisode?.ordinal ?? episodes?.map(\.ordinal).max()
+    }
 
     var posterURL: URL? {
         guard let path = poster?.src else { return nil }

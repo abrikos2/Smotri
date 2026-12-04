@@ -44,10 +44,6 @@ struct AniLibertyView: View {
     @State private var autoStart = false
     @State private var loading = false
     @State private var error: String?
-    @State private var olderPage = 0
-    @State private var loadingOlder = false
-    @State private var hasOlder = true
-    @State private var olderError: String?
 
     var body: some View {
         if case let .yummy(title, parent) = route {
@@ -74,9 +70,6 @@ struct AniLibertyView: View {
                         LibraryNavigationBar(page: $page) { item in
                             if item == .releases {
                                 search = ""
-                                olderPage = 0
-                                hasOlder = true
-                                olderError = nil
                                 Task { await load() }
                             }
                         }
@@ -91,15 +84,15 @@ struct AniLibertyView: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 38)
-                        .background(Color(white: 0.38), in: RoundedRectangle(cornerRadius: 4))
+                        .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
                         HStack(spacing: 0) {
-                            Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }.help("Обновить")
+                            Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise").foregroundStyle(.white) }.help("Обновить")
                             Button { page = .history } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
-                            Button { showYummySettings = true } label: { Image(systemName: "gearshape.fill") }.help("Настройки YummyAnime")
+                            Button { showYummySettings = true } label: { Image(systemName: "gearshape.fill").foregroundStyle(.white) }.help("Настройки YummyAnime")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
                                 Button("Вход AnimeGo") { if let url = URL(string: "https://animego.org/login") { openURL(url) } }
-                            } label: { Image(systemName: "person.crop.circle.fill").font(.system(size: 22)) }
+                            } label: { Image(systemName: "person.fill").font(.system(size: 20)).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }
                         .font(.system(size: 20))
@@ -107,6 +100,7 @@ struct AniLibertyView: View {
                     }
                     .frame(height: SmotriTheme.toolbarHeight)
                     .padding(.horizontal, SmotriTheme.sideInset(geometry.size.width))
+                    .padding(.top, 22)
                     switch page {
                     case .releases:
                         releaseWheel(viewport: geometry.size)
@@ -134,7 +128,7 @@ struct AniLibertyView: View {
 
     private func releaseWheel(viewport: CGSize) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 0) {
                 if loading && releases.isEmpty {
                     ProgressView("Загрузка релизов…")
                 } else if let error, releases.isEmpty {
@@ -148,40 +142,15 @@ struct AniLibertyView: View {
                         autoStart = true
                         route = .release($0)
                     }
-                    Button(loadingOlder ? "Загрузка…" : "Загрузить более старые релизы") {
-                        Task { await loadOlderReleases() }
-                    }
-                    .disabled(loadingOlder || !hasOlder)
-                    if let olderError { Text(olderError).foregroundStyle(.secondary) }
                 }
             }
             .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
             .padding(.vertical, 15)
-            .frame(maxWidth: .infinity, minHeight: max(0, viewport.height - SmotriTheme.toolbarHeight), alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: max(0, viewport.height - SmotriTheme.toolbarHeight - 22 - 30), alignment: .leading)
         }
+        .scrollIndicators(.hidden)
         .background(SmotriTheme.background)
         .task(id: yummy.revision) { await load() }
-    }
-
-    private func loadOlderReleases() async {
-        guard !loadingOlder, hasOlder else { return }
-        loadingOlder = true
-        olderError = nil
-        defer { loadingOlder = false }
-        do {
-            let result: FavoritesPage = try await AniAPI.fetch("/anime/catalog/releases", query: [
-                .init(name: "page", value: String(olderPage + 1)),
-                .init(name: "limit", value: "50"),
-                .init(name: "f[sorting]", value: "YEAR_DESC")
-            ])
-            guard page == .releases else { return }
-            let known = Set(releases.map(\.id))
-            releases.append(contentsOf: result.data.filter { !known.contains($0.id) })
-            olderPage = result.meta.pagination.currentPage
-            hasOlder = olderPage < result.meta.pagination.totalPages && !result.data.isEmpty
-        } catch {
-            olderError = "Не удалось загрузить дополнительные релизы."
-        }
     }
 
     private var catalog: some View {

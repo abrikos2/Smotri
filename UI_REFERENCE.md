@@ -23,3 +23,10 @@ The comparison is based on the original renderer source, not a live pixel diff. 
 - ReleaseFavorite.vue: compact star button retains the native category menu.
 - ReleasesSlider.vue: navigation arrows are siblings of the scrolling posters, rather than overlaying the viewport.
 - Episode names are no longer decoded from streaming sources or stored in CatalogEpisode; all episode labels derive from the number (including fractional specials). Native macOS build/UI verification remains pending.
+
+## Screenshot-based correction (4 December 2026)
+
+- Removed the older-release pagination control and its state/request from the Releases view; latest feed remains separate from catalogue search.
+- Carousel has an explicit height and leading scroll position, keeps selected poster visible, and uses the full 90% content width. Reduced vertical gaps, darkened search, matched uppercase navigation/actions and description line spacing.
+- Latest release chip uses the API's latest_episode.ordinal, with fallback to loaded episode list; genres come from release metadata.
+- Added explicit SmotriTests -> Smotri dependency to project.xcproj after xcodebuild reported both targets with no dependencies and could not resolve the Smotri module. Xcode verification still required.

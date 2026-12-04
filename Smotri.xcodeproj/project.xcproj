@@ -75,6 +75,7 @@
       "id": "A507CF9F30C203E500D276BC",
       "product": "Products/SmotriTests.xctest",
       "product-type": "bundle.unit-test",
+      "dependencies": [ "Smotri" ],
       "build-phases": [
         "compile-sources",
         "frameworks",
