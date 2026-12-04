@@ -269,6 +269,40 @@ enum HappProxySettings {
         return releases.count
     }
 
+    /// The generic search probe does not establish access to a specific release.
+    static func checkRelease(id: Int) async throws -> String {
+        try await probeRelease(id: id, enabled: enabled) { route in
+            try await AniAPI.fetch("/anime/releases/\(id)", fresh: true, route: route)
+        }
+    }
+
+    static func probeRelease(id: Int, enabled: Bool,
+                             fetch: (AniRequestRoute) async throws -> Release) async throws -> String {
+        guard id > 0 else { throw URLError(.badURL) }
+        let (detail, route) = try await HappMetadataFallback.load(enabled: enabled) { route in
+            let detail = try await fetch(route)
+            guard detail.id == id else {
+                throw NSError(domain: "AniLiberty.ReleaseIdentityMismatch", code: 1)
+            }
+            if let error = detail.availabilityError { throw error }
+            return detail
+        }
+        let episodes = detail.episodes ?? []
+        let variants = episodes.flatMap { $0.catalogEpisode.options }.count
+        let routeName = route == .system ? "системный" : "резервный прокси"
+        return "Релиз #\(id): HTTP 2xx · маршрут: \(routeName) · серий: \(episodes.count) · вариантов видео: \(variants). Видео не проверялось."
+    }
+
+    static func releaseProbeFailure(_ error: Error) -> String {
+        let failure = error as NSError
+        let direct = failure.userInfo["HappDirectFailure"] as? String
+        let proxy = failure.userInfo["HappProxyFailure"] as? String
+        if let direct, let proxy {
+            return "Системный: \(direct). Резервный: \(proxy). Данные релиза не получены."
+        }
+        return "Запрос релиза: \(failure.domain) (\(failure.code))."
+    }
+
     // Only public AniLiberty metadata uses this isolated session. No cookies,
     // account credentials, global network preferences or automatic direct failover.
     static func configuration(socks: Bool, standalone: Bool = false) -> URLSessionConfiguration {
@@ -321,7 +355,8 @@ enum HappMetadataFallback {
                 if isExplicitDenial(error) { throw error }
                 throw NSError(domain: "Happ.MetadataUnavailable", code: failure.code,
                               userInfo: ["NSLocalizedDescription": "Резервный прокси не вернул данные релиза.",
-                                         "AniLibertyResponseType": failure.domain,
+                                         "AniLibertyResponseType": failure.userInfo["AniLibertyResponseType"] as? String ?? failure.domain,
+                                         "HappProxyFailure": "\(failure.domain) (\(failure.code))",
                                          "AniLibertyPath": failure.userInfo["AniLibertyPath"] as? String ?? directFailure.userInfo["AniLibertyPath"] as? String ?? "release detail",
                                          "HappDirectFailure": "\(directFailure.domain) (\(directFailure.code))"])
             }

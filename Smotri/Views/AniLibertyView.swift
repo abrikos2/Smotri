@@ -409,6 +409,8 @@ private struct HappNetworkSettingsView: View {
     @AppStorage(HappProxySettings.protocolKey) private var transport = "http"
     @State private var checking = false
     @State private var connectionResult: String?
+    @State private var releaseID = ""
+    @State private var releaseResult: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -441,6 +443,27 @@ private struct HappNetworkSettingsView: View {
                 Text(connectionResult).font(.caption).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
+            HStack {
+                TextField("ID релиза AniLiberty", text: $releaseID)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(checking)
+                Button("Проверить релиз") {
+                    guard let id = Int(releaseID.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0 else { return }
+                    checking = true
+                    releaseResult = nil
+                    Task {
+                        defer { checking = false }
+                        do { releaseResult = try await HappProxySettings.checkRelease(id: id) }
+                        catch { releaseResult = HappProxySettings.releaseProbeFailure(error) }
+                    }
+                }
+                .disabled(checking || (Int(releaseID.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0) <= 0)
+            }
+            if let releaseResult {
+                Text(releaseResult).font(.caption).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text("Сначала используется системное подключение. Резервный прокси доступен для запросов каталогов и серий AniLiberty, AnimeGo, AniBoom, YummyAnime и CVH при сетевых ошибках или HTTP 404/5xx. Явные ограничения сервиса сохраняются.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -450,7 +473,8 @@ private struct HappNetworkSettingsView: View {
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
         .padding(24).frame(width: 440)
-        .onChange(of: enabled) { _, _ in connectionResult = nil }
-        .onChange(of: transport) { _, _ in connectionResult = nil }
+        .onChange(of: enabled) { _, _ in connectionResult = nil; releaseResult = nil }
+        .onChange(of: transport) { _, _ in connectionResult = nil; releaseResult = nil }
+        .onChange(of: releaseID) { _, _ in releaseResult = nil }
     }
 }

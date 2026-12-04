@@ -411,6 +411,34 @@ struct UnifiedPlaybackModelTests {
         #expect(report.contains("Маршрут AVPlayer: системный"))
     }
 
+    @Test func selectedReleaseProbeDoesNotMistakeSearchSuccessForReleaseAccess() async throws {
+        var calls: [AniRequestRoute] = []
+        do {
+            _ = try await HappProxySettings.probeRelease(id: 9265, enabled: true) { route in
+                calls.append(route)
+                throw NSError(domain: "AniLiberty.HTTP", code: 404)
+            }
+            Issue.record("Expected failure for this release")
+        } catch {
+            let report = HappProxySettings.releaseProbeFailure(error)
+            #expect(report.contains("Системный: AniLiberty.HTTP (404)"))
+            #expect(report.contains("Резервный: AniLiberty.HTTP (404)"))
+        }
+        #expect(calls == [.system, .happ])
+    }
+
+    @Test func selectedReleaseProbeUsesDirectRouteWhenAvailable() async throws {
+        let release = try JSONDecoder().decode(Release.self, from: Data(#"{"id":9265,"name":{"main":"Test"}}"#.utf8))
+        var calls: [AniRequestRoute] = []
+        let report = try await HappProxySettings.probeRelease(id: 9265, enabled: true) { route in
+            calls.append(route)
+            return release
+        }
+        #expect(calls == [.system])
+        #expect(report.contains("маршрут: системный"))
+        #expect(report.contains("серий: 0"))
+    }
+
     @Test func happFailurePreservesBothRouteCodes() async throws {
         do {
             let _: (Int, AniRequestRoute) = try await HappMetadataFallback.load(enabled: true) { route in
