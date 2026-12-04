@@ -26,7 +26,7 @@ func matchesYummy(_ release: Release, _ other: YummyTitle) -> Bool {
     let name = matchKey(release.name.main)
     let sameName = name.count >= 5 && name == matchKey(other.title)
     let sameYear = release.year != nil && release.year == other.year
-    if sameYear && sameName { return true }
+    if sameYear && (sameName || sharedCatalogName([release.name.main, release.name.english].compactMap { $0 }, other.catalogTitleNames)) { return true }
     // A second independent exact identifier can compensate for an absent year,
     // but never for conflicting years or known external IDs.
     if let alias = release.alias {
@@ -83,8 +83,44 @@ func uniqueMatch<T>(_ values: [T], where predicate: (T) -> Bool) -> T? {
 
 func matchesExternalTitles(_ go: AnimeGoTitle, _ yummy: YummyTitle) -> Bool {
     guard let year = go.year, year == yummy.year else { return false }
-    let key = matchKey(go.title)
-    return key.count >= 5 && key == matchKey(yummy.title)
+    return sharedCatalogName(go.searchNames, yummy.catalogTitleNames)
+}
+
+/// Exact catalog names, not slugs or fuzzy search scores, establish identity.
+func sharedCatalogName(_ first: [String], _ second: [String]) -> Bool {
+    let a = Set(first.map(matchKey).filter { $0.count >= 5 })
+    let b = Set(second.map(matchKey).filter { $0.count >= 5 })
+    return !a.isDisjoint(with: b)
+}
+
+/// Bound secondary lookups; preserve punctuation and season numbers.
+func catalogLookupNames(_ names: [String]) -> [String] {
+    var seen = Set<String>()
+    return Array(names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { $0.count >= 3 && $0.count <= 200 && seen.insert(matchKey($0)).inserted }.prefix(4))
+}
+
+/// Query every bounded alternate name, retaining distinct provider IDs.
+@MainActor
+func discoverCatalogCandidates<T: Identifiable>(
+    names: [String],
+    search: (String) async throws -> [T],
+    onError: (Error) -> Void
+) async throws -> [T] {
+    var result: [T] = []
+    var seen = Set<T.ID>()
+    for name in catalogLookupNames(names) {
+        try Task.checkCancellation()
+        do {
+            let values = try await search(name)
+            try Task.checkCancellation()
+            result += values.filter { seen.insert($0.id).inserted }
+        } catch {
+            try Task.checkCancellation()
+            onError(error)
+        }
+    }
+    return result
 }
 
 enum SearchSuggestion: Identifiable {

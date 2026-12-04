@@ -395,7 +395,10 @@ extension AnimeGoTitle {
 }
 
 extension YummyTitle {
-    var searchNames: [String] { [title, alias] }
+    var searchNames: [String] { catalogTitleNames + [alias] }
+    var catalogTitleNames: [String] {
+        [title, originalTitle, japanese].compactMap { $0 } + (otherTitles ?? [])
+    }
 }
 
 /// The in-app website fallback may only open a known YummyAnime release page.

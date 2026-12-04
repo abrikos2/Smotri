@@ -63,6 +63,28 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation + original)
     }
 
+    private func discoverAnimeGo(names: [String], matching: (AnimeGoTitle) -> Bool) async throws -> AnimeGoTitle? {
+        let candidates = try await discoverCatalogCandidates(names: names, search: searchAnimeGo) {
+            recordFailure("AnimeGo / поиск", $0)
+        }
+        let matches = candidates.filter(matching)
+        discoveryDiagnostics.append("AnimeGo: результатов \(candidates.count), подтверждённых соответствий \(matches.count)")
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private func discoverYummy(names: [String], matching: (YummyTitle) -> Bool) async throws -> YummyTitle? {
+        guard YummyAnime.shared.hasKey else {
+            discoveryDiagnostics.append("YummyAnime: поиск недоступен без ключа приложения")
+            return nil
+        }
+        let candidates = try await discoverCatalogCandidates(names: names, search: { try await YummyAnime.shared.search($0) }) {
+            recordFailure("YummyAnime / поиск", $0)
+        }
+        let matches = candidates.filter(matching)
+        discoveryDiagnostics.append("YummyAnime: результатов \(candidates.count), подтверждённых соответствий \(matches.count)")
+        return matches.count == 1 ? matches.first : nil
+    }
+
     private func libertySearch(_ query: String, route: AniRequestRoute = .system) async throws -> [Release] {
         do { return try await AniAPI.searchReleases(query, route: route) }
         catch {
@@ -141,8 +163,14 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 var candidates = try await libertySearch(title.title)
                 if candidates.filter({ matchesYummy($0, title) }).isEmpty {
                     try Task.checkCancellation()
-                    candidates += try await libertySearch(title.alias)
-                    if !candidates.contains(where: { matchesYummy($0, title) }) {
+                    for name in catalogLookupNames(title.catalogTitleNames).dropFirst() {
+                        if !allowHappDiscovery { break }
+                        candidates += try await libertySearch(name)
+                    }
+                    if !candidates.contains(where: { matchesYummy($0, title) }), allowHappDiscovery {
+                        candidates += try await libertySearch(title.alias)
+                    }
+                    if !candidates.contains(where: { matchesYummy($0, title) }), allowHappDiscovery {
                         do {
                             let detail = try await AniAPI.releaseByAlias(title.alias)
                             if matchesYummy(detail, title) { candidates.append(detail) }
@@ -164,63 +192,49 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         try Task.checkCancellation()
         if liberty == nil { discoveryDiagnostics.append("AniLiberty: точное соответствие релиза не найдено") }
         var additional: [CatalogPlaybackSource] = []
-        if let liberty {
-            if case .aniLiberty = source {} else { additional.append(.aniLiberty(liberty)) }
-            if case .animeGo = source {} else {
-                if let hintedAnimeGo, matches(liberty, hintedAnimeGo) {
-                    additional.append(.animeGo(hintedAnimeGo))
-                } else {
-                    var candidates = (try? await searchAnimeGo(liberty.name.english ?? liberty.name.main)) ?? []
-                    try Task.checkCancellation()
-                    if candidates.filter({ matches(liberty, $0) }).isEmpty,
-                       liberty.name.english != nil {
-                        candidates = (try? await searchAnimeGo(liberty.name.main)) ?? []
-                    }
-                    let found = candidates.filter { matches(liberty, $0) }
-                    if found.count == 1, let title = found.first { additional.append(.animeGo(title)) }
-                }
-            }
-            if case .yummy = source {} else if YummyAnime.shared.hasKey {
-                if let hintedYummy, matchesYummy(liberty, hintedYummy) {
-                    additional.append(.yummy(hintedYummy))
-                } else {
-                    let candidates: [YummyTitle]
-                    if let id = liberty.shikimori?.id {
-                        candidates = (try? await YummyAnime.shared.titles(shikimoriID: id)) ?? []
-                    } else {
-                        candidates = (try? await YummyAnime.shared.search(liberty.name.main)) ?? []
-                    }
-                    let found = candidates.filter { matchesYummy(liberty, $0) }
-                    if found.count == 1, let title = found.first { additional.append(.yummy(title)) }
-                }
-            }
-        }
-        // External sources can be matched directly if AniLiberty has no
-        // confirmed counterpart. Never require AniLiberty as a bridge.
+        // Each external catalogue is searched against the original selected
+        // title, never through an intermediary whose identity may be incomplete.
         switch source {
+        case .aniLiberty(let release):
+            if let hintedAnimeGo, matches(release, hintedAnimeGo) {
+                additional.append(.animeGo(hintedAnimeGo))
+            } else if let match = try await discoverAnimeGo(names: [release.name.main, release.name.english].compactMap { $0 },
+                                                             matching: { matches(release, $0) }) {
+                additional.append(.animeGo(match))
+            }
+            if let hintedYummy, matchesYummy(release, hintedYummy) {
+                additional.append(.yummy(hintedYummy))
+            } else if YummyAnime.shared.hasKey {
+                var byID: [YummyTitle] = []
+                if let id = release.shikimori?.id {
+                    do { byID = try await YummyAnime.shared.titles(shikimoriID: id) }
+                    catch { try Task.checkCancellation(); recordFailure("YummyAnime / внешний ID", error) }
+                }
+                if let match = uniqueMatch(byID, where: { matchesYummy(release, $0) }) {
+                    additional.append(.yummy(match))
+                } else if let match = try await discoverYummy(names: [release.name.main, release.name.english].compactMap { $0 },
+                                                               matching: { matchesYummy(release, $0) }) {
+                    additional.append(.yummy(match))
+                }
+            } else {
+                discoveryDiagnostics.append("YummyAnime: поиск недоступен без ключа приложения")
+            }
         case .yummy(let title):
-            if !additional.contains(where: { if case .animeGo = $0 { return true }; return false }) {
-                if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) {
-                    additional.append(.animeGo(hintedAnimeGo))
-                } else {
-                    let candidates = (try? await searchAnimeGo(title.title)) ?? []
-                    if let match = uniqueMatch(candidates, where: { matchesExternalTitles($0, title) }) {
-                        additional.append(.animeGo(match))
-                    }
-                }
+            if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) {
+                additional.append(.animeGo(hintedAnimeGo))
+            } else if let match = try await discoverAnimeGo(names: title.catalogTitleNames,
+                                                             matching: { matchesExternalTitles($0, title) }) {
+                additional.append(.animeGo(match))
             }
+            if let liberty { additional.append(.aniLiberty(liberty)) }
         case .animeGo(let title):
-            if YummyAnime.shared.hasKey, !additional.contains(where: { if case .yummy = $0 { return true }; return false }) {
-                if let hintedYummy, matchesExternalTitles(title, hintedYummy) {
-                    additional.append(.yummy(hintedYummy))
-                } else {
-                    let candidates = (try? await YummyAnime.shared.search(title.title)) ?? []
-                    if let match = uniqueMatch(candidates, where: { matchesExternalTitles(title, $0) }) {
-                        additional.append(.yummy(match))
-                    }
-                }
+            if let hintedYummy, matchesExternalTitles(title, hintedYummy) {
+                additional.append(.yummy(hintedYummy))
+            } else if let match = try await discoverYummy(names: title.searchNames,
+                                                           matching: { matchesExternalTitles(title, $0) }) {
+                additional.append(.yummy(match))
             }
-        case .aniLiberty: break
+            if let liberty { additional.append(.aniLiberty(liberty)) }
         }
         var merged = primary
         for candidate in additional {

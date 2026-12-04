@@ -17,6 +17,9 @@ struct YummyTitle: Decodable, Identifiable {
     let id: Int
     let alias: String
     let title: String
+    let originalTitle: String?
+    let otherTitles: [String]?
+    let japanese: String?
     let year: Int?
     let description: String?
     let poster: Poster?
@@ -25,6 +28,7 @@ struct YummyTitle: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id = "anime_id", alias = "anime_url", title, year, description, poster
         case remoteIDs = "remote_ids"
+        case originalTitle = "original_title", otherTitles = "other_titles", japanese
     }
     var posterURL: URL? { yummyHTTPSURL(poster?.medium ?? poster?.fullsize) }
     var pageURL: URL? {

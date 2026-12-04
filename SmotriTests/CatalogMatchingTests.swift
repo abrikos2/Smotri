@@ -34,6 +34,31 @@ struct CatalogMatchingTests {
         #expect(uniqueMatch([exact, exact], where: { matchesExternalTitles($0, yummy) }) == nil)
     }
 
+    @Test func externalMatchUsesOriginalAndAlternateNamesWithoutAniLiberty() throws {
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":42,"anime_url":"sample","title":"Русский перевод A","original_title":"Sample Original","other_titles":["Русский перевод B"],"year":2010}"#.utf8))
+        let exact = AnimeGoTitle(path: "/anime/test-1", title: "Русский перевод B", english: "Sample Original", year: 2010, posterURL: nil)
+        let sequel = AnimeGoTitle(path: "/anime/test-2", title: "Русский перевод B", english: "Sample Original", year: 2011, posterURL: nil)
+        let unknownYear = AnimeGoTitle(path: "/anime/test-3", title: "Русский перевод B", english: "Sample Original", year: nil, posterURL: nil)
+        #expect(matchesExternalTitles(exact, yummy))
+        #expect(!matchesExternalTitles(sequel, yummy))
+        #expect(!matchesExternalTitles(unknownYear, yummy))
+        #expect(yummy.searchNames.contains("Sample Original"))
+    }
+
+    @Test func alternateCatalogLookupsContinueAfterErrorAndDeduplicateIDs() async throws {
+        let item = AnimeGoTitle(path: "/anime/test-1", title: "Другой перевод", english: "Original", year: 2010, posterURL: nil)
+        var queries: [String] = []
+        var errors = 0
+        let results = try await discoverCatalogCandidates(names: ["Первое название", "Original", "Другой перевод", "original"], search: { name in
+            queries.append(name)
+            if name == "Первое название" { throw URLError(.timedOut) }
+            return [item]
+        }, onError: { _ in errors += 1 })
+        #expect(queries == ["Первое название", "Original", "Другой перевод"])
+        #expect(results.map(\.id) == [item.id])
+        #expect(errors == 1)
+    }
+
     @Test func matchesYummyOnlyByKnownShikimoriID() throws {
         let data = Data(#"{"anime_id":42,"anime_url":"sample","title":"Тайтл","year":2024,"remote_ids":{"shikimori_id":123}}"#.utf8)
         let yummy = try JSONDecoder().decode(YummyTitle.self, from: data)
