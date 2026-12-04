@@ -63,10 +63,18 @@ enum CatalogPlaybackAPI {
 
     static func unifiedOptions(for voices: [AnimeGoVoice], animeID: String, episode: Int, pageURL: URL?) -> [PlaybackOption] {
         voices.map { voice in
-            let location: PlaybackLocation = YummyVideo.isMedia(voice.embedURL) ? .direct(voice.embedURL) : voice.supportsNative
-                ? .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
-                : .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
-                                 studio: voice.name, player: voice.playerName, embedURL: voice.embedURL))
+            let location: PlaybackLocation
+            if YummyVideo.isMedia(voice.embedURL) {
+                location = .direct(voice.embedURL)
+            } else if voice.supportsNative {
+                location = .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
+            } else if normalizedPlayerName(voice.playerName) == "Kodik", KodikPlaybackAPI.supports(voice.embedURL),
+                      let pageURL, isAnimeGoProviderPage(pageURL) {
+                location = .deferred(PlaybackReference(resolver: .kodik, url: voice.embedURL, catalogPage: pageURL))
+            } else {
+                location = .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
+                                          studio: voice.name, player: voice.playerName, embedURL: voice.embedURL))
+            }
             return PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
                                   source: voice.source, label: voice.name, location: location,
                                   upstreamPlayer: voice.playerName, provider: .animeGo, studio: voice.name)
@@ -102,6 +110,8 @@ enum CatalogPlaybackAPI {
             case .animeGo:
                 let voice = AnimeGoVoice(name: option.label, embedURL: reference.url, source: option.source)
                 return .direct(try await AnimeGoAPI.stream(for: voice))
+            case .kodik:
+                return .direct(try await KodikPlaybackAPI.stream(for: reference))
             }
         }
     }
