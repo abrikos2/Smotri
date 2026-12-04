@@ -932,7 +932,7 @@ private struct UnifiedPlaybackView: View {
                         Button {
                             Task { await session.select(option) }
                         } label: {
-                            Label("\(group.name) · \(option.playerName) — веб", systemImage: "play.rectangle")
+                            Label("\(group.name) · \(option.playerName) — " + (option.engine == .providerEmbed ? "плеер" : "веб"), systemImage: "play.rectangle")
                         }
                         .disabled(session.loading || option.webReference?.canOpen != true)
                     }
@@ -982,7 +982,7 @@ private struct UnifiedPlaybackView: View {
             }
         }
         .sheet(item: Binding(get: { session.webSelection }, set: { session.webSelection = $0 })) { reference in
-            if let url = reference.pageURL, reference.canOpen {
+            if let url = reference.playablePageURL ?? reference.playableEmbedURL {
                 YummyProviderPageView(url: url, reference: reference)
             }
         }

@@ -270,6 +270,24 @@ struct UnifiedPlaybackModelTests {
         #expect(playbackCandidates(preferred: web, options: episode.options, failedIDs: [], allowOtherVoices: true).isEmpty)
     }
 
+    @Test func providerWebVariantKeepsActualAdvertisedEmbedWithoutInventingStream() throws {
+        let json = #"[{"video_id":1,"number":"6","iframe_url":"https://kodik.info/serial/example","data":{"dubbing":"AniDUB","player":"Kodik"}},{"video_id":2,"number":"6","iframe_url":"https://kodik.info.evil.test/serial/example","data":{"dubbing":"Studio","player":"Kodik"}}]"#
+        let videos = try JSONDecoder().decode([YummyVideo].self, from: Data(json.utf8))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/test-title"))
+        let episode = try #require(yummyCatalogEpisodes(videos, pageURL: page).first)
+        let known = try #require(episode.options.first { $0.studio == "AniDUB" })
+        let unknown = try #require(episode.options.first { $0.studio == "Studio" })
+        #expect(known.engine == .providerEmbed)
+        #expect(known.webReference?.playableEmbedURL == videos[0].url)
+        #expect(known.webReference?.episode == 6)
+        #expect(unknown.engine == .providerWebsite)
+        #expect(unknown.webReference?.playableEmbedURL == nil)
+        #expect(unknown.webReference?.embedURL == videos[1].url)
+        #expect(unknown.webReference?.playablePageURL == page)
+        #expect(!isKnownProviderEmbed(try #require(URL(string: "http://kodik.info/player"))))
+        #expect(!isKnownProviderEmbed(try #require(URL(string: "https://user@kodik.info/player"))))
+    }
+
     @Test func browserFallbackUsesOnlyProviderTitlePage() throws {
         let good = try JSONDecoder().decode(YummyTitle.self, from: Data(#"{"anime_id":1,"anime_url":"voshozhdenie-v-teni-2026-12-03","title":"Test"}"#.utf8))
         #expect(good.pageURL?.absoluteString == "https://old.yummyani.me/catalog/item/voshozhdenie-v-teni-2026-12-03")

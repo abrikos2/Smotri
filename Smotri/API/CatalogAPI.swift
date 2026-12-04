@@ -74,7 +74,7 @@ enum CatalogPlaybackAPI {
             let location: PlaybackLocation = voice.supportsNative
                 ? .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
                 : .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
-                                 studio: voice.name, player: voice.playerName))
+                                 studio: voice.name, player: voice.playerName, embedURL: voice.embedURL))
             return PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
                                   source: voice.source, label: voice.name, location: location,
                                   upstreamPlayer: voice.playerName, provider: .animeGo, studio: voice.name)

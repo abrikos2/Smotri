@@ -193,7 +193,7 @@ struct YummyVideo: Decodable, Identifiable {
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
                               location: .website(.init(provider: .yummy, pageURL: pageURL,
-                                                       episode: Double(episode), studio: studio, player: player)),
+                                                       episode: Double(episode), studio: studio, player: player, embedURL: url)),
                               upstreamPlayer: player, provider: .yummy, studio: studio)
     }
 }

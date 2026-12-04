@@ -15,15 +15,38 @@ struct ProviderWebReference: Equatable, Identifiable {
     let episode: Double
     let studio: String
     let player: String
+    // Keep the advertised player URL from the API, not a guessed media URL.
+    var embedURL: URL? = nil
     var id: String { "\(provider.rawValue)|\(pageURL?.path ?? "")|\(episode)|\(studio)|\(player)" }
-    var canOpen: Bool {
-        guard let pageURL else { return false }
+
+    var playablePageURL: URL? {
+        guard let pageURL else { return nil }
         switch provider {
-        case .yummy: return isYummyProviderPage(pageURL)
-        case .animeGo: return isAnimeGoProviderPage(pageURL)
-        default: return false
+        case .yummy: return isYummyProviderPage(pageURL) ? pageURL : nil
+        case .animeGo: return isAnimeGoProviderPage(pageURL) ? pageURL : nil
+        default: return nil
         }
     }
+
+    var playableEmbedURL: URL? {
+        guard provider == .animeGo || provider == .yummy,
+              let embedURL, isKnownProviderEmbed(embedURL) else { return nil }
+        return embedURL
+    }
+
+    var canOpen: Bool { playableEmbedURL != nil || playablePageURL != nil }
+}
+
+/// Only explicitly supported provider-owned web origins; an unfamiliar
+/// address remains metadata and can be opened via the verified catalogue page.
+/// Do not rewrite hosts, forge headers or extract private video endpoints.
+func isKnownProviderEmbed(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "https",
+          url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+          let host = url.host?.lowercased() else { return false }
+    return ["kodik.info", "kodik.biz", "video.sibnet.ru", "alloha.yani.tv",
+            "aniboom.one", "aniboom.tv"].contains(host)
+}
 }
 
 func isAnimeGoProviderPage(_ url: URL) -> Bool {
@@ -50,6 +73,7 @@ enum PlaybackEngine: Equatable {
     case directMedia
     case cvh
     case aniBoom
+    case providerEmbed
     case providerWebsite
 }
 
@@ -98,7 +122,7 @@ struct PlaybackOption: Identifiable, Equatable {
         case .direct: return .directMedia
         case .embedded: return .cvh
         case .deferred: return .aniBoom
-        case .website: return .providerWebsite
+        case .website(let reference): return reference.playableEmbedURL == nil ? .providerWebsite : .providerEmbed
         }
     }
 
