@@ -256,6 +256,23 @@ struct UnifiedPlaybackModelTests {
         #expect(bad.pageURL == nil)
     }
 
+    @Test func inAppProviderPageAcceptsOnlyKnownHTTPSReleasePages() throws {
+        for raw in ["https://old.yummyani.me/catalog/item/test-title", "https://old.yummyani.me:443/catalog/item/test-title?episode=1"] {
+            #expect(isYummyProviderPage(try #require(URL(string: raw))))
+        }
+        for raw in ["http://old.yummyani.me/catalog/item/test", "https://old.yummyani.me.example.test/catalog/item/test",
+                    "https://other.example.test/catalog/item/test", "https://old.yummyani.me:444/catalog/item/test",
+                    "https://user:pass@old.yummyani.me/catalog/item/test", "https://old.yummyani.me/catalog/item/test/other"] {
+            #expect(!isYummyProviderPage(try #require(URL(string: raw))))
+        }
+    }
+
+    @Test func cvhRestrictionSummaryIsNotHiddenByMissingAniLibertyRelease() {
+        let result = playbackFailureSummary(error: "CVH.RegionUnavailable (5)", diagnostics: ["AniLiberty.HTTP (404)"], webPlayers: ["Kodik"], hasWebsite: true)
+        #expect(result.contains("CVH"))
+        #expect(result.contains("региональном"))
+    }
+
     @Test func availabilitySummaryDistinguishesConfirmedRestrictionFrom404() {
         let missing = playbackFailureSummary(error: "AniLiberty.HTTP (404)", diagnostics: [], webPlayers: [], hasWebsite: false)
         #expect(missing.contains("может"))

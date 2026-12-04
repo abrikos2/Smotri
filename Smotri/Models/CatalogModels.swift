@@ -398,9 +398,22 @@ extension YummyTitle {
     var searchNames: [String] { [title, alias] }
 }
 
+/// The in-app website fallback may only open a known YummyAnime release page.
+func isYummyProviderPage(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "https",
+          url.host?.lowercased() == "old.yummyani.me",
+          url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+          url.path.range(of: #"^/catalog/item/[A-Za-z0-9][A-Za-z0-9_-]{0,249}$"#,
+                         options: .regularExpression) != nil else { return false }
+    return true
+}
+
 /// User-facing summary never asserts a region restriction from a generic 404.
 func playbackFailureSummary(error: String, diagnostics: [String], webPlayers: [String], hasWebsite: Bool) -> String {
     let details = ([error] + diagnostics).joined(separator: "\n")
+    if details.contains("CVH.RegionUnavailable") {
+        return "CVH сообщает о региональном ограничении. Другие плееры могут иметь отдельные условия доступности."
+    }
     if details.contains("AniLiberty.RegionUnavailable") {
         return "AniLiberty сообщает, что релиз недоступен в текущем регионе."
     }
