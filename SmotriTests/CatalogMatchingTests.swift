@@ -434,7 +434,59 @@ private final class HistoryLaunchProvider: PlaybackProviding {
 }
 
 @MainActor
+private final class ConcurrentVoiceProvider: PlaybackProviding {
+    let episode: CatalogEpisode
+    private(set) var active = 0
+    private(set) var peak = 0
+    private(set) var started: [String] = []
+    private(set) var cancelled: [String] = []
+
+    init(episode: CatalogEpisode) { self.episode = episode }
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] { [episode] }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] { episode.options }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
+        started.append(option.id)
+        active += 1
+        peak = max(peak, active)
+        defer { active -= 1 }
+        do {
+            try await Task.sleep(for: option.id == "fast" ? .milliseconds(20) : .milliseconds(500))
+        } catch {
+            cancelled.append(option.id)
+            throw error
+        }
+        guard option.id == "fast" else { throw URLError(.timedOut) }
+        return .direct(URL(string: "https://example.test/fast.m3u8")!)
+    }
+}
+
+@MainActor
 struct PlaybackSessionTests {
+    @Test func automaticPlaybackResolvesVoicesInParallelAndCancelsAfterSuccess() async throws {
+        let options = ["slow1", "slow2", "fast", "slow3", "slow4", "slow5"].map { id in
+            PlaybackOption(id: id, source: "AnimeGo", label: id,
+                           location: .deferred(PlaybackReference(resolver: .animeGo, url: URL(string: "https://aniboom.one/" + id)!)))
+        }
+        let episode = CatalogEpisode(id: "episode", number: 1, options: options)
+        let provider = ConcurrentVoiceProvider(episode: episode)
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        var prepared: [URL] = []
+        let session = PlaybackSession(source: .animeGo(title), provider: provider,
+                                      history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
+            prepared.append(url)
+        })
+        await session.load()
+        await session.open(episode)
+        #expect(provider.peak > 1)
+        #expect(provider.peak <= 4)
+        #expect(provider.active == 0)
+        #expect(session.selectedOption?.id == "fast")
+        #expect(prepared.count == 1)
+        #expect(session.error == nil)
+        #expect(provider.cancelled.allSatisfy { !session.failedOptionIDs.contains($0) })
+        session.closePlayer()
+    }
+
     @Test func animeGoSynopsisDoesNotLeakStimulusAttributesWithGreaterThanSigns() {
         let html = """
         <div class="entity">
