@@ -1,5 +1,7 @@
 import Foundation
 import Network
+import Observation
+import Security
 
 /// Source-specific identifiers are kept here while the player consumes one episode model.
 enum CatalogPlaybackSource {
@@ -423,6 +425,204 @@ enum CVHPlaybackAPI {
     }
 }
 
+/// Validate the actual server-provided form before sending credentials.
+struct AnimeGoLoginForm {
+    let csrf: String
+    let remember: Bool
+
+    static func parse(_ html: String) throws -> Self {
+        func matches(_ pattern: String, _ input: String) -> [[String]] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            return regex.matches(in: input, range: NSRange(input.startIndex..., in: input)).map { match in
+                (1..<match.numberOfRanges).map { index in
+                    Range(match.range(at: index), in: input).map { String(input[$0]) } ?? ""
+                }
+            }
+        }
+        func attributes(_ input: String) -> [String: String] {
+            var result: [String: String] = [:]
+            for pair in matches(#"(?is)(?:^|\s)([a-z_:][a-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))"#, input) {
+                result[pair[0].lowercased()] = pair.dropFirst().first(where: { !$0.isEmpty }) ?? ""
+            }
+            return result
+        }
+        let cleaned = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>"#, with: "", options: .regularExpression)
+        var forms: [Self] = []
+        for form in matches(#"(?is)<form\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>(.*?)</form\s*>"#, cleaned) {
+            let attrs = attributes(form[0])
+            guard attrs["method"]?.lowercased() == "post",
+                  let action = attrs["action"] ?? Optional("/login"),
+                  let url = URL(string: action, relativeTo: URL(string: "https://animego.me/login"))?.absoluteURL,
+                  isAnimeGoWebsiteOrigin(url), url.path == "/login", url.query == nil, url.fragment == nil else { continue }
+            let inputs = matches(#"(?is)<input\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>"#, form[1]).map { attributes($0[0]) }
+            guard inputs.contains(where: { $0["name"] == "_username" }),
+                  inputs.contains(where: { $0["name"] == "_password" && $0["type"]?.lowercased() == "password" }),
+                  let token = inputs.first(where: { $0["name"] == "_csrf_token" && $0["type"]?.lowercased() == "hidden" })?["value"],
+                  !token.isEmpty, token.count <= 4096 else { continue }
+            forms.append(Self(csrf: token, remember: inputs.contains(where: { $0["name"] == "_remember_me" })))
+        }
+        guard forms.count == 1, let form = forms.first else {
+            throw NSError(domain: "AnimeGo.LoginFormUnavailable", code: 1)
+        }
+        return form
+    }
+
+    func request(username: String, password: String) -> URLRequest {
+        var request = URLRequest(url: URL(string: "https://animego.me/login")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+        request.setValue("https://animego.me", forHTTPHeaderField: "Origin")
+        request.setValue("https://animego.me/login", forHTTPHeaderField: "Referer")
+        var fields = [("_csrf_token", csrf), ("_username", username), ("_password", password)]
+        if remember { fields.append(("_remember_me", "on")) }
+        let allowed = CharacterSet.alphanumerics.intersection(CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")).union(CharacterSet(charactersIn: "-._~"))
+        func encode(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+        request.httpBody = Data(fields.map { encode($0.0) + "=" + encode($0.1) }.joined(separator: "&").utf8)
+        return request
+    }
+}
+
+/// No redirect carrying a password or session may leave the canonical origin.
+private final class AnimeGoSessionRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard let url = request.url, url.scheme == "https", url.host == "animego.me",
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
+              ["GET", "HEAD"].contains(request.httpMethod ?? "GET") else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+}
+
+@MainActor @Observable
+final class AnimeGoAccount {
+    static let shared = AnimeGoAccount()
+    private static let keychainService = "Smotri.AnimeGo.Session"
+    private var session: URLSession
+    private(set) var hasSession = false
+    private(set) var revision = 0
+    private(set) var busy = false
+    private(set) var status = ""
+    private init() {
+        session = Self.makeSession()
+        if let cookie = Self.restoreCookie() {
+            session.configuration.httpCookieStorage?.setCookie(cookie)
+            hasSession = true
+            status = "Сессия восстановлена; доступ проверяется при запросах."
+        }
+    }
+
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = true
+        config.httpCookieAcceptPolicy = .always
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 25
+        return URLSession(configuration: config, delegate: AnimeGoSessionRedirects(), delegateQueue: nil)
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let url = request.url, isAnimeGoWebsiteOrigin(url) else { throw URLError(.badURL) }
+        return try await session.data(for: request)
+    }
+
+    func login(username: String, password: String) async {
+        guard !busy, !username.isEmpty, !password.isEmpty else { return }
+        busy = true
+        status = "Получение формы входа…"
+        defer { busy = false }
+        let fresh = Self.makeSession()
+        var adopted = false
+        defer { if !adopted { fresh.invalidateAndCancel() } }
+        do {
+            let url = URL(string: "https://animego.me/login")!
+            var request = URLRequest(url: url, timeoutInterval: 15)
+            request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+            let (body, response) = try await fresh.data(for: request)
+            let http = try Self.checked(response, data: body)
+            guard http.url?.path == "/login", let html = String(data: body, encoding: .utf8) else {
+                throw NSError(domain: "AnimeGo.LoginFormUnavailable", code: 2)
+            }
+            let form = try AnimeGoLoginForm.parse(html)
+            status = "Отправка формы входа…"
+            let (result, loginResponse) = try await fresh.data(for: form.request(username: username, password: password))
+            _ = try Self.checked(loginResponse, data: result)
+            try Task.checkCancellation()
+            guard let cookie = fresh.configuration.httpCookieStorage?.cookies(for: url)?.first(where: Self.validRememberCookie) else {
+                throw NSError(domain: "AnimeGo.LoginNotConfirmed", code: 1)
+            }
+            let previous = session
+            session = fresh
+            adopted = true
+            previous.invalidateAndCancel()
+            hasSession = true
+            revision += 1
+            status = Self.saveCookie(cookie) ? "Сессия получена и сохранена. Проверьте доступ к тайтлу."
+                : "Сессия получена, но Keychain недоступен. Вход сохранён только до закрытия приложения."
+        } catch {
+            status = "Вход не подтверждён: " + CatalogNetwork.diagnosticCode(error)
+        }
+    }
+
+    func logout() {
+        guard !busy else { return }
+        session.invalidateAndCancel()
+        session = Self.makeSession()
+        Self.deleteCookie()
+        hasSession = false
+        revision += 1
+        status = "Локальная сессия удалена."
+    }
+
+    private static func checked(_ response: URLResponse, data: Data) throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse, let url = http.url, isAnimeGoWebsiteOrigin(url) else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw CatalogNetwork.animeGoHTTPError("AnimeGo.LoginHTTP", response: http, data: data)
+        }
+        return http
+    }
+
+    private static func validRememberCookie(_ cookie: HTTPCookie) -> Bool {
+        cookie.name == "REMEMBERME" && ["animego.me", ".animego.me"].contains(cookie.domain.lowercased())
+            && cookie.path == "/" && !cookie.value.isEmpty && cookie.value != "deleted"
+            && cookie.expiresDate.map { $0 > Date() } == true
+    }
+
+    private struct StoredCookie: Codable { let value: String; let expires: Date }
+    private static var keychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keychainService, kSecAttrAccount as String: "REMEMBERME"]
+    }
+    private static func deleteCookie() { SecItemDelete(keychainQuery as CFDictionary) }
+    private static func saveCookie(_ cookie: HTTPCookie) -> Bool {
+        guard validRememberCookie(cookie), let expires = cookie.expiresDate,
+              let data = try? JSONEncoder().encode(StoredCookie(value: cookie.value, expires: expires)) else { return false }
+        deleteCookie()
+        var query = keychainQuery
+        query[kSecValueData as String] = data
+        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+    }
+    private static func restoreCookie() -> HTTPCookie? {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let stored = try? JSONDecoder().decode(StoredCookie.self, from: data),
+              stored.expires > Date(), !stored.value.isEmpty else { return nil }
+        return HTTPCookie(properties: [.name: "REMEMBERME", .value: stored.value, .domain: "animego.me",
+                                       .path: "/", .expires: stored.expires, .secure: "TRUE"])
+    }
+}
+
 enum CatalogNetwork {
     /// Keep a small allowlisted diagnostic, never cookies, tokens, response
     /// bodies, arbitrary header values or the request's query string.
@@ -453,7 +653,10 @@ enum CatalogNetwork {
     }
 
     static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await URLSession.shared.data(for: request)
+        if let url = request.url, isAnimeGoWebsiteOrigin(url) {
+            return try await AnimeGoAccount.shared.data(for: request)
+        }
+        return try await URLSession.shared.data(for: request)
     }
 }
 
@@ -548,7 +751,8 @@ enum AnimeGoSearch {
     static func description(for title: AnimeGoTitle,
                             fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String? {
         guard let url = title.pageURL, isAnimeGoProviderPage(url) else { throw URLError(.badURL) }
-        if fetch == nil, let cached = descriptions.value(for: url.path) { return cached }
+        let cacheKey = "\(AnimeGoAccount.shared.revision):" + url.path
+        if fetch == nil, let cached = descriptions.value(for: cacheKey) { return cached }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
         let (data, response): (Data, URLResponse)
@@ -562,7 +766,7 @@ enum AnimeGoSearch {
         guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
               let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
         guard let result = parseDescription(html) else { return nil }
-        if fetch == nil { descriptions.insert(result, for: url.path, ttl: 3600) }
+        if fetch == nil { descriptions.insert(result, for: cacheKey, ttl: 3600) }
         return result
     }
 
