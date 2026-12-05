@@ -250,6 +250,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var skipTimingsVerified = true
     var episodes: [CatalogEpisode] = []
     var selectedEpisodeID: String? = nil
+    var completedEpisodeIDs: Set<String> = []
+    var episodeProgress: [String: Double] = [:]
     var title: String = ""
     var posterURL: URL? = nil
     var notice: String? = nil
@@ -492,7 +494,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         }
                         Text("Список всех эпизодов релиза").font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
                         ScrollView {
-                            UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false) { episode in
+                            UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false,
+                                               completedIDs: completedEpisodeIDs, episodeProgress: episodeProgress) { episode in
                                 showsEpisodes = false; onEpisode?(episode); revealToolbar()
                             }
                         }
