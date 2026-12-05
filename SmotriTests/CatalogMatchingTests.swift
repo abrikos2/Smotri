@@ -97,6 +97,60 @@ struct CatalogMatchingTests {
         #expect(CatalogNetwork.animeGoNetworkHint(URLError(.timedOut)) != nil)
     }
 
+    @Test func animeGoSessionRestoresFromSettingsAndStaysSignedOutAfterLogout() throws {
+        let suite = "Smotri.AnimeGo.Session.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let expires = Date().addingTimeInterval(3600)
+        let cookie = try #require(HTTPCookie(properties: [
+            .name: "REMEMBERME", .value: "test-session", .domain: ".animego.me",
+            .path: "/", .expires: expires, .secure: "TRUE"
+        ]))
+        let store = AnimeGoSessionStore(defaults: defaults)
+        #expect(store.save(cookie))
+
+        let reopened = AnimeGoSessionStore(defaults: try #require(UserDefaults(suiteName: suite)))
+        let restored = reopened.restore {
+            Issue.record("Stored session should not read Keychain")
+            return nil
+        }
+        #expect(restored?.value == "test-session")
+        #expect(restored?.isSecure == true)
+
+        reopened.clear()
+        #expect(reopened.restore {
+            Issue.record("Logout must not restore a legacy Keychain item")
+            return nil
+        } == nil)
+    }
+
+    @Test func animeGoMigratesOnlyValidUnexpiredLegacySession() throws {
+        struct LegacyCookie: Encodable {
+            let value: String
+            let expires: Date
+        }
+        let suite = "Smotri.AnimeGo.LegacySession.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AnimeGoSessionStore(defaults: defaults)
+        let expired = try JSONEncoder().encode(LegacyCookie(value: "expired", expires: Date().addingTimeInterval(-3600)))
+        #expect(store.restore { expired } == nil)
+
+        let valid = try JSONEncoder().encode(LegacyCookie(value: "migrated", expires: Date().addingTimeInterval(3600)))
+        #expect(store.restore { valid }?.value == "migrated")
+        #expect(store.restore {
+            Issue.record("Migration should only read the legacy item once")
+            return nil
+        }?.value == "migrated")
+
+        let unrelated = try #require(HTTPCookie(properties: [
+            .name: "REMEMBERME", .value: "foreign-session", .domain: "example.test",
+            .path: "/", .expires: Date().addingTimeInterval(3600)
+        ]))
+        #expect(!store.save(unrelated))
+        #expect(store.restore { nil }?.value == "migrated")
+    }
+
     @Test func animeGoLoginFormUsesOnlyValidatedSameOriginEndpoint() throws {
         let html = """
         <form action="/login" method="POST">
@@ -181,7 +235,9 @@ struct CatalogMatchingTests {
     @Test func cvhAcceptsOnlyProviderIssuedMediaAndSuccessfulStatus() throws {
         let json = #"{"status":"STATUS_OK","sources":{"mpegHighUrl":"https://media.okcdn.ru/720.mp4","mpegFullHdUrl":"https://media.vkuser.net/1080.mp4"}}"#
         let video = try JSONDecoder().decode(CVHPlaybackAPI.Video.self, from: Data(json.utf8))
-        #expect(try CVHPlaybackAPI.mediaURL(in: video).path == "/1080.mp4")
+        let media = try CVHPlaybackAPI.nativeMedia(in: video)
+        #expect(media.url.path == "/1080.mp4")
+        #expect(media.alternateVideoURLs.map(\.path) == ["/1080.mp4", "/720.mp4"])
         let hls = #"{"status":"STATUS_OK","sources":{"hlsUrl":"https://media.okcdn.ru/master.m3u8","mpegHighUrl":"https://media.okcdn.ru/720.mp4"}}"#
         #expect(try CVHPlaybackAPI.mediaURL(in: JSONDecoder().decode(CVHPlaybackAPI.Video.self, from: Data(hls.utf8))).path == "/master.m3u8")
         for raw in [
@@ -675,7 +731,149 @@ private final class ConcurrentVoiceProvider: PlaybackProviding {
 }
 
 @MainActor
+private struct QualityPlaybackProvider: PlaybackProviding {
+    let episode: CatalogEpisode
+    let media: ResolvedNativeMedia
+
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] { [episode] }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] { episode.options }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation { .direct(media.url) }
+    func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia { media }
+}
+
+@MainActor
+private final class StagedVoiceProvider: PlaybackProviding {
+    let episode: CatalogEpisode
+    let cached: PlaybackOption
+    let incoming: PlaybackOption
+    private var gate: CheckedContinuation<Void, Never>?
+    private(set) var preloads = 0
+
+    init(episode: CatalogEpisode, cached: PlaybackOption, incoming: PlaybackOption) {
+        self.episode = episode
+        self.cached = cached
+        self.incoming = incoming
+    }
+
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] { [episode] }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        try await options(for: episode, source: source, publish: { _ in })
+    }
+    func cachedOptions(for episode: CatalogEpisode, source: CatalogPlaybackSource) -> [PlaybackOption]? { [cached] }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource,
+                 publish: ([PlaybackOption]) -> Void) async throws -> [PlaybackOption] {
+        preloads += 1
+        await withCheckedContinuation { gate = $0 }
+        publish([cached, incoming])
+        return [cached, incoming]
+    }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation { option.location }
+
+    func finish() {
+        gate?.resume()
+        gate = nil
+    }
+}
+
+@MainActor
 struct PlaybackSessionTests {
+    @Test func upcomingEpisodeRemainsVisibleAndCannotStartPlayback() async throws {
+        let future = Date().addingTimeInterval(86_400)
+        let date = future.ISO8601Format(.init(timeZoneSeparator: .colon, includingFractionalSeconds: true))
+        let json = """
+        {"id":63293,"name":"Hotaru no Yomeiri","russian":"Свадьба светлячков",
+        "status":"ongoing","episodes":12,"episodes_aired":9,"aired_on":"2026-10-09","next_episode_at":"\(date)"}
+        """
+        let schedule = try JSONDecoder().decode(ReleaseSchedule.self, from: Data(json.utf8))
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Свадьба светлячков",
+                                 english: nil, year: 2026, posterURL: nil)
+        #expect(schedule.matches(CatalogTitleMetadata(title)))
+        #expect(schedule.upcoming(9) == nil)
+        #expect(schedule.upcoming(10)?.date != nil)
+        #expect(schedule.upcoming(11)?.date == nil)
+        #expect(schedule.upcoming(10, at: future.addingTimeInterval(1)) == nil)
+
+        let episode = CatalogEpisode(id: "animego:42:episode:10", number: 10, options: [])
+        let session = PlaybackSession(source: .animeGo(title), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil))
+        defer { session.stop() }
+        await session.loadReleaseSchedule(knownID: nil, fetch: { schedule })
+        #expect(session.displayedEpisodes.map(\.id) == ["scheduled:10"])
+        await session.load()
+        #expect(session.displayedEpisodes == [episode])
+        #expect(session.playableEpisodes.isEmpty)
+        await session.open(episode)
+        #expect(!session.showingPlayer)
+    }
+
+    @Test func catalogPublishesEpisodesInProviderOrder() async throws {
+        let title = "Пример релиза"
+        let liberty = Release(id: 1, shikimori: nil, name: .init(main: title, english: nil), year: 2026,
+                              poster: nil, description: nil, episodes: nil)
+        let animeGo = AnimeGoTitle(path: "/anime/sample-42", title: title, english: nil, year: 2026, posterURL: nil)
+        let yummy = try JSONDecoder().decode(YummyTitle.self, from: Data(
+            #"{"anime_id":42,"anime_url":"sample-release","title":"Пример релиза","year":2026}"#.utf8))
+        var events: [String] = []
+        let provider = CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, loadEpisodes: { source in
+            let id = source.metadata.provider.rawValue
+            events.append("load " + id)
+            let option = PlaybackOption(id: id, source: id, label: id, location: .direct(URL(string: "https://example.test/stream.m3u8")!))
+            return [CatalogEpisode(id: id, number: 1, options: [option])]
+        }, searchAnimeGo: { _ in
+            Issue.record("Unexpected search when a matching title is already known")
+            return []
+        })
+        let episodes = try await provider.episodes(for: .aniLiberty(liberty)) { values in
+            if let last = values.first?.options.last { events.append("publish " + last.id) }
+        }
+        #expect(events == ["load AniLiberty", "publish AniLiberty", "load AnimeGo", "publish AnimeGo",
+                           "load YummyAnime", "publish YummyAnime"])
+        #expect(episodes.first?.id == "AniLiberty")
+        #expect(episodes.first?.options.count == 3)
+    }
+
+    @Test func cachedVoiceStartsAndNewVoiceAppearsWithoutReplacingPlayback() async throws {
+        let url = try #require(URL(string: "https://example.test/stream.m3u8"))
+        let cached = PlaybackOption(id: "cached", source: "AnimeGo", label: "AniDUB", location: .direct(url))
+        let incoming = PlaybackOption(id: "incoming", source: "YummyAnime", label: "SHIZA Project", location: .direct(url))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [])
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let provider = StagedVoiceProvider(episode: episode, cached: cached, incoming: incoming)
+        let session = PlaybackSession(source: .animeGo(title), provider: provider,
+                                      history: WatchHistory(defaults: nil), prepare: { _, _, _, _ in })
+        defer {
+            provider.finish()
+            session.stop()
+        }
+        await session.load()
+        for _ in 0..<100 where provider.preloads == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(provider.preloads == 1)
+        await session.open(episode)
+        #expect(session.selectedOption == cached)
+        #expect(session.options == [cached])
+        #expect(session.discoveringVoices)
+
+        provider.finish()
+        for _ in 0..<100 where session.discoveringVoices { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(session.options == [cached, incoming])
+        #expect(session.selectedOption == cached)
+    }
+
+    @Test func episodeKeepsSitesWhenAProviderLoadsVoicesSeparately() async throws {
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let animeGo = try await CatalogPlaybackAPI.animeGoEpisodes(for: title, fetchEpisodes: { [1, 2] })
+        let url = try #require(URL(string: "https://example.test/stream.m3u8"))
+        let native = PlaybackOption(id: "aniliberty:one", source: "AniLiberty", label: "1080p", location: .direct(url))
+        let alternate = PlaybackOption(id: "yummy:one", source: "YummyAnime", label: "AniDUB", location: .direct(url))
+        let releaseEpisode = CatalogEpisode(id: "primary", number: 1, options: [native, alternate])
+        let episodes = mergeCatalogEpisodes(primary: [releaseEpisode], additional: animeGo)
+
+        #expect(episodes.first?.playbackSites == [.aniLiberty, .animeGo, .yummy])
+        #expect(episodes.first?.options == [native, alternate])
+        #expect(episodes.last?.playbackSites == [.animeGo])
+        #expect(episodes.last?.options.isEmpty == true)
+    }
+
     @Test func animeGoRecoversFirstEpisodeFromIndependentCatalogueResponse() async throws {
         let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
         let url = try #require(URL(string: "https://aniboom.one/example"))
@@ -1129,11 +1327,39 @@ struct PlaybackSessionTests {
         #expect(throws: (any Error).self) { try KodikPlaybackAPI.parsePlayerPage(Data(foreign.utf8), embed: embed) }
     }
 
+    @Test func kodikSeasonRequiresAnExplicitEpisodeAndVerifiesAdvertisedEmbed() throws {
+        let season = try #require(URL(string: "https://kodikplayer.com/season/123/sample/720p?only_episode=true&only_season=true&episode=1"))
+        let episode = try #require(URL(string: "https://kodikplayer.com/seria/456/actual/720p"))
+        let html = """
+        <input value='https://kodikplayer.com/seria/456/actual/720p' readonly class='get_code_copy_input'>
+        """
+        #expect(KodikPlaybackAPI.supports(season, episode: 1))
+        #expect(!KodikPlaybackAPI.supports(season, episode: 2))
+        #expect(!KodikPlaybackAPI.supports(try #require(URL(string: season.absoluteString + "&episode=2"))))
+        let unrestricted = try #require(URL(string: "https://kodikplayer.com/season/123/sample/720p?episode=1"))
+        #expect(!KodikPlaybackAPI.supports(unrestricted))
+        #expect(try KodikPlaybackAPI.videoIdentityURL(in: html, embed: season) == episode)
+        let foreign = html.replacingOccurrences(of: "kodikplayer.com", with: "kodik.info")
+        #expect(throws: (any Error).self) { try KodikPlaybackAPI.videoIdentityURL(in: foreign, embed: season) }
+        let ambiguous = html + html.replacingOccurrences(of: "/456/", with: "/457/")
+        #expect(throws: (any Error).self) { try KodikPlaybackAPI.videoIdentityURL(in: ambiguous, embed: season) }
+
+        let json = #"{"video_id":9,"number":"1","iframe_url":"https://kodikplayer.com/season/123/sample/720p?only_episode=true&only_season=true&episode=1","data":{"dubbing":"SHIZA Project","player":"Плеер Kodik"}}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/example"))
+        #expect(video.unifiedOption(pageURL: page, episode: 1)?.engine == .kodik)
+        #expect(video.unifiedOption(pageURL: page, episode: 2)?.isNative == false)
+    }
+
     @Test func kodikMediaResponseSelectsHighestValidHLS() throws {
-        let data = Data(#"{"links":{"1080":[{"src":"https://evil.example/1080.m3u8"}],"720":[{"src":"//cloud.solodcdn.com/720.mp4:hls:manifest.m3u8"}],"360":[{"src":"https://cloud.kodik-storage.com/360.m3u8"}]}}"#.utf8)
+        let data = Data(#"{"links":{"1080":[{"src":"https://evil.example/1080.m3u8"}],"720":[{"src":"//cloud.solodcdn.com/720.mp4:hls:manifest.m3u8"}],"360":[{"src":"https://cloud.kodik-storage.com/s/m/opaque/360.m3u8"}]}}"#.utf8)
         let url = try KodikPlaybackAPI.mediaURL(from: data)
         #expect(url.host == "cloud.solodcdn.com")
         #expect(url.path.contains("720.mp4"))
+        let allQualities = try KodikPlaybackAPI.mediaURLs(from: data)
+        #expect(Set(allQualities.keys) == [360, 720])
+        #expect(allQualities[720] == url)
+        #expect(allQualities[360]?.path == "/s/m/opaque/360.m3u8")
         let bad = Data(#"{"links":{"720":[{"src":"https://solodcdn.com.evil.example/video.m3u8"}]}}"#.utf8)
         #expect(throws: (any Error).self) { try KodikPlaybackAPI.mediaURL(from: bad) }
         let none = Data(#"{"error":"unavailable"}"#.utf8)
@@ -1221,6 +1447,71 @@ struct PlaybackSessionTests {
 
 @MainActor
 struct PlaybackFallbackTests {
+    @Test func resolvedQualitiesSwitchStreamsAndRestoreAcrossSessions() async throws {
+        let suite = "Smotri.resolvedQuality.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let high = try #require(URL(string: "https://example.test/720.m3u8"))
+        let low = try #require(URL(string: "https://example.test/360.m3u8"))
+        let option = PlaybackOption(id: "kodik", source: "AnimeGo", label: "AniDUB", location: .direct(high),
+                                    upstreamPlayer: "Kodik")
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
+        let media = ResolvedNativeMedia(url: high, markers: nil, streamsByQuality: [720: high, 360: low])
+        let provider = QualityPlaybackProvider(episode: episode, media: media)
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        var played: [URL] = []
+        func makeSession() -> PlaybackSession {
+            PlaybackSession(source: .animeGo(title), provider: provider, history: WatchHistory(defaults: nil),
+                            voiceDefaults: defaults, prepare: { url, _, _, _ in played.append(url) })
+        }
+
+        let session = makeSession()
+        await session.load()
+        await session.open(episode)
+        defer { session.stop() }
+        #expect(session.mediaQualities.map(\.height) == [720, 360])
+        let choice = try #require(session.mediaQualities.last)
+        await session.selectMediaQuality(choice)
+        #expect(played == [high, low])
+        #expect(session.selectedMediaQuality == choice)
+
+        let reopened = makeSession()
+        await reopened.load()
+        await reopened.open(episode)
+        defer { reopened.stop() }
+        #expect(reopened.selectedMediaQuality == choice)
+        #expect(played == [high, low, low])
+    }
+
+    @Test func selectedPlayerAndQualityAreRestoredForTheSameStudio() async throws {
+        let suite = "Smotri.qualityPreference.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = try #require(URL(string: "https://example.test/stream.m3u8"))
+        let high = PlaybackOption(id: "high", source: "AnimeGo", label: "AniDUB", location: .direct(url),
+                                  upstreamPlayer: "AniBoom", quality: 1080)
+        let low = PlaybackOption(id: "low", source: "AnimeGo", label: "AniDUB", location: .direct(url),
+                                 upstreamPlayer: "Kodik", quality: 480)
+        let one = CatalogEpisode(id: "one", number: 1, options: [high, low])
+        let two = CatalogEpisode(id: "two", number: 2, options: [high, low])
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let session = PlaybackSession(source: .animeGo(title), provider: TestPlaybackProvider(episode: one),
+                                      history: WatchHistory(defaults: nil), voiceDefaults: defaults, prepare: { _, _, _, _ in })
+        await session.load()
+        await session.open(one)
+        #expect(session.selectedOption == high)
+        await session.select(low, exact: true)
+        #expect(session.selectedOption == low)
+        session.stop()
+
+        let reopened = PlaybackSession(source: .animeGo(title), provider: TestPlaybackProvider(episode: two),
+                                       history: WatchHistory(defaults: nil), voiceDefaults: defaults, prepare: { _, _, _, _ in })
+        await reopened.load()
+        await reopened.open(two)
+        #expect(reopened.selectedOption == low)
+        reopened.stop()
+    }
+
     @Test func manualStudioPreferenceSurvivesEpisodeAndSessionChange() async throws {
         let suite = "Smotri.voicePreference.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

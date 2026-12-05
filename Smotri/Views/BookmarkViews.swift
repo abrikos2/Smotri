@@ -41,6 +41,8 @@ struct BookmarkMenu: View {
 struct UniversalTitleHeader: View {
     let content: TitlePresentation
     var bookmark: BookmarkTitle? = nil
+    var releaseStatus: ReleaseStatus? = nil
+    var schedule: ReleaseSchedule? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -63,6 +65,19 @@ struct UniversalTitleHeader: View {
                         if let year = content.year {
                             Text(String(year)).font(.system(size: 14)).padding(.horizontal, 12).frame(height: 36)
                                 .background(Color(white: 0.26), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                    if let releaseStatus {
+                        Text(releaseStatus.label).font(.subheadline.weight(.semibold))
+                        if releaseStatus == .ongoing || releaseStatus == .anons {
+                            if let number = schedule?.nextEpisodeNumber(),
+                               let upcoming = schedule?.upcoming(Double(number)), upcoming.date != nil {
+                                Text("Серия \(number) · \(upcoming.label)")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            } else if releaseStatus == .ongoing {
+                                Text("Дата следующей серии неизвестна")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }

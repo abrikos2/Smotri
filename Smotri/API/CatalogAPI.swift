@@ -45,7 +45,8 @@ enum CatalogPlaybackAPI {
             try Task.checkCancellation()
             if !numbers.isEmpty {
                 return numbers.map { number in
-                    CatalogEpisode(id: "animego:\(id):episode:\(number)", number: Double(number), options: [])
+                    CatalogEpisode(id: "animego:\(id):episode:\(number)", number: Double(number), options: [],
+                                   listedProviders: [.animeGo])
                 }
             }
         } catch {
@@ -116,7 +117,7 @@ enum CatalogPlaybackAPI {
                 location = .direct(voice.embedURL)
             } else if voice.supportsNative {
                 location = .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL, catalogPage: pageURL))
-            } else if normalizedPlayerName(voice.playerName) == "Kodik", KodikPlaybackAPI.supports(voice.embedURL),
+            } else if normalizedPlayerName(voice.playerName) == "Kodik", KodikPlaybackAPI.supports(voice.embedURL, episode: episode),
                       let pageURL, isAnimeGoProviderPage(pageURL) {
                 location = .deferred(PlaybackReference(resolver: .kodik, url: voice.embedURL, catalogPage: pageURL))
             } else {
@@ -218,6 +219,10 @@ enum CVHPlaybackAPI {
 
     /// Use only media links explicitly returned by the provider.
     static func mediaURL(in video: Video) throws -> URL {
+        try nativeMedia(in: video).url
+    }
+
+    static func nativeMedia(in video: Video) throws -> ResolvedNativeMedia {
         guard video.status == "STATUS_OK" else { throw NSError(domain: "CVH.Video.Unavailable", code: 3) }
         guard let sources = video.sources else { throw NSError(domain: "CVH.Video.MissingMedia", code: 4) }
         let candidates = [sources.hlsUrl, sources.mpegFullHdUrl, sources.mpegHighUrl,
@@ -225,17 +230,24 @@ enum CVHPlaybackAPI {
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !candidates.isEmpty else { throw NSError(domain: "CVH.Video.MissingMedia", code: 4) }
-        for raw in candidates {
+        let streams = candidates.compactMap { raw -> URL? in
             guard let stream = URL(string: raw), stream.scheme?.lowercased() == "https",
                   stream.user == nil, stream.password == nil, stream.port == nil || stream.port == 443,
                   let host = stream.host?.lowercased(),
-                  ["vkuser.net", "okcdn.ru"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { continue }
+                  ["vkuser.net", "okcdn.ru"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return nil }
             return stream
         }
-        throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5)
+        guard let best = streams.first else { throw NSError(domain: "CVH.Video.UnsupportedStreamHost", code: 5) }
+        return ResolvedNativeMedia(url: best, markers: nil,
+                                   alternateVideoURLs: streams.filter { $0.absoluteString != sources.hlsUrl },
+                                   inspectAdaptiveQualities: best.absoluteString == sources.hlsUrl)
     }
 
     static func stream(for embedURL: URL) async throws -> URL {
+        try await media(for: embedURL).url
+    }
+
+    static func media(for embedURL: URL) async throws -> ResolvedNativeMedia {
         // Do not reuse sockets or cached responses from a previous network path.
         // Keep the system's network and proxy configuration untouched.
         let session = freshSession()
@@ -264,7 +276,7 @@ enum CVHPlaybackAPI {
         videoURL?.queryItems = [.init(name: "vt", value: token)]
         guard let endpoint = videoURL?.url else { throw URLError(.badURL) }
         let video: Video = try await request(endpoint, referer: embedURL, session: session)
-        return try mediaURL(in: video)
+        return try nativeMedia(in: video)
     }
 
     private static func loadPlaylist(anime: String, episode: Int, embedURL: URL, session: URLSession, discoveryOnly: Bool = false) async throws -> Playlist {
@@ -378,8 +390,8 @@ enum CVHPlaybackAPI {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
-        config.timeoutIntervalForRequest = discoveryOnly ? 6 : 20
-        config.timeoutIntervalForResource = discoveryOnly ? 8 : 35
+        config.timeoutIntervalForRequest = discoveryOnly ? 6 : 10
+        config.timeoutIntervalForResource = discoveryOnly ? 8 : 18
         return URLSession(configuration: config)
     }
 
@@ -414,7 +426,7 @@ enum CVHPlaybackAPI {
     }
 
     private static func request<T: Decodable>(_ url: URL, referer: URL, session: URLSession, discoveryOnly: Bool = false) async throws -> T {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: discoveryOnly ? 6 : 20)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: discoveryOnly ? 6 : 10)
         request.setValue("https://ru.yummyani.me", forHTTPHeaderField: "Origin")
         request.setValue(referer.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -499,10 +511,64 @@ private final class AnimeGoSessionRedirects: NSObject, URLSessionTaskDelegate, @
     }
 }
 
+struct AnimeGoSessionStore {
+    private struct StoredCookie: Codable {
+        let value: String
+        let expires: Date
+
+        var cookie: HTTPCookie? {
+            guard expires > Date(), !value.isEmpty, value != "deleted" else { return nil }
+            return HTTPCookie(properties: [.name: "REMEMBERME", .value: value, .domain: "animego.me",
+                                          .path: "/", .expires: expires, .secure: "TRUE"])
+        }
+    }
+
+    private static let key = "account.animego.session.v2"
+    private static let migratedKey = "account.animego.session.v2.migrated"
+    let defaults: UserDefaults
+
+    static func accepts(_ cookie: HTTPCookie) -> Bool {
+        cookie.name == "REMEMBERME" && ["animego.me", ".animego.me"].contains(cookie.domain.lowercased())
+            && cookie.path == "/" && !cookie.value.isEmpty && cookie.value != "deleted"
+            && cookie.expiresDate.map { $0 > Date() } == true
+    }
+
+    func save(_ cookie: HTTPCookie) -> Bool {
+        guard Self.accepts(cookie), let expires = cookie.expiresDate,
+              let data = try? JSONEncoder().encode(StoredCookie(value: cookie.value, expires: expires)) else { return false }
+        defaults.set(data, forKey: Self.key)
+        defaults.set(true, forKey: Self.migratedKey)
+        return true
+    }
+
+    func restore(legacy: () -> Data?) -> HTTPCookie? {
+        if let data = defaults.data(forKey: Self.key) {
+            guard let cookie = decode(data) else {
+                clear()
+                return nil
+            }
+            return cookie
+        }
+        guard !defaults.bool(forKey: Self.migratedKey), let data = legacy(), let cookie = decode(data) else { return nil }
+        return save(cookie) ? cookie : nil
+    }
+
+    func clear() {
+        // An older Keychain item must not sign the user back in after logout.
+        defaults.set(true, forKey: Self.migratedKey)
+        defaults.removeObject(forKey: Self.key)
+    }
+
+    private func decode(_ data: Data) -> HTTPCookie? {
+        (try? JSONDecoder().decode(StoredCookie.self, from: data))?.cookie
+    }
+}
+
 @MainActor @Observable
 final class AnimeGoAccount {
     static let shared = AnimeGoAccount()
     private static let keychainService = "Smotri.AnimeGo.Session"
+    private let sessionStore = AnimeGoSessionStore(defaults: .standard)
     private var session: URLSession
     private(set) var hasSession = false
     private(set) var revision = 0
@@ -510,7 +576,7 @@ final class AnimeGoAccount {
     private(set) var status = ""
     private init() {
         session = Self.makeSession()
-        if let cookie = Self.restoreCookie() {
+        if let cookie = sessionStore.restore(legacy: { Self.readLegacySession() }) {
             session.configuration.httpCookieStorage?.setCookie(cookie)
             hasSession = true
             status = "Сессия восстановлена; доступ проверяется при запросах."
@@ -566,7 +632,7 @@ final class AnimeGoAccount {
             let (result, loginResponse) = try await fresh.data(for: form.request(username: username, password: password))
             _ = try Self.checked(loginResponse, data: result, stage: "AnimeGo.LoginSubmitHTTP")
             try Task.checkCancellation()
-            guard let cookie = fresh.configuration.httpCookieStorage?.cookies(for: url)?.first(where: Self.validRememberCookie) else {
+            guard let cookie = fresh.configuration.httpCookieStorage?.cookies(for: url)?.first(where: AnimeGoSessionStore.accepts) else {
                 throw NSError(domain: "AnimeGo.LoginNotConfirmed", code: 1)
             }
             let previous = session
@@ -575,8 +641,8 @@ final class AnimeGoAccount {
             previous.invalidateAndCancel()
             hasSession = true
             revision += 1
-            status = Self.saveCookie(cookie) ? "Сессия получена и сохранена. Проверьте доступ к тайтлу."
-                : "Сессия получена, но Keychain недоступен. Вход сохранён только до закрытия приложения."
+            status = sessionStore.save(cookie) ? "Сессия сохранена. Проверьте доступ к тайтлу."
+                : "Не удалось сохранить сессию. Вход действует до закрытия приложения."
         } catch {
             let formStage = status == "Получение формы входа…"
             status = (formStage ? "Не удалось открыть форму входа. Пароль не отправлялся." : "Не удалось войти в AnimeGO.") + "\n" + (CatalogNetwork.animeGoNetworkHint(error) ?? CatalogNetwork.diagnosticCode(error))
@@ -587,7 +653,8 @@ final class AnimeGoAccount {
         guard !busy else { return }
         session.invalidateAndCancel()
         session = Self.makeSession()
-        Self.deleteCookie()
+        sessionStore.clear()
+        Self.cleanUpLegacySession()
         hasSession = false
         revision += 1
         status = "Локальная сессия удалена."
@@ -603,36 +670,39 @@ final class AnimeGoAccount {
         return http
     }
 
-    private static func validRememberCookie(_ cookie: HTTPCookie) -> Bool {
-        cookie.name == "REMEMBERME" && ["animego.me", ".animego.me"].contains(cookie.domain.lowercased())
-            && cookie.path == "/" && !cookie.value.isEmpty && cookie.value != "deleted"
-            && cookie.expiresDate.map { $0 > Date() } == true
-    }
-
-    private struct StoredCookie: Codable { let value: String; let expires: Date }
-    private static var keychainQuery: [String: Any] {
+    private static var legacyKeychainQuery: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: keychainService, kSecAttrAccount as String: "REMEMBERME"]
     }
-    private static func deleteCookie() { SecItemDelete(keychainQuery as CFDictionary) }
-    private static func saveCookie(_ cookie: HTTPCookie) -> Bool {
-        guard validRememberCookie(cookie), let expires = cookie.expiresDate,
-              let data = try? JSONEncoder().encode(StoredCookie(value: cookie.value, expires: expires)) else { return false }
-        deleteCookie()
-        var query = keychainQuery
-        query[kSecValueData as String] = data
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+
+    private static func readLegacySession() -> Data? {
+        withNoninteractiveLegacyKeychain {
+            var query = legacyKeychainQuery
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
+            return item as? Data
+        }
     }
-    private static func restoreCookie() -> HTTPCookie? {
-        var query = keychainQuery
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let stored = try? JSONDecoder().decode(StoredCookie.self, from: data),
-              stored.expires > Date(), !stored.value.isEmpty else { return nil }
-        return HTTPCookie(properties: [.name: "REMEMBERME", .value: stored.value, .domain: "animego.me",
-                                       .path: "/", .expires: stored.expires, .secure: "TRUE"])
+
+    private static func cleanUpLegacySession() {
+        let _: OSStatus? = withNoninteractiveLegacyKeychain {
+            SecItemDelete(legacyKeychainQuery as CFDictionary)
+        }
+    }
+
+    private static func withNoninteractiveLegacyKeychain<Result>(_ action: () -> Result?) -> Result? {
+        // A temporary build may not have access to the old file-based item.
+        var interactionAllowed = DarwinBoolean(false)
+        guard SecKeychainGetUserInteractionAllowed(&interactionAllowed) == errSecSuccess else { return nil }
+        if interactionAllowed.boolValue {
+            guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
+        }
+        defer {
+            if interactionAllowed.boolValue { SecKeychainSetUserInteractionAllowed(true) }
+        }
+        return action()
     }
 }
 

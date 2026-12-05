@@ -206,6 +206,9 @@ struct PlaybackSegment: Equatable, Sendable {
 struct ResolvedNativeMedia: Sendable {
     let url: URL
     let markers: PlaybackSkipMarkers?
+    var streamsByQuality: [Int: URL] = [:]
+    var alternateVideoURLs: [URL] = []
+    var inspectAdaptiveQualities = false
 }
 
 struct PlaybackSkipMarkers: Equatable, Decodable, Sendable {
@@ -261,6 +264,14 @@ struct CatalogEpisode: Identifiable, Equatable {
     var displayTitle: String { episodeDisplayTitle(number) }
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
+    var listedProviders: Set<PlaybackProviderID> = []
+
+    var playbackSites: [PlaybackProviderID] {
+        let playable = options.filter { $0.isNative || $0.webReference?.canOpen == true }
+        return listedProviders.union(playable.map(\.providerID)).filter { $0 != .other }
+            .sorted { $0.priority < $1.priority }
+    }
+
     // Both capabilities are represented by the same options array.
     var webPlayerLabels: [String] {
         Array(Set(options.compactMap { $0.webReference == nil ? nil : $0.label })).sorted()
@@ -276,7 +287,8 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             var knownIDs = Set(current.options.map(\.id))
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
-                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending)
+                                           opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
+                                           listedProviders: current.listedProviders.union(episode.listedProviders))
         } else {
             result.append(episode)
         }
@@ -371,6 +383,7 @@ struct Release: Decodable, Identifiable {
     struct ReleaseType: Decodable { let value: String?; let description: String? }
     var type: ReleaseType? = nil
     var alias: String? = nil
+    var isOngoing: Bool? = nil
     var isBlockedByGeo: Bool? = nil
     var isBlockedByCopyrights: Bool? = nil
 
@@ -391,6 +404,7 @@ struct Release: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, shikimori, name, year, poster, description, episodes, genres, type, alias
         case latestEpisode = "latest_episode"
+        case isOngoing = "is_ongoing"
         case isBlockedByGeo = "is_blocked_by_geo"
         case isBlockedByCopyrights = "is_blocked_by_copyrights"
     }
@@ -563,10 +577,16 @@ struct PlaybackVoiceGroup: Identifiable {
 
 func orderedPlaybackOptions(_ options: [PlaybackOption]) -> [PlaybackOption] {
     var ids = Set<String>()
-    return options.filter { ids.insert($0.id).inserted }.enumerated().sorted { lhs, rhs in
+    let unique = options.filter { ids.insert($0.id).inserted }
+    var voiceOrder: [String: Int] = [:]
+    for (index, option) in unique.enumerated() where voiceOrder[option.voiceKey] == nil {
+        voiceOrder[option.voiceKey] = index
+    }
+    return unique.enumerated().sorted { lhs, rhs in
         let a = lhs.element, b = rhs.element
         if a.providerID.priority != b.providerID.priority { return a.providerID.priority < b.providerID.priority }
-        if a.voiceKey == b.voiceKey, a.quality != b.quality { return (a.quality ?? 0) > (b.quality ?? 0) }
+        if a.voiceKey != b.voiceKey { return voiceOrder[a.voiceKey, default: 0] < voiceOrder[b.voiceKey, default: 0] }
+        if a.quality != b.quality { return (a.quality ?? 0) > (b.quality ?? 0) }
         return lhs.offset < rhs.offset
     }.map(\.element)
 }

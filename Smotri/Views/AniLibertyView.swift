@@ -432,10 +432,10 @@ private struct AnimeGoNativeLoginSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Аккаунт AnimeGO").font(.title2.bold())
             if account.hasSession {
-                Label("Сессия приложения сохранена", systemImage: "person.crop.circle.badge.checkmark")
+                Label("Вы вошли в AnimeGo", systemImage: "person.crop.circle.badge.checkmark")
                 Text("Доступ к отдельным тайтлам проверяется сервером при запросах.").font(.caption)
             } else {
-                Text("Вход через форму animego.me. Пароль не сохраняется.")
+                Text("Вход через форму animego.me. Сессия сохраняется в приложении.")
                     .foregroundStyle(.secondary)
                 TextField("Логин или электронная почта", text: $username)
                     .textFieldStyle(.roundedBorder)

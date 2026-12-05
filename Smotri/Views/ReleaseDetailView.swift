@@ -4,6 +4,7 @@ import AVKit
 struct UnifiedEpisodeList: View {
     let episodes: [CatalogEpisode]
     let selectedID: String?
+    var upcomingEpisodes: [Double: UpcomingEpisode] = [:]
     var requireOptions = false
     var showHeading = true
     var completedIDs: Set<String> = []
@@ -48,20 +49,17 @@ struct UnifiedEpisodeList: View {
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(visible) { episode in
+                        let upcoming = upcomingEpisodes[episode.number]
                         Button { open(episode) } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(episode.displayTitle).font(.system(size: 14, weight: .medium))
-                                    HStack(spacing: 4) {
-                                        let qualities = Array(Set(episode.options.compactMap(\.quality))).sorted(by: >)
-                                        ForEach(qualities, id: \.self) { quality in
-                                            Text("\(quality)p").font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        if qualities.isEmpty {
-                                            Text(!episode.options.isEmpty && !episode.options.contains(where: { $0.isNative }) ? "Веб" : "Авто")
-                                                .font(.caption).foregroundStyle(.secondary)
-                                        }
+                                    if let upcoming {
+                                        Text(upcoming.label).font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        Text(episodeSources(episode))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                                 Spacer()
@@ -73,11 +71,12 @@ struct UnifiedEpisodeList: View {
                                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                                 if episode.id == selectedID { Image(systemName: "waveform").foregroundStyle(SmotriTheme.accent) }
-                                Image(systemName: "play.fill").font(.system(size: 18))
+                                Image(systemName: upcoming == nil ? "play.fill" : "clock").font(.system(size: 18))
                                     .frame(width: 40)
                             }
                             .padding(.horizontal, 16)
-                            .frame(height: 64)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 64)
                             .background(episode.id == selectedID ? .white.opacity(0.09) : .clear)
                             .overlay(alignment: .bottomLeading) {
                                 if completedIDs.contains(episode.id) || episodeProgress[episode.id] != nil {
@@ -93,7 +92,7 @@ struct UnifiedEpisodeList: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(requireOptions && episode.options.isEmpty)
+                        .disabled(upcoming != nil || (requireOptions && episode.options.isEmpty))
                         Divider().overlay(.white.opacity(0.05))
                     }
                 }
@@ -101,6 +100,21 @@ struct UnifiedEpisodeList: View {
             }
         }
     }
+
+    private func episodeSources(_ episode: CatalogEpisode) -> String {
+        let sites = episode.playbackSites.map { site in
+            let options = episode.options.filter { $0.providerID == site }
+            let qualities = Set(options.compactMap(\.quality)).sorted(by: >)
+            if !qualities.isEmpty {
+                return site.rawValue + " " + qualities.map { "\($0)p" }.joined(separator: "/")
+            }
+            if options.contains(where: \.isNative) { return site.rawValue + " Авто" }
+            if options.contains(where: { $0.webReference?.canOpen == true }) { return site.rawValue + " Веб" }
+            return site.rawValue
+        }
+        return sites.isEmpty ? "Видео недоступно" : sites.joined(separator: " · ")
+    }
+
 }
 
 /// All entry points share PlaybackSession; this wrapper only owns franchise navigation.

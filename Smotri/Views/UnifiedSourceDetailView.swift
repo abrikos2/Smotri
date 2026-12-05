@@ -7,6 +7,10 @@ import Observation
 protocol PlaybackProviding {
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode]
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
+    func episodes(for source: CatalogPlaybackSource, publish: ([CatalogEpisode]) -> Void) async throws -> [CatalogEpisode]
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource,
+                 publish: ([PlaybackOption]) -> Void) async throws -> [PlaybackOption]
+    func cachedOptions(for episode: CatalogEpisode, source: CatalogPlaybackSource) -> [PlaybackOption]?
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
     func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia
     var discoveryDiagnostics: [String] { get }
@@ -14,6 +18,17 @@ protocol PlaybackProviding {
 }
 
 extension PlaybackProviding {
+    func episodes(for source: CatalogPlaybackSource, publish: ([CatalogEpisode]) -> Void) async throws -> [CatalogEpisode] {
+        try await episodes(for: source)
+    }
+
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource,
+                 publish: ([PlaybackOption]) -> Void) async throws -> [PlaybackOption] {
+        try await options(for: episode, source: source)
+    }
+
+    func cachedOptions(for episode: CatalogEpisode, source: CatalogPlaybackSource) -> [PlaybackOption]? { nil }
+
     func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia {
         guard case .direct(let url) = try await resolve(option) else { throw URLError(.unsupportedURL) }
         return ResolvedNativeMedia(url: url, markers: option.skipMarkers)
@@ -83,7 +98,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
     private struct EpisodeKey: Hashable {
         let title: CacheKey
-        let episodeID: String
+        let sourceID: String
         let number: Double
     }
     private struct Snapshot {
@@ -92,7 +107,13 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         let diagnostics: [String]
     }
     private static var titles = PlaybackMetadataCache<CacheKey, Snapshot>(capacity: 24)
-    private static var voices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
+    private static var animeGoVoices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
+    private static var cvhVoices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
+
+    private static func removeVoiceCache(for key: CacheKey) {
+        animeGoVoices.remove { $0.title == key }
+        cvhVoices.remove { $0.title == key }
+    }
     private var activeKey: CacheKey?
     private var hadDiscoveryFailure = false
     private var hadExplicitDenial = false
@@ -108,7 +129,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     func invalidateCache() {
         guard let key = activeKey else { return }
         Self.titles.remove { $0 == key }
-        Self.voices.remove { $0.title == key }
+        Self.removeVoiceCache(for: key)
         sources = []
         activeKey = nil
     }
@@ -130,7 +151,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             hadExplicitDenial = true
             if let key = activeKey {
                 Self.titles.remove { $0 == key }
-                Self.voices.remove { $0.title == key }
+                Self.removeVoiceCache(for: key)
             }
         }
         let code = error as NSError
@@ -206,7 +227,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }
     }
 
-    func episodes(for requestedSource: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        try await episodes(for: source, publish: { _ in })
+    }
+
+    func episodes(for requestedSource: CatalogPlaybackSource,
+                  publish: ([CatalogEpisode]) -> Void) async throws -> [CatalogEpisode] {
         let key = cacheKey(requestedSource)
         if case .aniLiberty(let release) = requestedSource, let error = release.availabilityError {
             activeKey = key
@@ -221,7 +247,6 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             discoveryDiagnostics = cached.diagnostics
             return cached.episodes
         }
-        Self.voices.remove { $0.title == key }
         sources = []
         discoveryDiagnostics = []
         allowLibertySearch = true
@@ -240,19 +265,38 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             }
         }
         var primaryError: Error?
-        let primary: [CatalogEpisode]
-        do {
-            primary = try await loadEpisodes(source)
-        } catch {
-            primaryError = error; primary = []
-            if case .aniLiberty(let release) = source {
-                recordFailure("AniLiberty #\(release.id) / серии", error)
-            } else {
-                recordFailure(source.metadata.provider.rawValue + " / серии", error)
+        var merged: [CatalogEpisode] = []
+        func load(_ candidate: CatalogPlaybackSource) async throws {
+            try Task.checkCancellation()
+            do {
+                let episodes = try await loadEpisodes(candidate)
+                try Task.checkCancellation()
+                sources.append((candidate, episodes))
+                let primary = sources.first { $0.source.metadata.provider == requestedSource.metadata.provider }?.episodes ?? []
+                let combined = sources.reduce(primary) { result, entry in
+                    entry.source.metadata.provider == requestedSource.metadata.provider
+                        ? result : mergeCatalogEpisodes(primary: result, additional: entry.episodes)
+                }
+                if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
+                    discoveryDiagnostics.append("AniLiberty: нет прямых вариантов в эпизодах")
+                }
+                // An AnimeGo episode can add voices even when its episode row
+                // has no options or the same number already exists.
+                if !combined.isEmpty && !episodes.isEmpty { publish(combined) }
+                merged = combined
+            } catch {
+                try Task.checkCancellation()
+                let label: String
+                switch candidate {
+                case .aniLiberty(let release): label = "AniLiberty #\(release.id)"
+                case .animeGo: label = "AnimeGo"
+                case .yummy: label = "YummyAnime"
+                }
+                if candidate.metadata.provider == requestedSource.metadata.provider { primaryError = error }
+                recordFailure(label + " / серии", error)
             }
         }
-        try Task.checkCancellation()
-        sources = [(source, primary)]
+
         var liberty: Release?
         switch source {
         case .aniLiberty(let release):
@@ -261,7 +305,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             if let hintedLiberty, matches(hintedLiberty, title) { liberty = hintedLiberty }
             else {
                 var candidates = try await libertySearch(title.title)
-                if let english = title.english, candidates.filter({ matches($0, title) }).isEmpty {
+                if allowLibertySearch, let english = title.english, !candidates.contains(where: { matches($0, title) }) {
                     try Task.checkCancellation()
                     candidates += try await libertySearch(english)
                 }
@@ -300,19 +344,34 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }
         try Task.checkCancellation()
         if liberty == nil { discoveryDiagnostics.append("AniLiberty: точное соответствие релиза не найдено") }
-        var additional: [CatalogPlaybackSource] = []
-        // Each external catalogue is searched against the original selected
-        // title, never through an intermediary whose identity may be incomplete.
+        if let liberty { try await load(.aniLiberty(liberty)) }
+
+        // Match against the selected title to keep seasons separate.
         switch source {
         case .aniLiberty(let release):
-            if let hintedAnimeGo, matches(release, hintedAnimeGo) {
-                additional.append(.animeGo(hintedAnimeGo))
-            } else if let match = try await discoverAnimeGo(names: [release.name.main, release.name.english].compactMap { $0 },
-                                                             matching: { matches(release, $0) }) {
-                additional.append(.animeGo(match))
+            let animeGo: AnimeGoTitle?
+            if let hintedAnimeGo, matches(release, hintedAnimeGo) { animeGo = hintedAnimeGo }
+            else {
+                animeGo = try await discoverAnimeGo(names: [release.name.main, release.name.english].compactMap { $0 },
+                                                     matching: { matches(release, $0) })
             }
+            if let animeGo { try await load(.animeGo(animeGo)) }
+        case .animeGo:
+            try await load(source)
+        case .yummy(let title):
+            let animeGo: AnimeGoTitle?
+            if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) { animeGo = hintedAnimeGo }
+            else {
+                animeGo = try await discoverAnimeGo(names: title.catalogTitleNames,
+                                                     matching: { matchesExternalTitles($0, title) })
+            }
+            if let animeGo { try await load(.animeGo(animeGo)) }
+        }
+
+        switch source {
+        case .aniLiberty(let release):
             if let hintedYummy, matchesYummy(release, hintedYummy) {
-                additional.append(.yummy(hintedYummy))
+                try await load(.yummy(hintedYummy))
             } else if YummyAnime.shared.hasKey {
                 var byID: [YummyTitle] = []
                 if let id = release.shikimori?.id {
@@ -320,52 +379,23 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                     catch { try Task.checkCancellation(); recordFailure("YummyAnime / внешний ID", error) }
                 }
                 if let match = uniqueMatch(byID, where: { matchesYummy(release, $0) }) {
-                    additional.append(.yummy(match))
+                    try await load(.yummy(match))
                 } else if let match = try await discoverYummy(names: [release.name.main, release.name.english].compactMap { $0 },
                                                                matching: { matchesYummy(release, $0) }) {
-                    additional.append(.yummy(match))
+                    try await load(.yummy(match))
                 }
             } else {
                 discoveryDiagnostics.append("YummyAnime: поиск недоступен без ключа приложения")
             }
-        case .yummy(let title):
-            if let hintedAnimeGo, matchesExternalTitles(hintedAnimeGo, title) {
-                additional.append(.animeGo(hintedAnimeGo))
-            } else if let match = try await discoverAnimeGo(names: title.catalogTitleNames,
-                                                             matching: { matchesExternalTitles($0, title) }) {
-                additional.append(.animeGo(match))
-            }
-            if let liberty { additional.append(.aniLiberty(liberty)) }
         case .animeGo(let title):
             if let hintedYummy, matchesExternalTitles(title, hintedYummy) {
-                additional.append(.yummy(hintedYummy))
+                try await load(.yummy(hintedYummy))
             } else if let match = try await discoverYummy(names: title.searchNames,
                                                            matching: { matchesExternalTitles(title, $0) }) {
-                additional.append(.yummy(match))
+                try await load(.yummy(match))
             }
-            if let liberty { additional.append(.aniLiberty(liberty)) }
-        }
-        var merged = primary
-        for candidate in additional {
-            try Task.checkCancellation()
-            do {
-                let episodes = try await loadEpisodes(candidate)
-                try Task.checkCancellation()
-                sources.append((candidate, episodes))
-                merged = mergeCatalogEpisodes(primary: merged, additional: episodes)
-                if case .aniLiberty = candidate, !episodes.contains(where: { !$0.options.isEmpty }) {
-                    discoveryDiagnostics.append("AniLiberty: нет прямых вариантов в эпизодах")
-                }
-            } catch {
-                try Task.checkCancellation()
-                let label: String
-                switch candidate {
-                case .aniLiberty(let release): label = "AniLiberty #\(release.id)"
-                case .animeGo: label = "AnimeGo"
-                case .yummy: label = "YummyAnime"
-                }
-                recordFailure(label + " / серии", error)
-            }
+        case .yummy:
+            try await load(source)
         }
         if merged.isEmpty, let primaryError { throw primaryError }
         try Task.checkCancellation()
@@ -377,54 +407,82 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         return merged
     }
 
-    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+    func cachedOptions(for episode: CatalogEpisode, source: CatalogPlaybackSource) -> [PlaybackOption]? {
         let key = cacheKey(source)
-        let episodeKey = EpisodeKey(title: key, episodeID: episode.id, number: episode.number)
-        if useSharedCache, activeKey == key, !hadExplicitDenial,
-           let cached = Self.voices.value(for: episodeKey) { return cached }
+        guard useSharedCache, activeKey == key, !hadExplicitDenial else { return nil }
+        var result: [PlaybackOption] = []
+        if let animeGo = sources.first(where: { $0.source.metadata.provider == .animeGo }),
+           animeGo.episodes.contains(where: { $0.number == episode.number }) {
+            let episodeKey = EpisodeKey(title: key, sourceID: animeGo.source.metadata.providerID, number: episode.number)
+            result += Self.animeGoVoices.value(for: episodeKey) ?? []
+        }
+        if let yummy = sources.first(where: { $0.source.metadata.provider == .yummy }) {
+            let episodeKey = EpisodeKey(title: key, sourceID: yummy.source.metadata.providerID, number: episode.number)
+            result += Self.cvhVoices.value(for: episodeKey) ?? []
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
+        try await options(for: episode, source: source, publish: { _ in })
+    }
+
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource,
+                 publish: ([PlaybackOption]) -> Void) async throws -> [PlaybackOption] {
+        let key = cacheKey(source)
         var result = episode.options
         var lastError: Error?
         let candidates = sources.isEmpty ? [(source: source, episodes: [episode])] : sources
-        // CVH uses only Yummy episode references, not AnimeGo's result.
-        // Discover the two providers concurrently instead of adding their network delays.
-        let siblings = candidates.filter { candidate in
-            if case .yummy = candidate.source { return true }
-            return false
-        }.flatMap { $0.episodes }
-        async let cvhOptions = CVHPlaybackAPI.additionalVoices(episode.options, episode: episode.number, siblings: siblings)
-        for candidate in candidates {
-            guard candidate.source.metadata.provider == .animeGo else { continue }
-            guard let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else {
-                discoveryDiagnostics.append("AnimeGo / серия \(episode.number): номер не подтверждён списком серий источника")
-                continue
-            }
+        let yummy = candidates.first { $0.source.metadata.provider == .yummy }
+        let siblings = yummy?.episodes ?? []
+        let animeGo = candidates.first { $0.source.metadata.provider == .animeGo }
+        let matched = animeGo?.episodes.first { $0.number == episode.number }
+        let cacheAllowed = useSharedCache && activeKey == key && !hadExplicitDenial
+        if let animeGo, let matched {
+            let episodeKey = EpisodeKey(title: key, sourceID: animeGo.source.metadata.providerID, number: episode.number)
             do {
-                let variants = try await CatalogPlaybackAPI.options(for: matchedEpisode, source: candidate.source)
-                try Task.checkCancellation()
-                let nativeCount = variants.filter(\.isNative).count
-                discoveryDiagnostics.append("\(candidate.source.metadata.provider.rawValue) / серия \(episode.number): вариантов \(variants.count), нативных \(nativeCount), веб-вариантов \(variants.count - nativeCount)")
+                let variants: [PlaybackOption]
+                if cacheAllowed, let cached = Self.animeGoVoices.value(for: episodeKey) {
+                    variants = cached
+                } else {
+                    variants = try await CatalogPlaybackAPI.options(for: matched, source: animeGo.source)
+                    try Task.checkCancellation()
+                    if cacheAllowed && !hadExplicitDenial {
+                        Self.animeGoVoices.insert(variants, for: episodeKey, ttl: 90)
+                    }
+                }
+                discoveryDiagnostics.append("AnimeGo / серия \(episode.number): вариантов \(variants.count), нативных \(variants.filter(\.isNative).count)")
                 result += variants
+                publish(orderedPlaybackOptions(result))
             } catch {
                 try Task.checkCancellation()
                 recordFailure("AnimeGo / озвучки", error)
                 lastError = error
             }
         }
-        do {
-            result += try await cvhOptions
-        } catch {
-            try Task.checkCancellation()
-            recordFailure("CVH / озвучки", error)
-            lastError = error
+        if let yummy {
+            let episodeKey = EpisodeKey(title: key, sourceID: yummy.source.metadata.providerID, number: episode.number)
+            do {
+                let extra: [PlaybackOption]
+                if cacheAllowed, let cached = Self.cvhVoices.value(for: episodeKey) {
+                    extra = cached
+                } else {
+                    extra = try await CVHPlaybackAPI.additionalVoices(episode.options, episode: episode.number, siblings: siblings)
+                    try Task.checkCancellation()
+                    if cacheAllowed && !hadExplicitDenial {
+                        Self.cvhVoices.insert(extra, for: episodeKey, ttl: 90)
+                    }
+                }
+                result += extra
+            } catch {
+                try Task.checkCancellation()
+                recordFailure("CVH / озвучки", error)
+                lastError = error
+            }
         }
         if result.isEmpty, let lastError { throw lastError }
         try Task.checkCancellation()
-        // Keep advertised studios in the catalog even if no native stream is available.
-        let ordered = orderedPlaybackOptions(result)
-        if useSharedCache, activeKey == key, cacheKey(source) == key, !hadExplicitDenial, !ordered.isEmpty {
-            Self.voices.insert(ordered, for: episodeKey, ttl: lastError == nil ? 90 : 15)
-        }
-        return ordered
+        return orderedPlaybackOptions(result)
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
@@ -439,19 +497,40 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             if case .deferred(let reference) = option.location, reference.resolver == .kodik {
                 return try await KodikPlaybackAPI.streamWithMarkers(for: reference)
             }
+            if case .embedded(let reference) = option.location {
+                return try await CVHPlaybackAPI.media(for: reference)
+            }
             guard case .direct(let url) = try await CatalogPlaybackAPI.resolve(option) else {
                 throw URLError(.unsupportedURL)
             }
-            return ResolvedNativeMedia(url: url, markers: option.skipMarkers)
+            return ResolvedNativeMedia(url: url, markers: option.skipMarkers,
+                                       inspectAdaptiveQualities: option.quality == nil && (option.engine == .aniBoom || url.pathExtension.lowercased() == "m3u8"))
         } catch {
             if CatalogNetwork.isExplicitDenial(error) {
                 hadExplicitDenial = true
                 if let key = activeKey {
                     Self.titles.remove { $0 == key }
-                    Self.voices.remove { $0.title == key }
+                    Self.removeVoiceCache(for: key)
                 }
             }
             throw error
+        }
+    }
+}
+
+struct MediaQualityChoice: Identifiable, Equatable, Sendable {
+    enum Location: Equatable, Sendable {
+        case stream(URL)
+        case adaptive(CGSize)
+    }
+
+    let height: Int
+    let location: Location
+    var id: Int { height }
+    var label: String {
+        switch location {
+        case .stream: "\(height)p"
+        case .adaptive: "До \(height)p"
         }
     }
 }
@@ -465,6 +544,20 @@ final class PlaybackSession {
     private let history: WatchHistory
     private let provider: any PlaybackProviding
     private var requestID = UUID()
+    private var catalogRequest = UUID()
+    private var catalogLoading = false
+    private var voiceTask: Task<Void, Never>?
+    private var startupTask: Task<Void, Never>?
+    private var launchFromCatalogTask: Task<Void, Never>?
+    private var voiceRequest = UUID()
+    private var voiceEpisode: CatalogEpisode?
+    private var voiceResults: [PlaybackOption] = []
+    private var voiceError: Error?
+    private var cachedVoiceIDs: Set<String> = []
+    private var pendingStart = false
+    private var initialPreference: PlaybackOption?
+    var discoveringVoices: Bool { catalogLoading || voiceTask != nil }
+
     private let prepare: @MainActor (URL, AVPlayer, Double, Bool) async throws -> Void
     var failedOptionIDs = Set<String>()
     var verifiedOptionIDs = Set<String>()
@@ -481,16 +574,45 @@ final class PlaybackSession {
         return "player.titleVoice.\(metadata.provider.rawValue).\(metadata.providerID)"
     }
 
+    private var preferredPlayer: String?
+    private var preferredQuality: Int?
+    private var qualityTask: Task<Void, Never>?
+    private var qualityOwner: UUID?
+    private var defaultMediaURL: URL?
+    private var currentMediaURL: URL?
+    var mediaQualities: [MediaQualityChoice] = []
+    var selectedMediaQuality: MediaQualityChoice?
+    var discoveringQualities = false
+
+    private func preferredMediaHeight(for option: PlaybackOption) -> Int? {
+        guard option.voiceKey == preferredStudio, option.providerID.rawValue == preferredProvider,
+              option.playerName == preferredPlayer else { return nil }
+        return preferredQuality
+    }
+
     private func rememberVoice(_ option: PlaybackOption) {
         preferredStudio = option.voiceKey
         preferredProvider = option.providerID.rawValue
-        preferenceDefaults?.set(["studio": option.voiceKey, "provider": option.providerID.rawValue], forKey: voicePreferenceKey)
+        preferredPlayer = option.playerName
+        preferredQuality = selectedMediaQuality?.height ?? option.quality
+        var stored: [String: Any] = ["studio": option.voiceKey, "provider": option.providerID.rawValue,
+                                     "player": option.playerName]
+        if let preferredQuality { stored["quality"] = preferredQuality }
+        preferenceDefaults?.set(stored, forKey: voicePreferenceKey)
     }
 
-    private func rememberedOption() -> PlaybackOption? {
-        guard let studio = preferredStudio else { return nil }
-        return nativeOptions.first { $0.voiceKey == studio && $0.providerID.rawValue == preferredProvider }
-            ?? nativeOptions.first { $0.voiceKey == studio }
+    private func matchingOption(_ previous: PlaybackOption, in options: [PlaybackOption]) -> PlaybackOption? {
+        let studio = options.filter { $0.voiceKey == previous.voiceKey }
+        let player = studio.filter { $0.providerID == previous.providerID && $0.playerName == previous.playerName }
+        return player.first { $0.quality == previous.quality } ?? player.first ?? studio.first
+    }
+
+    private func rememberedOption(in options: [PlaybackOption]) -> PlaybackOption? {
+        guard let preferredStudio else { return nil }
+        let studio = options.filter { $0.voiceKey == preferredStudio }
+        let provider = studio.filter { $0.providerID.rawValue == preferredProvider }
+        let player = provider.filter { preferredPlayer == nil || $0.playerName == preferredPlayer }
+        return player.first { $0.quality == preferredQuality } ?? player.first ?? provider.first ?? studio.first
     }
 
     var episodes: [CatalogEpisode] = []
@@ -529,7 +651,8 @@ final class PlaybackSession {
         let native = group.variants.filter { $0.isNative && !failedOptionIDs.contains($0.id) }
         if let selectedOption, selectedOption.voiceKey == group.id,
            let current = native.first(where: { $0.id == selectedOption.id }) { return current }
-        return native.first { verifiedOptionIDs.contains($0.id) }
+        return rememberedOption(in: native)
+            ?? native.first { verifiedOptionIDs.contains($0.id) }
             ?? native.first { $0.engine == .directMedia }
             ?? native.first
     }
@@ -550,6 +673,8 @@ final class PlaybackSession {
         let stored = preferenceDefaults?.dictionary(forKey: voicePreferenceKey)
         preferredStudio = stored?["studio"] as? String
         preferredProvider = stored?["provider"] as? String
+        preferredPlayer = stored?["player"] as? String
+        preferredQuality = stored?["quality"] as? Int
     }
 
     private(set) var animeGoDescription: String?
@@ -569,6 +694,45 @@ final class PlaybackSession {
         } catch {
             // The description is optional. Leave playback and its errors alone.
         }
+    }
+
+    private(set) var releaseSchedule: ReleaseSchedule?
+
+    var releaseStatus: ReleaseStatus? {
+        if let status = releaseSchedule?.status { return status }
+        if case .aniLiberty(let release) = source, let ongoing = release.isOngoing {
+            return ongoing ? .ongoing : .released
+        }
+        return nil
+    }
+
+    func loadReleaseSchedule(knownID: Int?, fetch: (() async throws -> ReleaseSchedule?)? = nil) async {
+        let load = fetch ?? { try await ShikimoriClient.schedule(for: self.source.metadata, knownID: knownID) }
+        guard let schedule = try? await load(), !Task.isCancelled else { return }
+        releaseSchedule = schedule
+        if let selectedEpisode, showingPlayer, schedule.upcoming(selectedEpisode.number) != nil {
+            closePlayer()
+        }
+        if !showingPlayer, let preferredEpisode { discoverVoices(for: preferredEpisode) }
+    }
+
+    var upcomingEpisodes: [Double: UpcomingEpisode] {
+        let numbers = displayedEpisodes.map(\.number)
+        return Dictionary(uniqueKeysWithValues: Set(numbers).compactMap { number in
+            releaseSchedule?.upcoming(number).map { (number, $0) }
+        })
+    }
+
+    var displayedEpisodes: [CatalogEpisode] {
+        guard let next = releaseSchedule?.nextEpisodeNumber(), !episodes.contains(where: { $0.number == Double(next) }) else {
+            return episodes
+        }
+        let row = CatalogEpisode(id: "scheduled:\(next)", number: Double(next), options: [])
+        return (episodes + [row]).sorted { $0.number < $1.number }
+    }
+
+    var playableEpisodes: [CatalogEpisode] {
+        episodes.filter { releaseSchedule?.upcoming($0.number) == nil }
     }
 
     var shikimoriID: Int? { source.metadata.shikimoriID }
@@ -624,6 +788,13 @@ final class PlaybackSession {
 
     var playbackDiagnosticReport: String? {
         error == nil ? nil : completeDiagnosticReport
+    }
+
+    var playbackWebsite: URL? {
+        options.compactMap { $0.webReference?.playablePageURL }.first
+            ?? source.metadata.websiteURL.flatMap { url in
+                isYummyProviderPage(url) || isAnimeGoProviderPage(url) ? url : nil
+            }
     }
 
     var playbackErrorSummary: String? {
@@ -695,38 +866,161 @@ final class PlaybackSession {
     }
 
     func load() async {
-        let current = requestID
-        loading = true
-        error = nil
-        defer { if requestID == current { loading = false } }
+        guard !catalogLoading else { return }
+        let current = UUID()
+        catalogRequest = current
+        catalogLoading = true
+        defer {
+            if catalogRequest == current {
+                catalogLoading = false
+                if !Task.isCancelled { scheduleInitialPlayback() }
+            }
+        }
+        if !showingPlayer { error = nil }
+        var published = false
         do {
-            let result = try await provider.episodes(for: source)
-            guard requestID == current, !Task.isCancelled else { return }
-            episodes = result
+            let result = try await provider.episodes(for: source) { [self] partial in
+                guard catalogRequest == current, !Task.isCancelled else { return }
+                published = true
+                publishEpisodes(partial)
+            }
+            guard catalogRequest == current, !Task.isCancelled else { return }
+            if !published || episodes != result { publishEpisodes(result) }
         } catch {
-            guard requestID == current, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            guard catalogRequest == current, !Task.isCancelled else { return }
+            if episodes.isEmpty { self.error = error.localizedDescription }
+        }
+        if showingPlayer, selectedEpisode == nil, !episodes.isEmpty {
+            launchPreferredEpisode(allowFallback: true)
         }
     }
 
-    /// The player is already visible while its saved episode is being loaded.
-    /// Closing it during loading must not reopen it when discovery completes.
+    private var preferredEpisode: CatalogEpisode? {
+        playableEpisodes.first { $0.number == titleProgress?.episodeNumber } ?? playableEpisodes.first
+    }
+
+    private func launchPreferredEpisode(allowFallback: Bool) {
+        guard launchFromCatalogTask == nil, selectedEpisode == nil, showingPlayer,
+              let episode = preferredEpisode,
+              allowFallback || titleProgress == nil || episode.number == titleProgress?.episodeNumber else { return }
+        launchFromCatalogTask = Task { await open(episode) }
+    }
+
+    private func publishEpisodes(_ values: [CatalogEpisode]) {
+        episodes = values
+        if showingPlayer, let selectedEpisode,
+           let updated = values.first(where: { $0.number == selectedEpisode.number }) {
+            self.selectedEpisode = updated
+            discoverVoices(for: updated, refresh: true)
+        } else if let preferredEpisode {
+            discoverVoices(for: preferredEpisode, refresh: true)
+            launchPreferredEpisode(allowFallback: false)
+        }
+    }
+
     func startPlaybackFromHistory() async {
         guard showingPlayer else { return }
-        let current = requestID
         await load()
-        guard requestID == current, showingPlayer, !Task.isCancelled, error == nil else { return }
-        guard !episodes.isEmpty else {
-            error = "Не удалось найти серии для сохранённого тайтла."
+        guard showingPlayer, !Task.isCancelled else { return }
+        if playableEpisodes.isEmpty {
+            if error == nil {
+                error = displayedEpisodes.isEmpty ? "Не удалось найти серии для сохранённого тайтла." : "Серии ещё не вышли."
+            }
+            loading = false
             return
         }
-        await openPreferredEpisode()
+        await launchFromCatalogTask?.value
+        if selectedEpisode == nil { await openPreferredEpisode() }
+        if pendingStart {
+            await voiceTask?.value
+            await startupTask?.value
+        }
     }
 
     func openPreferredEpisode() async {
-        let savedNumber = historyID.flatMap { history.progress(for: $0)?.episodeNumber }
-        if let episode = episodes.first(where: { $0.number == savedNumber }) ?? episodes.first {
-            await open(episode)
+        if let preferredEpisode { await open(preferredEpisode) }
+    }
+
+    private func discoverVoices(for episode: CatalogEpisode, refresh: Bool = false) {
+        guard refresh || voiceEpisode != episode else { return }
+        voiceTask?.cancel()
+        let current = UUID()
+        voiceRequest = current
+        let sameEpisode = voiceEpisode?.number == episode.number
+        voiceEpisode = episode
+        voiceError = nil
+        let cached = provider.cachedOptions(for: episode, source: source) ?? []
+        cachedVoiceIDs = Set(cached.map(\.id))
+        // Keep choices from earlier stages usable while the next source loads.
+        voiceResults = orderedPlaybackOptions(episode.options + cached + (sameEpisode ? voiceResults : []))
+        voiceTask = Task { [self] in
+            defer {
+                if voiceRequest == current {
+                    voiceTask = nil
+                    scheduleInitialPlayback()
+                }
+            }
+            do {
+                let result = try await provider.options(for: episode, source: source) { partial in
+                    guard voiceRequest == current, !Task.isCancelled else { return }
+                    publishVoices(partial)
+                }
+                guard voiceRequest == current, !Task.isCancelled else { return }
+                publishVoices(result)
+            } catch {
+                guard voiceRequest == current, !Task.isCancelled else { return }
+                voiceError = error
+                publishVoices(episode.options)
+            }
+        }
+        publishVoices(voiceResults)
+    }
+
+    private func publishVoices(_ values: [PlaybackOption]) {
+        voiceResults = orderedPlaybackOptions(values)
+        guard showingPlayer, selectedEpisode?.number == voiceEpisode?.number else { return }
+        options = orderedPlaybackOptions(voiceResults + (selectedOption.map { [$0] } ?? []))
+        scheduleInitialPlayback()
+    }
+
+    private func scheduleInitialPlayback() {
+        guard pendingStart, startupTask == nil, let episode = selectedEpisode else { return }
+        let available = nativeOptions.filter { !failedOptionIDs.contains($0.id) }
+        let savedOption = titleProgress.flatMap { progress in
+            available.first { savedName($0) == progress.voice }
+        }
+        let previous = initialPreference.flatMap { matchingOption($0, in: available) }
+        let remembered = rememberedOption(in: available)
+        let cached = available.first { cachedVoiceIDs.contains($0.id) }
+        let sourceDefault = available.first { $0.providerID == source.metadata.provider }
+        guard let option = remembered ?? previous ?? savedOption ?? cached ?? sourceDefault ?? available.first else {
+            if !discoveringVoices {
+                pendingStart = false
+                loading = false
+                if error == nil {
+                    error = voiceError?.localizedDescription ?? (options.isEmpty
+                        ? "Источники не вернули вариантов для этой серии."
+                        : "Источники вернули \(options.count) вариантов, но ни одного совместимого нативного потока.")
+                }
+            }
+            return
+        }
+        let current = requestID
+        let position = titleProgress?.resumePosition(for: historyEpisodeID(episode)) ?? 0
+        lastKnownPosition = position
+        startupTask = Task { [self] in
+            await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
+                                preferExactFirst: remembered != nil || previous != nil || savedOption != nil || cached != nil)
+            guard requestID == current, !Task.isCancelled else { return }
+            startupTask = nil
+            if selectedOption != nil {
+                restartCompletedHistory(for: selectedEpisode ?? episode)
+                pendingStart = false
+                loading = false
+            } else {
+                if discoveringVoices { error = nil }
+                scheduleInitialPlayback()
+            }
         }
     }
 
@@ -736,6 +1030,7 @@ final class PlaybackSession {
     }
 
     func open(_ episode: CatalogEpisode) async {
+        guard releaseSchedule?.upcoming(episode.number) == nil, !episode.id.hasPrefix("scheduled:") else { return }
         if selectedEpisode?.id == episode.id, player.currentItem?.status == .readyToPlay {
             showingPlayer = true
             if titleProgress?.isCompleted(historyEpisodeID(episode)) == true {
@@ -754,16 +1049,19 @@ final class PlaybackSession {
             player.play()
             return
         }
-        let previousVoice = selectedOption
+        initialPreference = selectedOption
         saveProgress()
         let current = UUID()
         requestID = current
+        startupTask?.cancel()
+        startupTask = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         embeddedURL = nil
-        selectedEpisode = episode
+        selectedEpisode = episodes.first { $0.number == episode.number } ?? episode
         selectedOption = nil
         options = []
+        resetMediaQualities()
         failedOptionIDs = []
         verifiedOptionIDs = []
         optionFailures = [:]
@@ -772,41 +1070,19 @@ final class PlaybackSession {
         showingPlayer = true
         loading = true
         error = nil
-        do {
-            let result = try await provider.options(for: episode, source: source)
-            guard requestID == current, !Task.isCancelled else { return }
-            options = orderedPlaybackOptions(result)
-            let saved = historyID.flatMap { history.progress(for: $0) }
-            let savedOption = saved.flatMap { progress in
-                nativeOptions.first { savedName($0) == progress.voice }
-            }
-            let preferred = previousVoice.flatMap { previous in
-                nativeOptions.first { $0.voiceKey == previous.voiceKey && $0.providerID == previous.providerID && $0.quality == previous.quality }
-                ?? nativeOptions.first { $0.voiceKey == previous.voiceKey }
-            }
-            let sourceDefault = nativeOptions.first { $0.providerID == source.metadata.provider }
-            let remembered = rememberedOption()
-            if let option = remembered ?? preferred ?? savedOption ?? sourceDefault ?? nativeOptions.first {
-                let position = saved?.resumePosition(for: historyEpisodeID(episode)) ?? 0
-                lastKnownPosition = position
-                await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
-                                    preferExactFirst: remembered != nil || preferred != nil || savedOption != nil)
-                if requestID == current, !Task.isCancelled, error == nil, selectedOption != nil {
-                    restartCompletedHistory(for: episode)
-                }
-            } else {
-                error = options.isEmpty
-                    ? "Источники не вернули вариантов для этой серии."
-                    : "Источники вернули \(options.count) вариантов, но ни одного совместимого нативного потока."
-            }
-        } catch {
-            guard requestID == current, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+        pendingStart = true
+        if let selectedEpisode {
+            discoverVoices(for: selectedEpisode)
+            publishVoices(voiceResults)
         }
-        if requestID == current { loading = false }
+        while requestID == current, pendingStart, !Task.isCancelled {
+            if let startupTask { await startupTask.value }
+            else if let voiceTask { await voiceTask.value }
+            else { break }
+        }
     }
 
-    func select(_ option: PlaybackOption) async {
+    func select(_ option: PlaybackOption, exact: Bool = false) async {
         guard !loading, option.isNative else { return }
         // Selecting the current variant is a no-op, even when playback is paused.
         // Do not replace the AVPlayerItem or request another temporary stream.
@@ -823,7 +1099,8 @@ final class PlaybackSession {
         loading = true
         error = nil
         playbackNotice = nil
-        await tryCandidates(option, position: position, autoplay: autoplay, request: current, allowOtherVoices: false)
+        await tryCandidates(option, position: position, autoplay: autoplay, request: current,
+                            allowOtherVoices: false, onlyPreferred: exact)
         guard requestID == current, !Task.isCancelled else { return }
         if error != nil, let previousItem, let previousOption, !failedOptionIDs.contains(previousOption.id) {
             player.replaceCurrentItem(with: previousItem)
@@ -831,18 +1108,20 @@ final class PlaybackSession {
             await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
             guard requestID == current, !Task.isCancelled else { return }
             if autoplay { player.play() }
-            let reason = optionFailures[option.id].map { " (" + $0 + ")" } ?? ""
-            playbackNotice = "Озвучка \(option.studio) недоступна\(reason). Продолжаем \(previousOption.studio)."
+            playbackNotice = exact
+                ? "\(option.playerName) · \(option.qualityLabel) недоступно."
+                : "Озвучка \(option.studio) недоступна. Продолжаем \(previousOption.studio)."
+
             error = nil
         }
-        if let selectedOption, selectedOption.voiceKey == option.voiceKey, error == nil {
+        if let selectedOption, selectedOption.id != previousOption?.id, error == nil {
             rememberVoice(selectedOption)
         }
         loading = false
     }
 
     func retryUnavailable(voiceKey: String? = nil) async {
-        guard !loading else { return }
+        guard !loading, !catalogLoading else { return }
         guard let episode = selectedEpisode else {
             if showingPlayer {
                 provider.invalidateCache()
@@ -867,6 +1146,11 @@ final class PlaybackSession {
         failedOptionIDs.removeAll()
         verifiedOptionIDs.removeAll()
         optionFailures.removeAll()
+        voiceRequest = UUID()
+        voiceTask?.cancel()
+        voiceTask = nil
+        voiceEpisode = nil
+        voiceResults = []
         provider.invalidateCache()
         do {
             let refreshed = try await provider.episodes(for: source)
@@ -877,6 +1161,8 @@ final class PlaybackSession {
                 episodes = refreshed
                 selectedEpisode = match
                 options = orderedPlaybackOptions(freshOptions)
+                voiceEpisode = match
+                voiceResults = options
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -930,19 +1216,25 @@ final class PlaybackSession {
 
     private struct ResolvedCandidate: Sendable {
         let index: Int
-        let url: URL?
+        let media: ResolvedNativeMedia?
         let failure: String?
-        var markers: PlaybackSkipMarkers? = nil
     }
 
     private func resolveCandidate(_ option: PlaybackOption, index: Int) async -> ResolvedCandidate {
         do {
             try Task.checkCancellation()
+            let budget: Duration
+            switch option.engine {
+            case .cvh: budget = .seconds(24)
+            case .kodik: budget = .seconds(15)
+            default: budget = .seconds(7)
+            }
             let media = try await withThrowingTaskGroup(of: ResolvedNativeMedia.self) { group in
                 group.addTask { @MainActor in try await self.provider.resolveNativeMedia(option) }
                 group.addTask {
-                    try await Task.sleep(for: .seconds(7))
-                    throw URLError(.timedOut)
+                    try await Task.sleep(for: budget)
+                    throw NSError(domain: option.engine == .cvh ? "CVH.Resolve.Timeout" : NSURLErrorDomain,
+                                  code: URLError.timedOut.rawValue)
                 }
                 defer { group.cancelAll() }
                 guard let first = try await group.next() else { throw URLError(.resourceUnavailable) }
@@ -953,9 +1245,9 @@ final class PlaybackSession {
                 throw URLError(.unsupportedURL)
             }
             try Task.checkCancellation()
-            return ResolvedCandidate(index: index, url: url, failure: nil, markers: media.markers)
+            return ResolvedCandidate(index: index, media: media, failure: nil)
         } catch {
-            return ResolvedCandidate(index: index, url: nil, failure: Self.failureCode(error))
+            return ResolvedCandidate(index: index, media: nil, failure: Self.failureCode(error))
         }
     }
 
@@ -970,23 +1262,36 @@ final class PlaybackSession {
                               preferred: PlaybackOption, position: Double, autoplay: Bool,
                               request: UUID) async -> Bool {
         guard requestID == request, !Task.isCancelled else { return false }
-        guard let url = resolved.url else {
+        guard let media = resolved.media else {
             recordCandidateFailure(option, reason: "Получение потока: " + (resolved.failure ?? "нет потока"))
             return false
         }
         do {
             player.pause()
             embeddedURL = nil
-            try await prepare(url, player, position, autoplay)
+            let desiredHeight = preferredMediaHeight(for: option)
+            var restored = desiredHeight.flatMap { height in
+                media.streamsByQuality[height].map { MediaQualityChoice(height: height, location: .stream($0)) }
+            }
+            var url = desiredHeight.flatMap { media.streamsByQuality[$0] } ?? media.url
+            do {
+                try await prepare(url, player, position, autoplay)
+            } catch {
+                guard requestID == request, !Task.isCancelled, url != media.url else { throw error }
+                url = media.url
+                restored = nil
+                try await prepare(url, player, position, autoplay)
+            }
             guard requestID == request, !Task.isCancelled else { return false }
             var selected = option
-            if let markers = resolved.markers, markers.hasMarkers {
+            if let markers = media.markers, markers.hasMarkers {
                 selected.skipMarkers = markers
                 if let index = options.firstIndex(where: { $0.id == option.id }) {
                     options[index] = selected
                 }
             }
             selectedOption = selected
+            loadMediaQualities(media, currentURL: url, restored: restored, desiredHeight: desiredHeight)
             if preferredStudio == nil { rememberVoice(selected) }
             verifiedOptionIDs.insert(option.id)
             failedOptionIDs.remove(option.id)
@@ -1001,6 +1306,134 @@ final class PlaybackSession {
             recordCandidateFailure(option, reason: "AVPlayer: " + Self.failureCode(error))
             return false
         }
+    }
+
+    private func resetMediaQualities() {
+        qualityTask?.cancel()
+        qualityTask = nil
+        qualityOwner = nil
+        defaultMediaURL = nil
+        currentMediaURL = nil
+        mediaQualities = []
+        selectedMediaQuality = nil
+        discoveringQualities = false
+    }
+
+    private func loadMediaQualities(_ media: ResolvedNativeMedia, currentURL: URL,
+                                    restored: MediaQualityChoice?, desiredHeight: Int?) {
+        resetMediaQualities()
+        defaultMediaURL = media.url
+        currentMediaURL = currentURL
+        mediaQualities = media.streamsByQuality.map { MediaQualityChoice(height: $0.key, location: .stream($0.value)) }
+            .sorted { $0.height > $1.height }
+        selectedMediaQuality = restored
+        guard media.inspectAdaptiveQualities || !media.alternateVideoURLs.isEmpty else { return }
+        let owner = UUID()
+        qualityOwner = owner
+        discoveringQualities = true
+        qualityTask = Task { [self] in
+            defer {
+                if qualityOwner == owner {
+                    discoveringQualities = false
+                    qualityTask = nil
+                }
+            }
+            await withTaskGroup(of: [MediaQualityChoice].self) { group in
+                if media.inspectAdaptiveQualities {
+                    group.addTask { await Self.adaptiveQualities(for: media.url) }
+                }
+                for url in Set(media.alternateVideoURLs) {
+                    group.addTask {
+                        guard let quality = await Self.videoQuality(for: url) else { return [] }
+                        return [quality]
+                    }
+                }
+                for await choices in group {
+                    guard qualityOwner == owner, !Task.isCancelled else { return }
+                    for choice in choices {
+                        if let index = mediaQualities.firstIndex(where: { $0.height == choice.height }) {
+                            if mediaQualities[index] != selectedMediaQuality,
+                               case .adaptive = mediaQualities[index].location, case .stream = choice.location {
+                                mediaQualities[index] = choice
+                            }
+                        } else {
+                            mediaQualities.append(choice)
+                        }
+                    }
+                    mediaQualities.sort { $0.height > $1.height }
+                }
+            }
+            guard qualityOwner == owner, !Task.isCancelled, !loading,
+                  selectedMediaQuality == nil, let desiredHeight,
+                  let choice = mediaQualities.first(where: { $0.height == desiredHeight }) else { return }
+            await applyMediaQuality(choice, remember: false)
+        }
+    }
+
+    private nonisolated static func adaptiveQualities(for url: URL) async -> [MediaQualityChoice] {
+        let asset = AVURLAsset(url: url)
+        guard let variants = try? await asset.load(.variants) else { return [] }
+        return variants.compactMap { variant in
+            guard let size = variant.videoAttributes?.presentationSize,
+                  let height = Int(exactly: size.height), height > 0 else { return nil }
+            return MediaQualityChoice(height: height, location: .adaptive(size))
+        }
+    }
+
+    private nonisolated static func videoQuality(for url: URL) async -> MediaQualityChoice? {
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              let height = Int(exactly: size.height), height > 0 else { return nil }
+        return MediaQualityChoice(height: height, location: .stream(url))
+    }
+
+    func selectMediaQuality(_ choice: MediaQualityChoice?) async {
+        await applyMediaQuality(choice, remember: true)
+    }
+
+    private func applyMediaQuality(_ choice: MediaQualityChoice?, remember: Bool) async {
+        guard !loading, let option = selectedOption, let defaultMediaURL,
+              selectedMediaQuality != choice else { return }
+        let url: URL
+        let limit: CGSize
+        switch choice?.location {
+        case .stream(let stream):
+            url = stream
+            limit = .zero
+        case .adaptive(let size):
+            url = defaultMediaURL
+            limit = size
+        case nil:
+            url = defaultMediaURL
+            limit = .zero
+        }
+        let previousItem = player.currentItem
+        if currentMediaURL != url {
+            saveProgress()
+            let seconds = player.currentTime().seconds
+            let position = seconds.isFinite && seconds >= 0 ? seconds : lastKnownPosition
+            let autoplay = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            let current = requestID
+            loading = true
+            defer { if requestID == current { loading = false } }
+            do {
+                player.pause()
+                try await prepare(url, player, position, autoplay)
+                guard requestID == current, !Task.isCancelled else { return }
+            } catch {
+                guard requestID == current, !Task.isCancelled else { return }
+                player.replaceCurrentItem(with: previousItem)
+                if autoplay { player.play() }
+                playbackNotice = "Не удалось переключить качество на \(choice?.label ?? "Авто")."
+                return
+            }
+        }
+        player.currentItem?.preferredMaximumResolution = limit
+        currentMediaURL = url
+        selectedMediaQuality = choice
+        playbackNotice = nil
+        if remember { rememberVoice(option) }
     }
 
     /// Resolve up to four independent alternatives concurrently, then try
@@ -1041,8 +1474,8 @@ final class PlaybackSession {
 
     private func tryCandidates(_ preferred: PlaybackOption, position: Double, autoplay: Bool,
                                request: UUID, allowOtherVoices: Bool,
-                               preferExactFirst: Bool = true) async {
-        var candidates = playbackCandidates(preferred: preferred, options: options,
+                               preferExactFirst: Bool = true, onlyPreferred: Bool = false) async {
+        var candidates = playbackCandidates(preferred: preferred, options: onlyPreferred ? [preferred] : options,
                                             failedIDs: failedOptionIDs, allowOtherVoices: allowOtherVoices)
         // Keep the user's explicit/history choice ahead of alternatives.
         // On initial automatic selection, a direct URL needs no discovery;
@@ -1092,6 +1525,12 @@ final class PlaybackSession {
     func closePlayer() {
         saveProgress()
         requestID = UUID()
+        pendingStart = false
+        startupTask?.cancel()
+        startupTask = nil
+        resetMediaQualities()
+        launchFromCatalogTask?.cancel()
+        launchFromCatalogTask = nil
         loading = false
         player.pause()
         player.replaceCurrentItem(with: nil)
@@ -1101,6 +1540,13 @@ final class PlaybackSession {
 
     func stop() {
         closePlayer()
+        catalogRequest = UUID()
+        catalogLoading = false
+        voiceRequest = UUID()
+        voiceTask?.cancel()
+        voiceTask = nil
+        voiceEpisode = nil
+        voiceResults = []
     }
 
     func saveProgress() {
@@ -1137,6 +1583,7 @@ struct UnifiedSourceDetailView: View {
     let onBack: () -> Void
     let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
+    private let scheduleID: Int?
     var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
     @State private var relatedReleases: [Release] = []
@@ -1151,6 +1598,7 @@ struct UnifiedSourceDetailView: View {
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
+        scheduleID = source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID
         self.onBack = onBack
     }
 
@@ -1173,18 +1621,19 @@ struct UnifiedSourceDetailView: View {
                     .padding(.vertical, 8)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 26) {
-                            UniversalTitleHeader(content: session.presentation, bookmark: session.bookmark)
+                            UniversalTitleHeader(content: session.presentation, bookmark: session.bookmark,
+                                                 releaseStatus: session.releaseStatus, schedule: session.releaseSchedule)
                             HStack {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
                                     .buttonStyle(LibrixButtonStyle())
-                                    .disabled(session.loading || session.episodes.isEmpty)
-                                Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.episodes.count)").foregroundStyle(.secondary)
+                                    .disabled(session.loading || session.playableEpisodes.isEmpty)
+                                Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.playableEpisodes.count)").foregroundStyle(.secondary)
                             }
                             RelatedReleaseCards(shikimoriID: session.shikimoriID,
                                                 releases: onRelatedRelease == nil ? [] : relatedReleases,
                                                 onRelatedRelease: onRelatedRelease, onOpen: onRelatedYummy)
                             if let relatedError { Text(relatedError).font(.caption).foregroundStyle(.secondary) }
-                            if session.loading && session.episodes.isEmpty {
+                            if session.discoveringVoices && session.episodes.isEmpty {
                                 ProgressView("Загрузка серий…")
                             } else if let error = session.error, session.episodes.isEmpty {
                                 ContentUnavailableView("Не удалось загрузить серии",
@@ -1192,8 +1641,9 @@ struct UnifiedSourceDetailView: View {
                                                        description: Text(session.playbackErrorSummary ?? error))
                                 Button("Повторить") { Task { await session.load() } }
                             } else {
-                                UnifiedEpisodeList(episodes: session.episodes,
+                                UnifiedEpisodeList(episodes: session.displayedEpisodes,
                                                    selectedID: session.selectedEpisode?.id,
+                                                   upcomingEpisodes: session.upcomingEpisodes,
                                                    completedIDs: session.completedEpisodeIDs,
                                                    episodeProgress: session.episodeProgress,
                                                    onResetHistory: { confirmHistoryReset = true },
@@ -1234,6 +1684,12 @@ struct UnifiedSourceDetailView: View {
                 await session.startPlaybackFromHistory()
             } else {
                 await session.load()
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                await session.loadReleaseSchedule(knownID: scheduleID)
+                try? await Task.sleep(for: .seconds(300))
             }
         }
         .task(id: session.showingPlayer) {
@@ -1361,113 +1817,71 @@ private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     let onClose: () -> Void
+    @State private var showingVoices = false
+    @State private var showingQualities = false
+    @State private var measuredResolution: (item: ObjectIdentifier, height: Int)?
+
+    private var displayedQuality: Int? {
+        if let height = session.selectedMediaQuality?.height ?? session.selectedOption?.quality {
+            return height
+        }
+        guard let item = session.player.currentItem, let measuredResolution,
+              measuredResolution.item == ObjectIdentifier(item) else { return nil }
+        return measuredResolution.height
+    }
+
     var body: some View {
-        UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
+        UnifiedPlayerScreen(player: session.player, loading: session.loading,
+                            keepsToolbarVisible: showingVoices || showingQualities, error: session.playbackDiagnosticReport,
                             opening: session.selectedSkipMarkers.opening,
                             ending: session.selectedSkipMarkers.ending,
                             skipTimingsVerified: session.selectedSkipMarkersVerified,
-                            episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
+                            episodes: session.displayedEpisodes, selectedEpisodeID: session.selectedEpisode?.id,
+                            upcomingEpisodes: session.upcomingEpisodes,
                             completedEpisodeIDs: session.completedEpisodeIDs, episodeProgress: session.episodeProgress,
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
                             onRetry: { Task { await session.retryUnavailable() } },
+                            playbackWebsite: session.playbackWebsite,
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
                             onBack: onClose) {
-            Menu {
-                Picker("Озвучка", selection: Binding(
-                    get: { session.selectedOption?.voiceKey ?? "" },
-                    set: { key in
-                        guard key != session.selectedOption?.voiceKey,
-                              let group = session.voiceGroups.first(where: { $0.id == key }),
-                              let option = session.preferredOption(for: group) else { return }
-                        Task { await session.select(option) }
+            HStack(spacing: SmotriTheme.playerControlSpacing) {
+                Button { showingVoices.toggle() } label: {
+                    Image(systemName: "waveform").font(.system(size: 20))
+                }
+                .help(session.selectedOption?.studio ?? "Озвучка")
+                .accessibilityLabel("Озвучка")
+                .popover(isPresented: $showingVoices, arrowEdge: .top) { voicePopover }
+
+                if displayedQuality != nil || showingQualities {
+                    Button { showingQualities.toggle() } label: {
+                        Text(displayedQuality.map { $0 >= 720 ? "HD" : "SD" } ?? "")
+                            .font(.system(size: 11, weight: .black))
                     }
-                )) {
-                    if session.selectedOption == nil {
-                        Text("Озвучка не выбрана").tag("").disabled(true)
-                    }
-                    ForEach(session.visibleVoiceGroups.filter { session.preferredOption(for: $0) != nil }) { group in
-                        Text(group.name).tag(group.id)
+                    .help(session.selectedMediaQuality?.label ?? "Плеер и качество")
+                    .accessibilityLabel("Плеер и качество")
+                    .accessibilityValue(displayedQuality.map { "\($0)p" } ?? "")
+                    .disabled(session.selectedVoiceGroup == nil)
+                    .popover(isPresented: $showingQualities, arrowEdge: .top) {
+                        qualityOptions.padding(12).frame(width: 290)
                     }
                 }
-                .pickerStyle(.inline)
-                .disabled(session.loading)
-                if session.showUnavailableVoices {
-                    ForEach(session.visibleVoiceGroups.filter { session.preferredOption(for: $0) == nil }) { group in
-                        let variant = group.variants.first
-                        let host = variant?.webReference?.embedURL?.host
-                        let player = variant?.playerName ?? "нет плеера"
-                        let detail = session.voiceFailureDetail(for: group)
-                            ?? [player, host].compactMap { $0 }.joined(separator: " · ")
-                        if group.variants.contains(where: \.isNative) {
-                            Button {
-                                Task { await session.retryUnavailable(voiceKey: group.id) }
-                            } label: {
-                                Label(group.name + " — недоступна, повторить", systemImage: "arrow.clockwise")
-                                    .help(detail)
-                            }.disabled(session.loading)
-                        } else {
-                            Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
-                        }
-                    }
-                }
-                if session.unavailableVoiceCount > 0 {
-                    Divider()
-                    Button(session.showUnavailableVoices
-                           ? "Скрыть недоступные"
-                           : "Показать недоступные (\(session.unavailableVoiceCount))") {
-                        session.showUnavailableVoices.toggle()
-                    }
-                }
-                Divider()
-                Button("Обновить список озвучек") { Task { await session.retryUnavailable() } }
-                    .disabled(session.loading)
-                Button("Скопировать полную диагностику") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(session.completeDiagnosticReport, forType: .string)
-                }
-            } label: {
-                Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            Menu {
-                // The second menu selects the actual provider/quality without
-                // expanding the main voice menu into a flat list of duplicates.
-                let groups = session.selectedVoiceGroup.map { [$0] } ?? session.visibleVoiceGroups
-                ForEach(groups) { group in
-                    Section(group.name) {
-                        ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
-                                                        verifiedIDs: session.verifiedOptionIDs).filter {
-                            $0.isNative && (session.showUnavailableVoices || !session.failedOptionIDs.contains($0.id))
-                        }) { option in
-                    Button {
-                        Task { await session.select(option) }
-                    } label: {
-                        let status = session.failedOptionIDs.contains(option.id) ? " — недоступно" : session.verifiedOptionIDs.contains(option.id) ? " — проверено" : ""
-                        let capability = option.qualityLabel
-                        let name = option.providerID.rawValue + " · " + option.playerName + " · " + capability + status
-                        if session.selectedOption?.id == option.id { Label(name, systemImage: "checkmark") }
-                        else { Text(name) }
-                    }
-                    .disabled(session.loading || session.failedOptionIDs.contains(option.id))
-                        }
-                    }
-                }
-            } label: {
-                Text(session.selectedOption?.quality.map { $0 >= 720 ? "HD" : "SD" } ?? "AUTO")
-                    .font(.system(size: 11, weight: .black))
-                    .padding(.horizontal, 3).padding(.vertical, 2)
-                    .overlay { RoundedRectangle(cornerRadius: 2).stroke(.white, lineWidth: 1.5) }
-                    .help(session.selectedOption?.qualityLabel ?? "Авто")
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.voiceGroups.isEmpty || session.loading)
         }
         .task {
             while !Task.isCancelled {
+                if let item = session.player.currentItem,
+                   let height = Int(exactly: item.presentationSize.height.rounded()), height > 0 {
+                    let identifier = ObjectIdentifier(item)
+                    if measuredResolution?.item != identifier || measuredResolution?.height != height {
+                        measuredResolution = (identifier, height)
+                    }
+                } else if measuredResolution != nil {
+                    measuredResolution = nil
+                }
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { break }
                 await session.recoverFailedItem()
@@ -1479,6 +1893,120 @@ private struct UnifiedPlaybackView: View {
             }
         }
     }
+
+    private var voicePopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Озвучка").font(.headline)
+            if session.discoveringVoices {
+                ProgressView("Загрузка озвучек…").controlSize(.small)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(session.visibleVoiceGroups) { group in
+                        if let option = session.preferredOption(for: group) {
+                            choiceRow(group.name, selected: session.selectedOption?.voiceKey == group.id) {
+                                Task { await session.select(option) }
+                            }
+                            .disabled(session.loading)
+                        } else {
+                            let detail = session.voiceFailureDetail(for: group) ?? "Источник недоступен"
+                            if group.variants.contains(where: \.isNative) {
+                                Button {
+                                    Task { await session.retryUnavailable(voiceKey: group.id) }
+                                } label: {
+                                    Label(group.name, systemImage: "arrow.clockwise").help(detail)
+                                }
+                                .disabled(session.loading || session.discoveringVoices)
+                            } else {
+                                Label(group.name, systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(.secondary)
+                                    .help(detail)
+                            }
+                        }
+                    }
+                    if session.visibleVoiceGroups.isEmpty, !session.discoveringVoices {
+                        Text("Нет доступных озвучек").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .defaultScrollAnchor(.top)
+            .frame(maxHeight: 260)
+
+            if session.unavailableVoiceCount > 0 {
+                Toggle("Показать недоступные (\(session.unavailableVoiceCount))", isOn: Binding(
+                    get: { session.showUnavailableVoices },
+                    set: { session.showUnavailableVoices = $0 }
+                ))
+            }
+            Divider()
+            if displayedQuality == nil, session.selectedVoiceGroup != nil {
+                DisclosureGroup("Плеер и качество") { qualityOptions }
+            }
+            Button("Обновить список") { Task { await session.retryUnavailable() } }
+                .disabled(session.loading || session.discoveringVoices)
+            Button("Скопировать диагностику") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(session.completeDiagnosticReport, forType: .string)
+            }
+        }
+        .padding(12)
+        .frame(width: 290)
+    }
+
+    private var qualityOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let group = session.selectedVoiceGroup {
+                Text(group.name).font(.headline)
+                if session.discoveringQualities {
+                    ProgressView("Загрузка качеств…").controlSize(.small)
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
+                                                        verifiedIDs: session.verifiedOptionIDs).filter(\.isNative)) { option in
+                            let isSelected = session.selectedOption?.id == option.id
+                            let player = option.playerName == option.providerID.rawValue
+                                ? option.playerName : option.providerID.rawValue + " · " + option.playerName
+                            choiceRow(player + " · " + option.qualityLabel,
+                                      selected: isSelected && session.selectedMediaQuality == nil) {
+                                Task {
+                                    if isSelected { await session.selectMediaQuality(nil) }
+                                    else { await session.select(option, exact: true) }
+                                }
+                            }
+                            .disabled(session.loading || session.failedOptionIDs.contains(option.id))
+                            if isSelected {
+                                ForEach(session.mediaQualities) { quality in
+                                    choiceRow(player + " · " + quality.label,
+                                              selected: session.selectedMediaQuality?.id == quality.id) {
+                                        Task { await session.selectMediaQuality(quality) }
+                                    }
+                                    .disabled(session.loading)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+        }
+    }
+
+    private func choiceRow(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                if selected { Image(systemName: "checkmark") }
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
 }
 
 

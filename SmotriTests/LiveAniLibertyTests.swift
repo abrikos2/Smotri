@@ -135,6 +135,33 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testYummyKodikSeasonNativeStartup() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_YUMMY_KODIK_SEASON_CHECK"] == "1" else {
+            throw XCTSkip("YummyAnime Kodik season playback is an opt-in network test.")
+        }
+        struct Response: Decodable { let response: [YummyVideo] }
+        let videosURL = try XCTUnwrap(URL(string: "https://api.yani.tv/anime/8017/videos"))
+        let pageURL = try XCTUnwrap(URL(string: "https://old.yummyani.me/catalog/item/odinochestvo-na-dvoih"))
+        let (data, response) = try await URLSession.shared.data(from: videosURL)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let videos = try JSONDecoder().decode(Response.self, from: data).response
+        let episode = try XCTUnwrap(yummyCatalogEpisodes(videos, pageURL: pageURL).first { $0.number == 1 })
+        let option = try XCTUnwrap(episode.options.first { $0.engine == .kodik && $0.voiceKey == dubbingIdentity("SHIZA Project") })
+        let player = AVPlayer()
+        player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        do {
+            let media = try await CatalogPlaybackProvider().resolveNativeMedia(option)
+            XCTAssertFalse(media.streamsByQuality.isEmpty)
+            print("SMOTRI_YUMMY_SEASON: native qualities " + media.streamsByQuality.keys.sorted().map(String.init).joined(separator: ","))
+            try await DirectPlaybackPreparation.start(media.url, player: player)
+            XCTAssertEqual(player.currentItem?.status, .readyToPlay)
+        } catch {
+            XCTFail("YummyAnime Kodik season startup: " + safeCode(error))
+        }
+    }
+
     /// Uses an application key explicitly configured for CI. It is not stored
     /// in preferences or printed in logs. The catalogue must confirm the title.
     @MainActor

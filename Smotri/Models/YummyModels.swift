@@ -225,15 +225,24 @@ struct YummyVideo: Decodable, Identifiable {
         guard let url else { return nil }
         let studio = data?.dubbing ?? "Неизвестная озвучка"
         let player = data?.player ?? "Веб-плеер"
-        if let pageURL, isYummyProviderPage(pageURL),
-           normalizedPlayerName(player) == "AniBoom",
-           ["aniboom.one", "aniboom.tv"].contains(url.host?.lowercased() ?? ""),
-           url.user == nil, url.password == nil, url.port == nil || url.port == 443 {
-            var option = PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
-                location: .deferred(PlaybackReference(resolver: .animeGo, url: url, catalogPage: pageURL)),
-                upstreamPlayer: player, provider: .yummy, studio: studio)
-            option.skipMarkers = skips
-            return option
+        if let pageURL, isYummyProviderPage(pageURL) {
+            let resolver: PlaybackReference.Resolver?
+            switch normalizedPlayerName(player) {
+            case "AniBoom" where ["aniboom.one", "aniboom.tv"].contains(url.host?.lowercased() ?? "")
+                && url.user == nil && url.password == nil && (url.port == nil || url.port == 443):
+                resolver = .animeGo
+            case "Kodik" where KodikPlaybackAPI.supports(url, episode: episode):
+                resolver = .kodik
+            default:
+                resolver = nil
+            }
+            if let resolver {
+                var option = PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
+                    location: .deferred(PlaybackReference(resolver: resolver, url: url, catalogPage: pageURL)),
+                    upstreamPlayer: player, provider: .yummy, studio: studio)
+                option.skipMarkers = skips
+                return option
+            }
         }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
