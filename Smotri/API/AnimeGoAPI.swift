@@ -306,7 +306,7 @@ enum KodikPlaybackAPI {
         func seconds(_ value: Substring) -> Double? {
             let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
             guard (2...3).contains(parts.count) else { return nil }
-            let numbers = parts.compactMap(Int.init)
+            let numbers: [Int] = parts.compactMap { part in Int(String(part)) }
             guard numbers.count == parts.count, numbers.allSatisfy({ $0 >= 0 }),
                   numbers.dropFirst().allSatisfy({ $0 < 60 }), numbers[0] <= 180 else { return nil }
             return Double(numbers.reduce(0) { $0 * 60 + $1 })
