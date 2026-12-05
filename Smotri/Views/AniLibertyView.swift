@@ -197,7 +197,7 @@ struct AniLibertyView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            TextField("Поиск релиза ...", text: $search)
+            TextField("Название или ссылка AnimeGO ...", text: $search)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16))
                 .focused($searchFocused)
@@ -269,6 +269,22 @@ struct AniLibertyView: View {
         guard term.count >= 3 else { return }
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
         searching = true
+        if let page = AnimeGoSearch.directTitleURL(term) {
+            do {
+                let title = try await AnimeGoSearch.title(at: page)
+                guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                nativeSearchItems = []
+                yummyItems = []
+                animeGo = [title]
+                searchResults = groupedSearchSuggestions([.animeGo(title)], query: title.title)
+            } catch {
+                guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                let failure = error as NSError
+                searchWarnings = ["AnimeGo: \(failure.domain) (\(failure.code))"]
+            }
+            searching = false
+            return
+        }
         async let liberty = loadLiberty(term)
         async let go = loadAnimeGo(term)
         async let yummyResult = loadYummy(term)
