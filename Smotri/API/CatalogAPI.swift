@@ -532,6 +532,38 @@ final class AnimeGoAccount {
         return try await session.data(for: request)
     }
 
+    /// Check the public login form without sending an account identifier or password.
+    static func fetchLoginForm(session: URLSession) async throws -> AnimeGoLoginForm {
+        let url = URL(string: "https://animego.me/login")!
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+        let (body, response) = try await session.data(for: request)
+        let http = try Self.checked(response, data: body, stage: "AnimeGo.LoginFormHTTP")
+        guard http.url?.path == "/login", let html = String(data: body, encoding: .utf8) else {
+            throw NSError(domain: "AnimeGo.LoginFormUnavailable", code: 2)
+        }
+        return try AnimeGoLoginForm.parse(html)
+    }
+
+    static func probeLoginForm() async throws {
+        let probe = Self.makeSession()
+        defer { probe.invalidateAndCancel() }
+        _ = try await Self.fetchLoginForm(session: probe)
+    }
+
+    func checkLoginAvailability() async {
+        guard !busy else { return }
+        busy = true
+        status = "Проверка доступности формы входа…"
+        defer { busy = false }
+        do {
+            try await Self.probeLoginForm()
+            status = "Форма входа доступна. Можно ввести данные аккаунта."
+        } catch {
+            status = "Форма входа недоступна: " + CatalogNetwork.diagnosticCode(error)
+        }
+    }
+
     func login(username: String, password: String) async {
         guard !busy, !username.isEmpty, !password.isEmpty else { return }
         busy = true
@@ -542,17 +574,10 @@ final class AnimeGoAccount {
         defer { if !adopted { fresh.invalidateAndCancel() } }
         do {
             let url = URL(string: "https://animego.me/login")!
-            var request = URLRequest(url: url, timeoutInterval: 15)
-            request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
-            let (body, response) = try await fresh.data(for: request)
-            let http = try Self.checked(response, data: body)
-            guard http.url?.path == "/login", let html = String(data: body, encoding: .utf8) else {
-                throw NSError(domain: "AnimeGo.LoginFormUnavailable", code: 2)
-            }
-            let form = try AnimeGoLoginForm.parse(html)
+            let form = try await Self.fetchLoginForm(session: fresh)
             status = "Отправка формы входа…"
             let (result, loginResponse) = try await fresh.data(for: form.request(username: username, password: password))
-            _ = try Self.checked(loginResponse, data: result)
+            _ = try Self.checked(loginResponse, data: result, stage: "AnimeGo.LoginSubmitHTTP")
             try Task.checkCancellation()
             guard let cookie = fresh.configuration.httpCookieStorage?.cookies(for: url)?.first(where: Self.validRememberCookie) else {
                 throw NSError(domain: "AnimeGo.LoginNotConfirmed", code: 1)
@@ -566,7 +591,8 @@ final class AnimeGoAccount {
             status = Self.saveCookie(cookie) ? "Сессия получена и сохранена. Проверьте доступ к тайтлу."
                 : "Сессия получена, но Keychain недоступен. Вход сохранён только до закрытия приложения."
         } catch {
-            status = "Вход не подтверждён: " + CatalogNetwork.diagnosticCode(error)
+            let formStage = status == "Получение формы входа…"
+            status = (formStage ? "Форма входа недоступна. Пароль не отправлялся: " : "Вход не подтверждён: ") + CatalogNetwork.diagnosticCode(error)
         }
     }
 
@@ -580,12 +606,12 @@ final class AnimeGoAccount {
         status = "Локальная сессия удалена."
     }
 
-    private static func checked(_ response: URLResponse, data: Data) throws -> HTTPURLResponse {
+    private static func checked(_ response: URLResponse, data: Data, stage: String) throws -> HTTPURLResponse {
         guard let http = response as? HTTPURLResponse, let url = http.url, isAnimeGoWebsiteOrigin(url) else {
             throw URLError(.badServerResponse)
         }
         guard (200..<300).contains(http.statusCode) else {
-            throw CatalogNetwork.animeGoHTTPError("AnimeGo.LoginHTTP", response: http, data: data)
+            throw CatalogNetwork.animeGoHTTPError(stage, response: http, data: data)
         }
         return http
     }
