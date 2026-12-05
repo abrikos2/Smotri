@@ -479,6 +479,13 @@ final class PlaybackSession {
     var options: [PlaybackOption] = []
     var selectedOption: PlaybackOption?
     var nativeOptions: [PlaybackOption] { options.filter(\.isNative) }
+    var selectedSkipMarkers: PlaybackSkipMarkers {
+        if let marks = selectedOption?.skipMarkers, marks.hasMarkers { return marks }
+        return PlaybackSkipMarkers(opening: selectedEpisode?.opening, ending: selectedEpisode?.ending)
+    }
+    var selectedSkipMarkersVerified: Bool {
+        selectedOption?.skipMarkers?.hasMarkers == true || selectedOption?.providerID == .aniLiberty
+    }
     // Kept for compatibility with the existing tests; native playback never sets an embed URL.
     var embeddedURL: URL?
     var loading = false
@@ -1253,9 +1260,9 @@ private struct UnifiedPlaybackView: View {
     let onClose: () -> Void
     var body: some View {
         UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
-                            opening: session.selectedEpisode?.opening,
-                            ending: session.selectedEpisode?.ending,
-                            skipTimingsVerified: session.selectedOption?.providerID == .aniLiberty,
+                            opening: session.selectedSkipMarkers.opening,
+                            ending: session.selectedSkipMarkers.ending,
+                            skipTimingsVerified: session.selectedSkipMarkersVerified,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
