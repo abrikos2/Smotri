@@ -243,6 +243,10 @@ enum KodikPlaybackAPI {
     }
 
     static func stream(for reference: PlaybackReference) async throws -> URL {
+        try await streamWithMarkers(for: reference).url
+    }
+
+    static func streamWithMarkers(for reference: PlaybackReference) async throws -> ResolvedNativeMedia {
         let embed = reference.url
         guard supports(embed), let page = reference.catalogPage,
               isAnimeGoProviderPage(page) || isYummyProviderPage(page) else {
@@ -290,7 +294,33 @@ enum KodikPlaybackAPI {
         post.setValue("https://" + (embed.host ?? ""), forHTTPHeaderField: "Origin")
         post.httpBody = form(fields).data(using: .utf8)
         let data = try await requestData(post, session: session, origin: embed)
-        return try mediaURL(from: data)
+        let url = try mediaURL(from: data)
+        return ResolvedNativeMedia(url: url, markers: parseSkipMarkers(playerData.html))
+    }
+
+    /// Parse only timing metadata already present in the successful player page.
+    /// Two ordered intervals identify opening and ending. A lone unlabeled
+    /// interval is ambiguous and must not trigger an automatic seek.
+    static func parseSkipMarkers(_ html: String) -> PlaybackSkipMarkers? {
+        guard let raw = capture(#"playerSettings\s*\.\s*skipButton\s*=\s*parseSkipButton\s*\(\s*['"]([0-9:,\s-]+)['"]"#, html) else { return nil }
+        func seconds(_ value: Substring) -> Double? {
+            let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+            guard (2...3).contains(parts.count) else { return nil }
+            let numbers = parts.compactMap(Int.init)
+            guard numbers.count == parts.count, numbers.allSatisfy({ $0 >= 0 }),
+                  numbers.dropFirst().allSatisfy({ $0 < 60 }), numbers[0] <= 180 else { return nil }
+            return Double(numbers.reduce(0) { $0 * 60 + $1 })
+        }
+        let segments = raw.split(separator: ",", omittingEmptySubsequences: false)
+        guard segments.count == 2 else { return nil }
+        let values = segments.compactMap { segment -> PlaybackSegment? in
+            let bounds = segment.split(separator: "-", omittingEmptySubsequences: false)
+            guard bounds.count == 2, let start = seconds(bounds[0]), let end = seconds(bounds[1]), end > start else { return nil }
+            return PlaybackSegment(start: start, stop: end)
+        }
+        guard values.count == 2, let firstEnd = values[0].stop, let secondStart = values[1].start,
+              firstEnd <= secondStart else { return nil }
+        return PlaybackSkipMarkers(opening: values[0], ending: values[1])
     }
 
     /// Separate an actual provider error page from a changed response format.
