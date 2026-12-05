@@ -208,7 +208,8 @@ final class LiveAniLibertyTests: XCTestCase {
             throw XCTSkip("AnimeGo discovery runs in its own CI step.")
         }
         let query = "Монолог фармацевта 3"
-        var selected: AnimeGoTitle?
+        let season3 = AnimeGoTitle(path: "/anime/monolog-farmatsevta-3-3803",
+                                   title: query, english: nil, year: nil, posterURL: nil)
         func report(_ stage: String, _ operation: () async throws -> String) async {
             let start = Date()
             do {
@@ -222,19 +223,15 @@ final class LiveAniLibertyTests: XCTestCase {
         }
         await report("season3_search") {
             let titles = try await AnimeGoSearch.search(query)
-            let matches = titles.filter { matchKey($0.title) == matchKey(query) }
-            guard matches.count == 1, let title = matches.first else {
+            let matches = titles.filter { $0.path == season3.path }
+            guard matches.count == 1 else {
                 throw NSError(domain: "AnimeGo.ExactTitleCount", code: matches.count)
             }
-            selected = title
-            return "exact title found"
+            return "exact title ID 3803 found"
         }
         let control = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
                                    title: "Богиня", english: nil, year: nil, posterURL: nil)
-        for (prefix, title) in [("control", control), ("season3", selected)].compactMap({ pair -> (String, AnimeGoTitle)? in
-            guard let title = pair.1 else { return nil }
-            return (pair.0, title)
-        }) {
+        for (prefix, title) in [("control", control), ("season3", season3)] {
             await report(prefix + "_page") {
                 guard let text = try await AnimeGoSearch.description(for: title), !text.isEmpty else {
                     throw NSError(domain: "AnimeGo.DescriptionMissing", code: 1)
@@ -254,11 +251,6 @@ final class LiveAniLibertyTests: XCTestCase {
                 guard !options.isEmpty else { throw NSError(domain: "AnimeGo.VoicesMissing", code: 1) }
                 return "\(options.count) advertised; \(options.filter(\.isNative).count) native candidates (not playback proof)"
             }
-        }
-        if selected == nil {
-            print("SMOTRI_ANIMEGO_STAGE | season3_page | NOT_RUN | search failed")
-            print("SMOTRI_ANIMEGO_STAGE | season3_episodes | NOT_RUN | search failed")
-            print("SMOTRI_ANIMEGO_STAGE | season3_voices | NOT_RUN | search failed")
         }
     }
 
