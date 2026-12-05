@@ -8,11 +8,17 @@ protocol PlaybackProviding {
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode]
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption]
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation
+    func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia
     var discoveryDiagnostics: [String] { get }
     func invalidateCache()
 }
 
 extension PlaybackProviding {
+    func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia {
+        guard case .direct(let url) = try await resolve(option) else { throw URLError(.unsupportedURL) }
+        return ResolvedNativeMedia(url: url, markers: option.skipMarkers)
+    }
+
     var discoveryDiagnostics: [String] { [] }
     func invalidateCache() {}
 }
@@ -422,8 +428,21 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     }
 
     func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation {
+        if option.isNative {
+            return .direct(try await resolveNativeMedia(option).url)
+        }
+        return option.location
+    }
+
+    func resolveNativeMedia(_ option: PlaybackOption) async throws -> ResolvedNativeMedia {
         do {
-            return try await CatalogPlaybackAPI.resolve(option)
+            if case .deferred(let reference) = option.location, reference.resolver == .kodik {
+                return try await KodikPlaybackAPI.streamWithMarkers(for: reference)
+            }
+            guard case .direct(let url) = try await CatalogPlaybackAPI.resolve(option) else {
+                throw URLError(.unsupportedURL)
+            }
+            return ResolvedNativeMedia(url: url, markers: option.skipMarkers)
         } catch {
             if CatalogNetwork.isExplicitDenial(error) {
                 hadExplicitDenial = true
@@ -856,13 +875,14 @@ final class PlaybackSession {
         let index: Int
         let url: URL?
         let failure: String?
+        var markers: PlaybackSkipMarkers? = nil
     }
 
     private func resolveCandidate(_ option: PlaybackOption, index: Int) async -> ResolvedCandidate {
         do {
             try Task.checkCancellation()
-            let location = try await withThrowingTaskGroup(of: PlaybackLocation.self) { group in
-                group.addTask { @MainActor in try await self.provider.resolve(option) }
+            let media = try await withThrowingTaskGroup(of: ResolvedNativeMedia.self) { group in
+                group.addTask { @MainActor in try await self.provider.resolveNativeMedia(option) }
                 group.addTask {
                     try await Task.sleep(for: .seconds(7))
                     throw URLError(.timedOut)
@@ -871,12 +891,12 @@ final class PlaybackSession {
                 guard let first = try await group.next() else { throw URLError(.resourceUnavailable) }
                 return first
             }
-            guard case .direct(let url) = location,
-                  url.scheme?.lowercased() == "https", url.host != nil else {
+            let url = media.url
+            guard url.scheme?.lowercased() == "https", url.host != nil else {
                 throw URLError(.unsupportedURL)
             }
             try Task.checkCancellation()
-            return ResolvedCandidate(index: index, url: url, failure: nil)
+            return ResolvedCandidate(index: index, url: url, failure: nil, markers: media.markers)
         } catch {
             return ResolvedCandidate(index: index, url: nil, failure: Self.failureCode(error))
         }
@@ -902,8 +922,15 @@ final class PlaybackSession {
             embeddedURL = nil
             try await prepare(url, player, position, autoplay)
             guard requestID == request, !Task.isCancelled else { return false }
-            selectedOption = option
-            if preferredStudio == nil { rememberVoice(option) }
+            var selected = option
+            if let markers = resolved.markers, markers.hasMarkers {
+                selected.skipMarkers = markers
+                if let index = options.firstIndex(where: { $0.id == option.id }) {
+                    options[index] = selected
+                }
+            }
+            selectedOption = selected
+            if preferredStudio == nil { rememberVoice(selected) }
             verifiedOptionIDs.insert(option.id)
             failedOptionIDs.remove(option.id)
             optionFailures[option.id] = nil
