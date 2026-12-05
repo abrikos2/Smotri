@@ -221,6 +221,10 @@ final class LiveAniLibertyTests: XCTestCase {
                 XCTFail(stage + ": " + code)
             }
         }
+        await report("login_form_without_credentials") {
+            try await AnimeGoAccount.probeLoginForm()
+            return "public form and CSRF field available; no credentials submitted"
+        }
         await report("season3_search") {
             let titles = try await AnimeGoSearch.search(query)
             let matches = titles.filter { $0.path == season3.path }
