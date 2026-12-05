@@ -435,6 +435,21 @@ private final class HistoryLaunchProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func animeGoSynopsisDoesNotLeakStimulusAttributesWithGreaterThanSigns() {
+        let html = """
+        <div class="entity">
+            <div class="description"
+                data-action="click->spoiler#click keydown->spoiler#keydown"
+                data-read-more-hide-mode-value="display"
+                data-read-more-show-content-value='Развернуть'>
+                <p>Первый абзац.</p>
+                <div data-action='click->read-more#toggle'><p>Полный сюжет.</p></div>
+            </div>
+        </div>
+        """
+        #expect(AnimeGoSearch.parseDescription(html) == "Первый абзац.\n\nПолный сюжет.")
+    }
+
     @Test func animeGoSynopsisUsesEntityDescriptionNotSEOOrOtherBlocks() {
         let html = """
         <meta name="description" content="Смотреть онлайн аниме — начало сюжета...">
