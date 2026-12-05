@@ -1179,35 +1179,11 @@ struct UnifiedSourceDetailView: View {
                                     .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.episodes.isEmpty)
                                 Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.episodes.count)").foregroundStyle(.secondary)
-                                Spacer()
-                                Button(role: .destructive) {
-                                    confirmHistoryReset = true
-                                } label: {
-                                    Label("Сбросить историю", systemImage: "arrow.counterclockwise")
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(session.titleProgress == nil || session.loading)
                             }
-                            if let onRelatedRelease, !relatedReleases.isEmpty {
-                                Text("Связанные релизы").font(.headline)
-                                ScrollView(.horizontal) {
-                                    HStack(alignment: .top, spacing: 12) {
-                                        ForEach(relatedReleases) { item in
-                                            Button { onRelatedRelease(item) } label: {
-                                                VStack(alignment: .leading) {
-                                                    AsyncImage(url: item.posterURL) { image in image.resizable().scaledToFill() } placeholder: { Rectangle().fill(.white.opacity(0.08)) }
-                                                        .frame(width: 100, height: 145).clipped()
-                                                    Text(item.name.main).font(.caption).lineLimit(2).frame(width: 100, alignment: .leading)
-                                                }
-                                            }.buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
+                            RelatedReleaseCards(shikimoriID: session.shikimoriID,
+                                                releases: onRelatedRelease == nil ? [] : relatedReleases,
+                                                onRelatedRelease: onRelatedRelease, onOpen: onRelatedYummy)
                             if let relatedError { Text(relatedError).font(.caption).foregroundStyle(.secondary) }
-                            if let id = session.shikimoriID, let onRelatedYummy {
-                                RelatedYummyTitles(shikimoriID: id, onOpen: onRelatedYummy)
-                            }
                             if session.loading && session.episodes.isEmpty {
                                 ProgressView("Загрузка серий…")
                             } else if let error = session.error, session.episodes.isEmpty {
@@ -1219,7 +1195,9 @@ struct UnifiedSourceDetailView: View {
                                 UnifiedEpisodeList(episodes: session.episodes,
                                                    selectedID: session.selectedEpisode?.id,
                                                    completedIDs: session.completedEpisodeIDs,
-                                                   episodeProgress: session.episodeProgress) { episode in
+                                                   episodeProgress: session.episodeProgress,
+                                                   onResetHistory: { confirmHistoryReset = true },
+                                                   canResetHistory: session.titleProgress != nil && !session.loading) { episode in
                                     Task { await session.open(episode) }
                                 }
                             }
@@ -1289,33 +1267,49 @@ struct UnifiedSourceDetailView: View {
     }
 }
 
-private struct RelatedYummyTitles: View {
-    let shikimoriID: Int
-    let onOpen: (YummyTitle) -> Void
+private struct RelatedReleaseCards: View {
+    let shikimoriID: Int?
+    let releases: [Release]
+    let onRelatedRelease: ((Release) -> Void)?
+    let onOpen: ((YummyTitle) -> Void)?
     @State private var items: [ShikimoriRelated.Anime] = []
     @State private var loadingID: Int?
     @State private var error: String?
     @State private var openTask: Task<Void, Never>?
 
+    private var fallbackSeasons: [ShikimoriRelated.Anime] {
+        unrepresentedRelatedSeasons(items, releases: releases, currentID: shikimoriID)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !items.isEmpty {
-                Text("Связанные сезоны").font(.headline)
-                ForEach(items, id: \.id) { item in
-                    Button {
-                        openTask = Task { await open(item) }
-                    } label: {
-                        HStack {
-                            Text(item.russian?.isEmpty == false ? item.russian ?? item.name : item.name)
-                            if loadingID == item.id { ProgressView().controlSize(.small) }
+            if !releases.isEmpty || !fallbackSeasons.isEmpty {
+                Text("Связанные релизы").font(.headline)
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(releases) { item in
+                            Button { onRelatedRelease?(item) } label: {
+                                card(title: item.name.main, poster: item.posterURL, loading: false)
+                            }.buttonStyle(.plain)
+                        }
+                        ForEach(fallbackSeasons, id: \.id) { item in
+                            Button {
+                                openTask = Task { await open(item) }
+                            } label: {
+                                card(title: item.title, poster: item.posterURL, loading: loadingID == item.id)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(loadingID != nil)
                         }
                     }
-                    .disabled(loadingID != nil)
                 }
             }
             if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
         .task(id: shikimoriID) {
+            items = []
+            error = nil
+            guard let shikimoriID, onOpen != nil else { return }
             do {
                 let result = try await ShikimoriClient.seasons(for: shikimoriID)
                 guard !Task.isCancelled else { return }
@@ -1326,6 +1320,22 @@ private struct RelatedYummyTitles: View {
             }
         }
         .onDisappear { openTask?.cancel() }
+    }
+
+    private func card(title: String, poster: URL?, loading: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AsyncImage(url: poster) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Rectangle().fill(.white.opacity(0.08))
+                    .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+            }
+            .frame(width: 100, height: 145).clipped()
+            .overlay { if loading { ProgressView().controlSize(.small) } }
+            Text(title).font(.caption).lineLimit(2)
+                .frame(width: 100, alignment: .leading)
+        }
+        .help(title)
     }
 
     private func open(_ item: ShikimoriRelated.Anime) async {
@@ -1339,7 +1349,7 @@ private struct RelatedYummyTitles: View {
                 return
             }
             error = nil
-            onOpen(title)
+            onOpen?(title)
         } catch {
             guard !Task.isCancelled else { return }
             self.error = "Не удалось открыть сезон в YummyAnime."
