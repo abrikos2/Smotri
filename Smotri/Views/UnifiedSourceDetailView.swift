@@ -905,7 +905,6 @@ struct UnifiedSourceDetailView: View {
                     if let onLibraryPage { onLibraryPage(page) } else { onBack() }
                 }, onClose: closePlayback)
             } else {
-                PosterGate(urls: [session.presentation.posterURL] + relatedReleases.map(\.posterURL)) {
                 VStack(spacing: 0) {
                     HStack {
                         Button(action: onBack) { Label("Назад", systemImage: "chevron.left") }
@@ -931,7 +930,7 @@ struct UnifiedSourceDetailView: View {
                                         ForEach(relatedReleases) { item in
                                             Button { onRelatedRelease(item) } label: {
                                                 VStack(alignment: .leading) {
-                                                    CachedPoster(url: item.posterURL) { image in image.resizable().scaledToFill() } placeholder: { Rectangle().fill(.white.opacity(0.08)) }
+                                                    AsyncImage(url: item.posterURL) { image in image.resizable().scaledToFill() } placeholder: { Rectangle().fill(.white.opacity(0.08)) }
                                                         .frame(width: 100, height: 145).clipped()
                                                     Text(item.name.main).font(.caption).lineLimit(2).frame(width: 100, alignment: .leading)
                                                 }
@@ -962,7 +961,6 @@ struct UnifiedSourceDetailView: View {
                         .frame(maxWidth: 1200, alignment: .leading)
                         .frame(maxWidth: .infinity)
                     }
-                }
                 }
             }
         }
