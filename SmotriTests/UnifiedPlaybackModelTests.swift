@@ -343,6 +343,16 @@ struct UnifiedPlaybackModelTests {
         #expect(!YummyVideo.isMedia(URL(string:"https://yani.tv.example.com/video.mp4")!))
     }
 
+    @Test func yummyKodikExposesNativeQualityResolverForConfirmedEmbed() throws {
+        let json = #"{"video_id":9,"number":"1","iframe_url":"https://kodikplayer.com/seria/1/example/720p","data":{"dubbing":"AniDUB","player":"Kodik"}}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/example"))
+        let option = try #require(video.unifiedOption(pageURL: page, episode: 1))
+        #expect(option.engine == .kodik)
+        #expect(option.providerID == .yummy)
+        #expect(video.unifiedOption(pageURL: nil, episode: 1)?.isNative == false)
+    }
+
     @Test func yummyAniBoomUsesItsOwnConfirmedCatalogueContext() throws {
         let json = #"{"id":10,"number":1,"iframe_url":"https://aniboom.one/example","data":{"dubbing":"Example Studio","player":"AniBoom"}}"#
         let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))

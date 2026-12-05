@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import Combine
 import AppKit
 
 @MainActor
@@ -73,32 +74,82 @@ final class EscapeMonitorView: NSView {
 }
 
 private struct PlayerMouseActivity: NSViewRepresentable {
+    let hideCursor: Bool
     let action: () -> Void
 
-    func makeNSView(context: Context) -> PlayerMouseMonitor {
-        let view = PlayerMouseMonitor()
+    func makeNSView(context: Context) -> PlayerMouseMonitor { PlayerMouseMonitor() }
+
+    func updateNSView(_ view: PlayerMouseMonitor, context: Context) {
         view.action = action
-        return view
+        view.hideCursor = hideCursor
     }
 
-    func updateNSView(_ view: PlayerMouseMonitor, context: Context) { view.action = action }
+    static func dismantleNSView(_ view: PlayerMouseMonitor, coordinator: ()) {
+        view.detach()
+    }
 }
 
 private final class PlayerMouseMonitor: NSView {
     var action: (() -> Void)?
+    var hideCursor = false {
+        didSet { updateCursor() }
+    }
+    private var cursorIsHidden = false
     private var monitor: Any?
+    private var tracking: NSTrackingArea?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        detach()
         guard let window else { return }
         window.acceptsMouseMovedEvents = true
+        NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey),
+                                               name: NSWindow.didResignKeyNotification, object: window)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             guard let self, event.window === self.window,
                   self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
+            self.setCursorHidden(false)
             self.action?()
             return event
         }
+        updateCursor()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeInKeyWindow],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseExited(with event: NSEvent) { setCursorHidden(false) }
+
+    @objc private func windowResignedKey() { setCursorHidden(false) }
+
+    private func updateCursor() {
+        guard hideCursor, let window, window.isKeyWindow,
+              bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else {
+            setCursorHidden(false)
+            return
+        }
+        setCursorHidden(true)
+    }
+
+    private func setCursorHidden(_ hidden: Bool) {
+        guard hidden != cursorIsHidden else { return }
+        cursorIsHidden = hidden
+        if hidden { NSCursor.hide() }
+        else { NSCursor.unhide() }
+    }
+
+    func detach() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        NotificationCenter.default.removeObserver(self)
+        setCursorHidden(false)
     }
 
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
@@ -244,12 +295,14 @@ struct PlaybackSettingsSheet: View {
 struct UnifiedPlayerScreen<Toolbar: View>: View {
     let player: AVPlayer
     var loading = false
+    var keepsToolbarVisible = false
     var error: String? = nil
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
     var skipTimingsVerified = true
     var episodes: [CatalogEpisode] = []
     var selectedEpisodeID: String? = nil
+    var upcomingEpisodes: [Double: UpcomingEpisode] = [:]
     var completedEpisodeIDs: Set<String> = []
     var episodeProgress: [String: Double] = [:]
     var title: String = ""
@@ -257,25 +310,31 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var notice: String? = nil
     var errorSummary: String? = nil
     var onRetry: (() -> Void)? = nil
+    var playbackWebsite: URL? = nil
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
     let onBack: () -> Void
     @ViewBuilder let toolbar: Toolbar
     @State private var showsEpisodes = false
     @State private var showToolbar = true
-    @State private var hoveringToolbar = false
+    private enum ControlsRegion { case timeline, navigation, transport, settings }
+    @State private var hoveredRegions: Set<ControlsRegion> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hideTask: Task<Void, Never>?
     @State private var fullScreen = false
     @State private var position = 0.0
     @State private var duration = 0.0
     @State private var editing = false
+    @State private var pendingSeek: (id: UUID, item: ObjectIdentifier, position: Double)?
     @State private var playing = false
     @State private var volume = 1.0
+    @State private var lastAudibleVolume = 1.0
     @State private var speed: Float = 1
     @State private var feedbackIcon: String?
     @State private var feedbackTask: Task<Void, Never>?
     @State private var speedMenu = false
     @State private var showsDiagnostics = false
+    @State private var displayedNotice: String?
     @State private var pipController: AVPictureInPictureController?
     @State private var pipPossible = false
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automaticSkip = false
@@ -285,7 +344,25 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
     @State private var endedItemID: ObjectIdentifier?
 
+    private struct AutomaticSkipContext: Equatable {
+        let opening: PlaybackSegment?
+        let ending: PlaybackSegment?
+        let enabled: Bool
+        let delay: Double
+        let playbackUnavailable: Bool
+    }
+
+    private var automaticSkipContext: AutomaticSkipContext {
+        AutomaticSkipContext(opening: opening, ending: ending, enabled: automaticSkip,
+                             delay: skipDelay, playbackUnavailable: loading || error != nil)
+    }
+
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
+    private var controlsPinned: Bool {
+        keepsToolbarVisible || showsEpisodes || speedMenu || showsDiagnostics || loading || error != nil || player.currentItem == nil
+    }
+    private var controlsVisible: Bool { showToolbar || controlsPinned }
+    private var controlsAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.21) }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -298,7 +375,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 })
                     .contentShape(Rectangle())
                     .gesture(TapGesture(count: 2).onEnded { toggleFullscreen() }
-                        .exclusively(before: TapGesture().onEnded { togglePlayback() }))
+                        .exclusively(before: TapGesture().onEnded { togglePlayback(hideOnPause: true) }))
             }
             if loading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -311,6 +388,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 } actions: {
                     VStack(spacing: 10) {
                         if let onRetry { Button("Повторить проверку", action: onRetry) }
+                        if let playbackWebsite { Link("Открыть на сайте источника", destination: playbackWebsite) }
                         Button("Диагностика") { showsDiagnostics = true }
                             .popover(isPresented: $showsDiagnostics) {
                                 VStack(alignment: .leading, spacing: 12) {
@@ -342,145 +420,159 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                     .background(.black.opacity(0.30), in: Circle())
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
-                    .transition(.opacity)
+                    .transition(.scale(scale: reduceMotion ? 1 : 0.94).combined(with: .opacity))
             }
-            if showToolbar || showsEpisodes || player.currentItem == nil || loading {
-                VStack(spacing: 8) {
-                    if let notice {
-                        Text(notice).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    HStack(alignment: .bottom) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(title).font(.system(size: 16, weight: .bold)).lineLimit(1)
-                            if let index {
-                                Text(episodes[index].displayTitle)
-                                    .font(.system(size: 32, weight: .bold)).lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        Text("\(clock(position)) / \(clock(duration))")
-                            .font(.system(size: 13, weight: .bold).monospacedDigit())
-                    }
-                    LibrixTrack(value: $position, maximum: duration, color: SmotriTheme.accent, timeLabel: true) { active in
-                        editing = active
-                        if !active { seek(position) }
-                    }
-                    .accessibilityLabel("Позиция воспроизведения")
-                    HStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            if let onLibraryPage {
-                                Button { onLibraryPage(.releases) } label: {
-                                    LibrixIcon(name: "view-column")
-                                }.help("К списку релизов")
-                            }
-                            Button(action: onBack) {
-                                AsyncImage(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
-                                    .frame(width: 24, height: 24).clipShape(Circle())
-                            }.help("К релизу")
-                            if let onLibraryPage {
-                                Button { onLibraryPage(.favorites) } label: {
-                                    LibrixIcon(name: "star")
-                                }.help("Избранное")
-                            }
-                            Button { showsEpisodes.toggle(); revealToolbar() } label: {
-                                LibrixIcon(name: "playlist-play")
-                            }.help("Эпизоды")
-                            Spacer(minLength: 0)
-                        }
+            VStack(spacing: 8) {
+                if let notice = displayedNotice {
+                    Text(notice).font(.system(size: 12)).foregroundStyle(.white.opacity(0.85))
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack(spacing: 8) {
-                            Button { step(-1) } label: { LibrixIcon(name: "skip-previous") }
-                                .disabled(index.map { $0 == 0 } ?? true).help("Предыдущий эпизод")
-                            Button { togglePlayback() } label: {
-                                LibrixIcon(name: playing ? "pause" : "play", size: 40)
-                            }
-                            .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerPlaySize))
-                            .disabled(loading || player.currentItem == nil)
-                            .help(playing ? "Пауза" : "Воспроизвести")
-                            Button { step(1) } label: { LibrixIcon(name: "skip-next") }
-                                .disabled(index.map { $0 + 1 >= episodes.count } ?? true).help("Следующий эпизод")
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        HStack(spacing: 8) {
-                            Spacer(minLength: 0)
-                            Button {
-                                volume = volume == 0 ? 1 : 0; player.volume = Float(volume)
-                            } label: { Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 20)) }
-                            .help("Звук")
-                            LibrixTrack(value: $volume, maximum: 1, color: .white, step: 0.1) { _ in
-                                player.volume = Float(volume)
-                            }
-                            .frame(width: 70)
-                            .onChange(of: volume) { _, value in player.volume = Float(value) }
-                            .accessibilityLabel("Громкость")
-                            toolbar
-                            Button {
-                                speedMenu.toggle(); revealToolbar()
-                            } label: {
-                                Text("\(speed.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
-                                    .font(.system(size: 12, weight: .bold))
-                            }
-                            .popover(isPresented: $speedMenu, arrowEdge: .bottom) {
-                                VStack(spacing: 0) {
-                                    ForEach(SmotriTheme.playerSpeeds, id: \.self) { rate in
-                                        Button {
-                                            speed = rate
-                                            if player.rate != 0 { player.rate = rate }
-                                            speedMenu = false
-                                            revealToolbar()
-                                        } label: {
-                                            HStack {
-                                                Text("\(rate.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
-                                                Spacer()
-                                                if rate == speed { Image(systemName: "checkmark") }
-                                            }
-                                            .font(.system(size: 13))
-                                            .padding(.horizontal, 16).frame(height: 40)
-                                            .background(rate == speed ? Color.white.opacity(0.12) : .clear)
-                                            .contentShape(Rectangle())
-                                        }.buttonStyle(.plain)
-                                    }
-                                }
-                                .frame(width: 126)
-                                .background(SmotriTheme.surface)
-                            }
-                            if AVPictureInPictureController.isPictureInPictureSupported() {
-                                Button {
-                                    guard let pipController else { return }
-                                    if pipController.isPictureInPictureActive { pipController.stopPictureInPicture() }
-                                    else if pipController.isPictureInPicturePossible { pipController.startPictureInPicture() }
-                                } label: {
-                                    Image(systemName: "pip.enter").font(.system(size: 22))
-                                }
-                                .disabled(!pipPossible)
-                                .help("Картинка в картинке")
-                            }
-                            Button { toggleFullscreen() } label: {
-                                if fullScreen {
-                                    Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 24))
-                                } else {
-                                    LibrixIcon(name: "fullscreen", size: 28)
-                                }
-                            }.help("Полноэкранный режим")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerControlSize))
+                        .allowsHitTesting(false)
                 }
-                .padding(.horizontal, SmotriTheme.playerInset)
-                .padding(.bottom, SmotriTheme.playerInset)
-                .padding(.top, 0)
-                .background(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.5), location: 0.5), .init(color: .black.opacity(0.5), location: 1)], startPoint: .top, endPoint: .bottom))
-                .onHover { hoveringToolbar = $0; revealToolbar() }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.system(size: 16, weight: .bold)).lineLimit(1)
+                        if let index {
+                            Text(episodes[index].displayTitle)
+                                .font(.system(size: 32, weight: .bold)).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Text("\(clock(position)) / \(clock(duration))")
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                }
+                .allowsHitTesting(false)
+                LibrixTrack(value: $position, maximum: duration, color: SmotriTheme.accent, timeLabel: true) { active in
+                    editing = active
+                    if !active { seek(position); revealToolbar() }
+                }
+                .accessibilityLabel("Позиция воспроизведения")
+                .onHover { updateHover(.timeline, inside: $0) }
+                HStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        if let onLibraryPage {
+                            Button { onLibraryPage(.releases) } label: {
+                                LibrixIcon(name: "view-column")
+                            }.help("К списку релизов")
+                        }
+                        Button(action: onBack) {
+                            AsyncImage(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
+                                .frame(width: 24, height: 24).clipShape(Circle())
+                        }.help("К релизу")
+                        if let onLibraryPage {
+                            Button { onLibraryPage(.favorites) } label: {
+                                LibrixIcon(name: "star")
+                            }.help("Избранное")
+                        }
+                        Button { showsEpisodes.toggle(); revealToolbar() } label: {
+                            LibrixIcon(name: "playlist-play")
+                        }.help("Эпизоды")
+                    }
+                    .onHover { updateHover(.navigation, inside: $0) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: SmotriTheme.playerControlSpacing) {
+                        Button { step(-1) } label: { LibrixIcon(name: "skip-previous") }
+                            .disabled(adjacentEpisode(-1) == nil).help("Предыдущий эпизод")
+                        Button { togglePlayback() } label: {
+                            LibrixIcon(name: playing ? "pause" : "play", size: 40)
+                                .contentTransition(.opacity)
+                                .animation(controlsAnimation, value: playing)
+                        }
+                        .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerPlaySize))
+                        .disabled(loading || player.currentItem == nil)
+                        .help(playing ? "Пауза" : "Воспроизвести")
+                        Button { step(1) } label: { LibrixIcon(name: "skip-next") }
+                            .disabled(adjacentEpisode(1) == nil).help("Следующий эпизод")
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .onHover { updateHover(.transport, inside: $0) }
+                    HStack(spacing: SmotriTheme.playerControlSpacing) {
+                        Button {
+                            volume = volume == 0 ? lastAudibleVolume : 0
+                        } label: { Image(systemName: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill").font(.system(size: 20)) }
+                        .help("Звук")
+                        LibrixTrack(value: $volume, maximum: 1, color: .white, step: 0.2) { _ in }
+                        .frame(width: 70)
+                        .onChange(of: volume) { _, value in
+                            player.volume = Float(value)
+                            if value > 0 { lastAudibleVolume = value }
+                        }
+                        .accessibilityLabel("Громкость")
+                        toolbar
+                        Button {
+                            speedMenu.toggle(); revealToolbar()
+                        } label: {
+                            Text("\(speed.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .popover(isPresented: $speedMenu, arrowEdge: .bottom) {
+                            VStack(spacing: 0) {
+                                ForEach(SmotriTheme.playerSpeeds, id: \.self) { rate in
+                                    Button {
+                                        speed = rate
+                                        if player.rate != 0 { player.rate = rate }
+                                        speedMenu = false
+                                        revealToolbar()
+                                    } label: {
+                                        HStack {
+                                            Text("\(rate.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
+                                            Spacer()
+                                            if rate == speed { Image(systemName: "checkmark") }
+                                        }
+                                        .font(.system(size: 13))
+                                        .padding(.horizontal, 16).frame(height: 40)
+                                        .background(rate == speed ? Color.white.opacity(0.12) : .clear)
+                                        .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                            .frame(width: 126)
+                            .background(SmotriTheme.surface)
+                        }
+                        if AVPictureInPictureController.isPictureInPictureSupported() {
+                            Button {
+                                guard let pipController else { return }
+                                if pipController.isPictureInPictureActive { pipController.stopPictureInPicture() }
+                                else if pipController.isPictureInPicturePossible { pipController.startPictureInPicture() }
+                            } label: {
+                                Image(systemName: "pip.enter").font(.system(size: 22))
+                            }
+                            .disabled(!pipPossible)
+                            .help("Картинка в картинке")
+                        }
+                        Button { toggleFullscreen() } label: {
+                            if fullScreen {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 24))
+                            } else {
+                                LibrixIcon(name: "fullscreen", size: 28)
+                            }
+                        }.help("Полноэкранный режим")
+                    }
+                    .onHover { updateHover(.settings, inside: $0) }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .buttonStyle(LibrixIconButtonStyle(size: SmotriTheme.playerControlSize))
+            }
+            .padding(.horizontal, SmotriTheme.playerInset)
+            .padding(.bottom, SmotriTheme.playerInset)
+            .padding(.top, 0)
+            .background {
+                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+            }
+            .opacity(controlsVisible ? 1 : 0)
+            .offset(y: controlsVisible || reduceMotion ? 0 : 6)
+            .allowsHitTesting(controlsVisible)
+            .accessibilityHidden(!controlsVisible)
+            .animation(controlsAnimation, value: controlsVisible)
+            .onChange(of: controlsVisible) { _, visible in
+                if !visible { hoveredRegions.removeAll() }
             }
             if let skip = activeSkip, !loading, player.currentItem != nil, error == nil, !showsEpisodes {
                 skipButton(skip)
                     .padding(.trailing, SmotriTheme.playerInset)
-                    .padding(.bottom, showToolbar ? 180 : 32)
+                    .padding(.bottom, controlsVisible ? 180 : 32)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .animation(.easeInOut(duration: 0.18), value: showToolbar)
+                    .animation(controlsAnimation, value: controlsVisible)
             }
             if showsEpisodes {
                 ZStack(alignment: .leading) {
@@ -494,7 +586,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         }
                         Text("Список всех эпизодов релиза").font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
                         ScrollView {
-                            UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID, showHeading: false,
+                            UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID,
+                                               upcomingEpisodes: upcomingEpisodes, showHeading: false,
                                                completedIDs: completedEpisodeIDs, episodeProgress: episodeProgress) { episode in
                                 showsEpisodes = false; onEpisode?(episode); revealToolbar()
                             }
@@ -508,13 +601,22 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
-        .background(PlayerMouseActivity { revealToolbar() })
+        .background(PlayerMouseActivity(hideCursor: !controlsVisible) { revealToolbar() })
         .focusable().focusEffectDisabled()
         .onKeyPress(.space) { togglePlayback(); return .handled }
-        .onKeyPress(.leftArrow) { seek(position - 10); showFeedback("backward.fill"); revealToolbar(); return .handled }
-        .onKeyPress(.rightArrow) { seek(position + 10); showFeedback("forward.fill"); revealToolbar(); return .handled }
+        .onKeyPress(.leftArrow) { seekBy(-5) }
+        .onKeyPress(.rightArrow) { seekBy(5) }
         .onKeyPress("f") { toggleFullscreen(); return .handled }
-        .onAppear { fullScreen = NSApplication.shared.keyWindow?.styleMask.contains(.fullScreen) ?? false; revealToolbar() }
+        .onChange(of: controlsPinned) { _, _ in revealToolbar() }
+        .onReceive(player.publisher(for: \.rate).receive(on: RunLoop.main)) { _ in updatePlaying() }
+        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { _ in updatePlaying() }
+        .onAppear {
+            fullScreen = NSApplication.shared.keyWindow?.styleMask.contains(.fullScreen) ?? false
+            volume = Double(player.volume)
+            if volume > 0 { lastAudibleVolume = volume }
+            updatePlaying()
+            revealToolbar()
+        }
         .onDisappear {
             hideTask?.cancel()
             feedbackTask?.cancel()
@@ -524,20 +626,33 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             guard autoNext, !loading, error == nil,
                   let item = notification.object as? AVPlayerItem, item === player.currentItem,
                   endedItemID != ObjectIdentifier(item),
-                  let index, episodes.indices.contains(index + 1) else { return }
+                  adjacentEpisode(1) != nil else { return }
             endedItemID = ObjectIdentifier(item)
             step(1)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in fullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in fullScreen = false }
-        .task {
-            volume = Double(player.volume)
+        .task(id: notice) {
+            displayedNotice = notice
+            guard notice != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            withAnimation(controlsAnimation) { displayedNotice = nil }
+        }
+        .task(id: automaticSkipContext) {
+            // The player can appear before the stream and its timecodes are ready.
+            // Restart polling when those inputs change so it reads the current values.
+            skipCountdown.reset()
             while !Task.isCancelled {
                 let seconds = player.currentTime().seconds
                 let total = player.currentItem?.duration.seconds ?? 0
                 duration = total.isFinite ? max(total, 0) : 0
-                if !editing { position = seconds.isFinite ? min(max(seconds, 0), max(duration, 1)) : 0 }
-                playing = player.rate != 0
+                if pendingSeek?.item != player.currentItem.map(ObjectIdentifier.init) {
+                    pendingSeek = nil
+                }
+                if !editing, pendingSeek == nil {
+                    position = seconds.isFinite ? min(max(seconds, 0), max(duration, 1)) : 0
+                }
                 updateAutomaticSkip()
                 pipPossible = pipController?.isPictureInPicturePossible == true || pipController?.isPictureInPictureActive == true
                 try? await Task.sleep(for: .milliseconds(200))
@@ -550,12 +665,12 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     }
 
     private func skipButton(_ skip: ActivePlaybackSkip) -> some View {
-        let auto = automaticSkip && skipTimingsVerified
+        let auto = automaticSkip
         let delay = max(0, skipDelay)
         let remaining = auto ? max(0, delay - skipCountdown.elapsed) : skip.remaining(at: position)
         let fraction = auto ? (delay > 0 ? remaining / delay : 0) : skip.fraction(at: position)
         return Button {
-            seek(skip.end)
+            seek(skip.end, exact: true)
         } label: {
             Text(skip.label)
                 .font(.system(size: 14, weight: .medium))
@@ -583,7 +698,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             skipItemID = item
             skipCountdown.reset()
         }
-        guard automaticSkip, skipTimingsVerified, !loading, !editing, error == nil,
+        guard automaticSkip, !loading, !editing, pendingSeek == nil, error == nil,
               player.currentItem?.status == .readyToPlay else {
             skipCountdown.reset()
             return
@@ -591,7 +706,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         let advancing = player.timeControlStatus == .playing
         if skipCountdown.update(segment: activeSkip, position: position, advancing: advancing, delay: skipDelay),
            let skip = activeSkip {
-            seek(skip.end)
+            seek(skip.end, exact: true)
         }
     }
 
@@ -601,46 +716,96 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         return value >= 3600 ? String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) : String(format: "%d:%02d", value / 60, value % 60)
     }
 
-    private func seek(_ seconds: Double) {
-        guard duration > 0 else { return }
-        player.seek(to: CMTime(seconds: min(max(seconds, 0), duration), preferredTimescale: 600))
+    private func seekBy(_ offset: Double) -> KeyPress.Result {
+        guard !loading, let item = player.currentItem, duration > 0 else { return .ignored }
+        let current = player.currentTime().seconds
+        let target = pendingSeek.flatMap { $0.item == ObjectIdentifier(item) ? $0.position : nil }
+            ?? (current.isFinite ? current : position)
+        seek(target + offset)
+        return .handled
     }
 
-    private func togglePlayback() {
-        if player.rate == 0 {
-            player.playImmediately(atRate: speed)
-            showFeedback("play.fill")
-        } else {
+    private func seek(_ seconds: Double, exact: Bool = false) {
+        guard duration > 0, let item = player.currentItem else { return }
+        let destination = min(max(seconds, 0), duration)
+        let id = UUID()
+        pendingSeek = (id, ObjectIdentifier(item), destination)
+        position = destination
+        let tolerance: CMTime = exact ? .zero : CMTime(seconds: 0.1, preferredTimescale: 600)
+        player.seek(to: CMTime(seconds: destination, preferredTimescale: 600),
+                    toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
+            Task { @MainActor in
+                if pendingSeek?.id == id { pendingSeek = nil }
+            }
+        }
+    }
+
+    private func updatePlaying() {
+        playing = player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+    }
+
+    private func togglePlayback(hideOnPause: Bool = false) {
+        guard !loading, player.currentItem != nil else { return }
+        if player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             player.pause()
+            playing = false
             showFeedback("pause.fill")
+            if hideOnPause, !controlsPinned {
+                hideTask?.cancel()
+                withAnimation(controlsAnimation) { showToolbar = false }
+                return
+            }
+        } else {
+            player.playImmediately(atRate: speed)
+            playing = true
+            showFeedback("play.fill")
         }
         revealToolbar()
     }
 
     private func showFeedback(_ icon: String) {
         feedbackTask?.cancel()
-        feedbackIcon = icon
+        withAnimation(controlsAnimation) { feedbackIcon = icon }
         feedbackTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(600))
+            try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.12)) { feedbackIcon = nil }
+            withAnimation(controlsAnimation) { feedbackIcon = nil }
         }
     }
 
+    private func adjacentEpisode(_ delta: Int) -> CatalogEpisode? {
+        guard let index, episodes.indices.contains(index + delta) else { return nil }
+        let episode = episodes[index + delta]
+        return upcomingEpisodes[episode.number] == nil ? episode : nil
+    }
+
     private func step(_ delta: Int) {
-        guard let index, episodes.indices.contains(index + delta) else { return }
-        onEpisode?(episodes[index + delta]); revealToolbar()
+        guard let episode = adjacentEpisode(delta) else { return }
+        onEpisode?(episode)
+        revealToolbar()
     }
 
     private func toggleFullscreen() { NSApplication.shared.keyWindow?.toggleFullScreen(nil); revealToolbar() }
 
+    private func updateHover(_ region: ControlsRegion, inside: Bool) {
+        if inside {
+            hoveredRegions.insert(region)
+        } else {
+            hoveredRegions.remove(region)
+        }
+        if showToolbar { revealToolbar() }
+    }
+
     private func revealToolbar() {
-        withAnimation(.easeOut(duration: 0.15)) { showToolbar = true }
+        if !showToolbar {
+            withAnimation(controlsAnimation) { showToolbar = true }
+        }
         hideTask?.cancel()
+        guard !controlsPinned, hoveredRegions.isEmpty, !editing else { return }
         hideTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(2500))
-            guard !Task.isCancelled, !hoveringToolbar, !showsEpisodes, !speedMenu, player.rate != 0 else { return }
-            withAnimation(.easeOut(duration: 0.2)) { showToolbar = false }
+            guard !Task.isCancelled, !controlsPinned, hoveredRegions.isEmpty, !editing else { return }
+            withAnimation(controlsAnimation) { showToolbar = false }
         }
     }
 }

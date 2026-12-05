@@ -13,6 +13,7 @@ enum SmotriTheme {
     static let playerInset: CGFloat = 32
     static let playerDrawerWidth: CGFloat = 400
     static let playerControlSize: CGFloat = 48
+    static let playerControlSpacing: CGFloat = 8
     static let playerPlaySize: CGFloat = 90
     static let playerSpeeds: [Float] = [2, 1.75, 1.5, 1.25, 1, 0.75, 0.5]
     static func playbackFraction(_ value: Double, maximum: Double) -> Double {

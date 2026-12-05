@@ -219,10 +219,40 @@ enum AnimeGoAPI {
 enum KodikPlaybackAPI {
     private static let playerHosts: Set<String> = ["kodikplayer.com", "kodik.info", "kodik.biz", "kodik.cc"]
 
-    static func supports(_ url: URL) -> Bool {
-        isPlayerOrigin(url) &&
-        url.path.range(of: #"^/(seria|serial|video|episode)/[0-9]+/[A-Za-z0-9_-]+/[0-9]+p/?$"#,
-                       options: .regularExpression) != nil
+    static func supports(_ url: URL, episode: Int? = nil) -> Bool {
+        guard isPlayerOrigin(url) else { return false }
+        if url.path.range(of: #"^/(seria|serial|video|episode)/[0-9]+/[A-Za-z0-9_-]+/[0-9]+p/?$"#,
+                          options: .regularExpression) != nil { return true }
+        guard url.path.range(of: #"^/season/[0-9]+/[A-Za-z0-9_-]+/[0-9]+p/?$"#,
+                             options: .regularExpression) != nil,
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        func uniqueValue(_ name: String) -> String? {
+            let values = query.filter { $0.name == name }
+            return values.count == 1 ? values[0].value : nil
+        }
+        guard uniqueValue("only_episode") == "true", uniqueValue("only_season") == "true",
+              let raw = uniqueValue("episode"), let selected = Int(raw), selected > 0 else { return false }
+        return episode.map { $0 == selected } ?? true
+    }
+
+    /// The season player advertises a direct episode embed in its copy-link field.
+    /// Use that same-origin reference to verify the identity returned in vInfo.
+    static func videoIdentityURL(in html: String, embed: URL) throws -> URL {
+        guard embed.path.hasPrefix("/season/") else { return embed }
+        let pattern = #"(?is)<input\b[^>]*\bvalue\s*=\s*['"](https://[^'"<>\s]+)['"][^>]*>"#
+        let regex = try NSRegularExpression(pattern: pattern)
+        let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        let urls = Set(matches.compactMap { match -> URL? in
+            guard let range = Range(match.range(at: 1), in: html),
+                  let url = URL(string: String(html[range])), url.host == embed.host,
+                  url.path.hasPrefix("/seria/"), url.query == nil, url.fragment == nil,
+                  supports(url) else { return nil }
+            return url
+        })
+        guard urls.count == 1, let canonical = urls.first else {
+            throw NSError(domain: "Kodik.VideoIdentityMismatch", code: 6)
+        }
+        return canonical
     }
 
     private static func isPlayerOrigin(_ url: URL) -> Bool {
@@ -294,8 +324,11 @@ enum KodikPlaybackAPI {
         post.setValue("https://" + (embed.host ?? ""), forHTTPHeaderField: "Origin")
         post.httpBody = form(fields).data(using: .utf8)
         let data = try await requestData(post, session: session, origin: embed)
-        let url = try mediaURL(from: data)
-        return ResolvedNativeMedia(url: url, markers: parseSkipMarkers(playerData.html))
+        let streams = try mediaURLs(from: data)
+        guard let best = streams.keys.max(), let url = streams[best] else {
+            throw NSError(domain: "Kodik.NoNativeHLS", code: 7)
+        }
+        return ResolvedNativeMedia(url: url, markers: parseSkipMarkers(playerData.html), streamsByQuality: streams)
     }
 
     /// Parse only timing metadata already present in the successful player page.
@@ -389,7 +422,8 @@ enum KodikPlaybackAPI {
             }
             result[key] = value
         }
-        let parts = embed.path.split(separator: "/")
+        let identityURL = try videoIdentityURL(in: page, embed: embed)
+        let parts = identityURL.path.split(separator: "/")
         guard parts.count == 4, result["type"] == String(parts[0]), result["id"] == String(parts[1]),
               result["hash"] == String(parts[2]) else {
             throw NSError(domain: "Kodik.VideoIdentityMismatch", code: 6)
@@ -403,39 +437,51 @@ enum KodikPlaybackAPI {
         return fields.keys.sorted().map { encode($0) + "=" + encode(fields[$0] ?? "") }.joined(separator: "&")
     }
 
-    /// Accept only actual provider-returned HLS URLs, not a guessed MP4 path.
     static func mediaURL(from data: Data) throws -> URL {
+        let streams = try mediaURLs(from: data)
+        guard let best = streams.keys.max(), let url = streams[best] else {
+            throw NSError(domain: "Kodik.NoNativeHLS", code: 7)
+        }
+        return url
+    }
+
+    static func mediaURLs(from data: Data) throws -> [Int: URL] {
         let response = try JSONDecoder().decode(Links.self, from: data)
-        let links = response.links ?? [:]
-        for quality in links.keys.sorted(by: { (Int($0) ?? 0) > (Int($1) ?? 0) }) {
-            for item in links[quality] ?? [] {
-                guard let src = item.src else { continue }
-                if let url = validMedia(src) { return url }
-                // The provider encodes its response transport; decode only to a
-                // recognized HTTPS media URL and never guess a missing link.
-                for shift in 0..<26 {
-                    let bytes = src.utf8.map { value -> UInt8 in
-                        if (65...90).contains(value) { return UInt8((Int(value) - 65 + shift) % 26 + 65) }
-                        if (97...122).contains(value) { return UInt8((Int(value) - 97 + shift) % 26 + 97) }
-                        return value
-                    }
-                    var encoded = String(decoding: bytes, as: UTF8.self)
-                    encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
-                    guard let decoded = Data(base64Encoded: encoded),
-                          let candidate = String(data: decoded, encoding: .utf8),
-                          let url = validMedia(candidate) else { continue }
-                    return url
-                }
+        var streams: [Int: URL] = [:]
+        for (key, items) in (response.links ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard let quality = Int(key), quality > 0 else { continue }
+            if let url = items.lazy.compactMap(\.src).compactMap({ decodedMedia($0) }).first {
+                streams[quality] = url
             }
         }
-        throw NSError(domain: "Kodik.NoNativeHLS", code: 7)
+        return streams
+    }
+
+    private static func decodedMedia(_ src: String) -> URL? {
+        if let url = validMedia(src) { return url }
+        // The provider encodes its response transport; decode only to a
+        // recognized HTTPS media URL and never guess a missing link.
+        for shift in 0..<26 {
+            let bytes = src.utf8.map { value -> UInt8 in
+                if (65...90).contains(value) { return UInt8((Int(value) - 65 + shift) % 26 + 65) }
+                if (97...122).contains(value) { return UInt8((Int(value) - 97 + shift) % 26 + 97) }
+                return value
+            }
+            var encoded = String(decoding: bytes, as: UTF8.self)
+            encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+            guard let decoded = Data(base64Encoded: encoded),
+                  let candidate = String(data: decoded, encoding: .utf8),
+                  let url = validMedia(candidate) else { continue }
+            return url
+        }
+        return nil
     }
 
     private static func validMedia(_ raw: String) -> URL? {
         guard let url = URL(string: raw.hasPrefix("//") ? "https:" + raw : raw),
               url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, url.path.lowercased().hasSuffix(".m3u8"),
-              !url.path.hasPrefix("/s/m/"), let host = url.host?.lowercased(),
+              let host = url.host?.lowercased(),
               ["solodcdn.com", "kodik-storage.com"].contains(where: { host == $0 || host.hasSuffix("." + $0) }) else { return nil }
         return url
     }

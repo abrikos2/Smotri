@@ -20,22 +20,119 @@ struct ShikimoriRelated: Decodable {
     let anime: Anime?
 }
 
+enum ReleaseStatus: String, Decodable {
+    case ongoing, released, anons, paused, discontinued
+
+    var label: String {
+        switch self {
+        case .ongoing: "Выходит"
+        case .released: "Завершён"
+        case .anons: "Анонсирован"
+        case .paused: "На паузе"
+        case .discontinued: "Отменён"
+        }
+    }
+}
+
+struct ReleaseSchedule: Decodable {
+    let id: Int
+    let name: String
+    let russian: String?
+    private let statusValue: String?
+    var status: ReleaseStatus? { statusValue.flatMap(ReleaseStatus.init(rawValue:)) }
+    let episodes: Int?
+    let episodesAired: Int?
+    let airedOn: String?
+    private let nextEpisodeAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, russian, episodes
+        case statusValue = "status"
+        case episodesAired = "episodes_aired"
+        case airedOn = "aired_on"
+        case nextEpisodeAt = "next_episode_at"
+    }
+
+    var nextAirDate: Date? {
+        guard let nextEpisodeAt else { return nil }
+        return (try? Self.dateWithFractionalSeconds.parse(nextEpisodeAt))
+            ?? (try? Self.dateWithoutFractionalSeconds.parse(nextEpisodeAt))
+    }
+
+    private static let dateWithFractionalSeconds = Date.ISO8601FormatStyle(
+        timeZoneSeparator: .colon, includingFractionalSeconds: true)
+    private static let dateWithoutFractionalSeconds = Date.ISO8601FormatStyle(timeZoneSeparator: .colon)
+
+    func matches(_ title: CatalogTitleMetadata) -> Bool {
+        guard let year = title.year, let airedOn, Int(airedOn.prefix(4)) == year else { return false }
+        return sharedCatalogName(title.names, [name, russian].compactMap { $0 })
+    }
+
+    func nextEpisodeNumber(at now: Date = Date()) -> Int? {
+        guard status == .ongoing || status == .anons,
+              let aired = episodesAired ?? (status == .anons ? 0 : nil),
+              aired >= 0, aired < Int.max,
+              status == .anons || aired > 0 || nextAirDate != nil else { return nil }
+        guard nextAirDate.map({ $0 > now }) ?? true else { return nil }
+        let next = aired + 1
+        guard episodes.map({ $0 == 0 || next <= $0 }) ?? true else { return nil }
+        return next
+    }
+
+    func upcoming(_ number: Double, at now: Date = Date()) -> UpcomingEpisode? {
+        let next = nextEpisodeNumber(at: now)
+        guard status == .anons || next.map({ number >= Double($0) }) == true else { return nil }
+        return UpcomingEpisode(date: number == next.map(Double.init) ? nextAirDate : nil)
+    }
+}
+
+struct UpcomingEpisode: Equatable {
+    let date: Date?
+
+    var label: String {
+        guard let date else { return "Ещё не вышла · дата не объявлена" }
+        return "Выход " + date.formatted(.dateTime.day().month(.wide).hour().minute().locale(Locale(identifier: "ru_RU")))
+    }
+}
+
 enum ShikimoriClient {
     static func seasons(for id: Int) async throws -> [ShikimoriRelated.Anime] {
-        guard let url = URL(string: "https://shikimori.io/api/animes/\(id)/related") else {
-            throw URLError(.badURL)
+        let data = try await request("/api/animes/\(id)/related")
+        return try JSONDecoder().decode([ShikimoriRelated].self, from: data)
+            .filter { ["prequel", "sequel"].contains($0.relation.lowercased()) }
+            .compactMap(\.anime)
+    }
+
+    static func schedule(for title: CatalogTitleMetadata, knownID: Int? = nil) async throws -> ReleaseSchedule? {
+        let id: Int
+        if let knownID = knownID ?? title.shikimoriID {
+            id = knownID
+        } else {
+            guard title.year != nil else { return nil }
+            let search = try await request("/api/animes", query: [.init(name: "search", value: title.title),
+                                                                 .init(name: "limit", value: "12")])
+            let candidates = try JSONDecoder().decode([ReleaseSchedule].self, from: search)
+            guard let match = uniqueMatch(candidates, where: { $0.matches(title) }) else { return nil }
+            id = match.id
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
+        let data = try await request("/api/animes/\(id)")
+        let schedule = try JSONDecoder().decode(ReleaseSchedule.self, from: data)
+        guard schedule.id == id else { throw URLError(.badServerResponse) }
+        return schedule
+    }
+
+    private static func request(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
+        var components = URLComponents(string: "https://shikimori.io" + path)
+        if !query.isEmpty { components?.queryItems = query }
+        guard let url = components?.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("Smotri macOS", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        return try JSONDecoder().decode([ShikimoriRelated].self, from: data)
-            .filter { ["prequel", "sequel"].contains($0.relation.lowercased()) }
-            .compactMap(\.anime)
+        return data
     }
 }
 
