@@ -473,6 +473,100 @@ enum AniAPI {
 }
 
 enum AnimeGoSearch {
+    /// Fetch only public title metadata, independently of the playback endpoints.
+    @MainActor private static var descriptions = PlaybackMetadataCache<String, String>(capacity: 96)
+
+    @MainActor
+    static func description(for title: AnimeGoTitle,
+                            fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String? {
+        guard let url = title.pageURL, isAnimeGoProviderPage(url) else { throw URLError(.badURL) }
+        if fetch == nil, let cached = descriptions.value(for: url.path) { return cached }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+        let (data, response): (Data, URLResponse)
+        if let fetch { (data, response) = try await fetch(request) }
+        else { (data, response) = try await CatalogNetwork.data(for: request) }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AnimeGo.DescriptionHTTP", code: http.statusCode)
+        }
+        guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
+              let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
+        guard let result = parseDescription(html) else { return nil }
+        if fetch == nil { descriptions.insert(result, for: url.path, ttl: 3600) }
+        return result
+    }
+
+    /// Prefer the full synopsis over social metadata. Limit extraction to the
+    /// designated description element and preserve nested paragraphs.
+    static func parseDescription(_ html: String) -> String? {
+        let cleaned = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>"#,
+                                                with: "", options: .regularExpression)
+        let element = #"(?is)<(div|section|article|p)\b[^>]*(?:\bitemprop\s*=\s*["']description["']|\bclass\s*=\s*["'][^"']*(?<![\w-])(?:anime-description|anime__description|anime-info-description|anime-info__description|anime__description-text|anime-description__text|description-text|description__text|description-content)(?![\w-])[^"']*["'])[^>]*>"#
+        if let regex = try? NSRegularExpression(pattern: element) {
+            for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
+                guard let opening = Range(match.range, in: cleaned),
+                      let tagRange = Range(match.range(at: 1), in: cleaned) else { continue }
+                let tag = String(cleaned[tagRange])
+                let tail = String(cleaned[opening.upperBound...])
+                guard let tags = try? NSRegularExpression(pattern: "(?is)</?" + tag + #"\b[^>]*>"#) else { continue }
+                var depth = 1
+                for part in tags.matches(in: tail, range: NSRange(tail.startIndex..., in: tail)) {
+                    guard let range = Range(part.range, in: tail) else { continue }
+                    depth += tail[range].hasPrefix("</") ? -1 : 1
+                    if depth == 0 {
+                        if let value = synopsisText(String(tail[..<range.lowerBound])) { return value }
+                        break
+                    }
+                }
+            }
+        }
+        // Attribute order and quoting vary across releases.
+        if let metas = try? NSRegularExpression(pattern: #"(?is)<meta\b[^>]*>"#) {
+            var fallback: String?
+            for match in metas.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
+                guard let range = Range(match.range, in: cleaned) else { continue }
+                let tag = String(cleaned[range])
+                let content = capture(#"(?is)\bcontent\s*=\s*"([^"]*)""#, in: tag)
+                    ?? capture(#"(?is)\bcontent\s*=\s*'([^']*)'"#, in: tag)
+                guard let content, let value = synopsisText(content) else { continue }
+                if tag.range(of: #"(?i)\b(?:property|itemprop)\s*=\s*["'](?:og:description|description)["']"#,
+                             options: .regularExpression) != nil { return value }
+                if tag.range(of: #"(?i)\bname\s*=\s*["']description["']"#, options: .regularExpression) != nil { fallback = value }
+            }
+            return fallback
+        }
+        return nil
+    }
+
+    private static func synopsisText(_ raw: String) -> String? {
+        var value = raw
+            .replacingOccurrences(of: #"(?i)<br\s*/?>|</(?:p|div|li)>"#, with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+        // Decode entities without interpreting embedded HTML as executable markup.
+        if let entities = try? NSRegularExpression(pattern: #"&#(x[0-9a-fA-F]+|[0-9]+);"#) {
+            for match in entities.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
+                guard let range = Range(match.range, in: value), let number = Range(match.range(at: 1), in: value) else { continue }
+                let code = String(value[number])
+                let scalar = code.hasPrefix("x") ? UInt32(code.dropFirst(), radix: 16) : UInt32(code)
+                if let scalar, let character = UnicodeScalar(scalar) { value.replaceSubrange(range, with: String(character)) }
+            }
+        }
+        value = decode(value).replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&mdash;", with: "—")
+            .replacingOccurrences(of: "&ndash;", with: "–")
+            .replacingOccurrences(of: "&laquo;", with: "«")
+            .replacingOccurrences(of: "&raquo;", with: "»")
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+        let paragraphs = value.components(separatedBy: .newlines).map {
+            $0.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        let result = paragraphs.joined(separator: "\n\n")
+        return result.isEmpty ? nil : result
+    }
+
     static func search(_ query: String) async throws -> [AnimeGoTitle] {
         var components = URLComponents(string: "https://animego.me/search/anime")
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
