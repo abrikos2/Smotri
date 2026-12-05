@@ -1073,6 +1073,41 @@ struct PlaybackSessionTests {
 
 @MainActor
 struct PlaybackFallbackTests {
+    @Test func mergedAniLibriaGroupSurvivesEitherProviderFailure() async throws {
+        let liberty = PlaybackOption(id: "aniliberty:1", source: "AniLiberty", label: "720p",
+            location: .direct(URL(string: "https://example.test/liberty.m3u8")!))
+        let go = PlaybackOption(id: "animego:1", source: "AnimeGo", label: "AniLibria",
+            location: .direct(URL(string: "https://example.test/animego.m3u8")!))
+        let other = PlaybackOption(id: "yummy:1", source: "YummyAnime", label: "Other",
+            location: .direct(URL(string: "https://example.test/other.m3u8")!))
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [liberty, go, other])
+        for (bad, good, source) in [(liberty, go, CatalogPlaybackSource.aniLiberty(release)), (go, liberty, CatalogPlaybackSource.animeGo(title))] {
+            var attempted: [URL] = []
+            let session = PlaybackSession(source: source, provider: TestPlaybackProvider(episode: episode),
+                history: WatchHistory(defaults: nil), prepare: { url, _, _, _ in
+                    attempted.append(url)
+                    if url.lastPathComponent == (bad.providerID == .aniLiberty ? "liberty.m3u8" : "animego.m3u8") {
+                        throw URLError(.timedOut)
+                    }
+                })
+            await session.load()
+            await session.open(episode)
+            #expect(session.selectedOption == good)
+            #expect(session.error == nil)
+            #expect(session.failedOptionIDs == [bad.id])
+            #expect(session.verifiedOptionIDs == [good.id])
+            #expect(!attempted.contains { $0.lastPathComponent == "other.m3u8" })
+            let group = try #require(session.voiceGroups.first { $0.id == good.voiceKey })
+            #expect(group.variants.count == 2)
+            #expect(session.isVoiceAvailable(group))
+            #expect(session.preferredOption(for: group) == good)
+            #expect(session.visibleVoiceGroups.contains { $0.id == group.id })
+            session.closePlayer()
+        }
+    }
+
     @Test func fallsBackToWorkingQualityAndMarksFailedOption() async throws {
         let bad = PlaybackOption(id: "aniliberty:bad", source: "AniLiberty", label: "1080p", location: .direct(URL(string: "https://example.test/bad")!))
         let good = PlaybackOption(id: "aniliberty:good", source: "AniLiberty", label: "720p", location: .direct(URL(string: "https://example.test/good")!))
