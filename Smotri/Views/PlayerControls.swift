@@ -558,8 +558,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             seek(skip.end)
         } label: {
             Text(skip.label)
-                .font(.system(size: 18, weight: .medium))
-                .padding(.horizontal, 22).padding(.vertical, 14)
+                .font(.system(size: 14, weight: .medium))
+                .padding(.horizontal, 14).padding(.vertical, 9)
             .background {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
