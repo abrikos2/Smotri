@@ -34,6 +34,38 @@ struct CatalogMatchingTests {
         #expect(voices.first?.embedURL.path == "/example")
     }
 
+    @Test func directAnimeGoTitleUsesConfirmedPageAndRejectsWrongOrigin() async throws {
+        let url = try #require(AnimeGoSearch.directTitleURL("https://animego.me/anime/monolog-farmatsevta-3-3803"))
+        #expect(AnimeGoSearch.directTitleURL("https://animego.me.evil.test/anime/sample-42") == nil)
+        #expect(AnimeGoSearch.directTitleURL("https://animego.me/anime/sample-42?token=example") == nil)
+        #expect(AnimeGoSearch.directTitleURL("https://animego.me/search/anime") == nil)
+        let title = try await AnimeGoSearch.title(at: url) { request in
+            #expect(request.url == url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data("<h1 data-action='click->title#open'>Монолог фармацевта 3</h1>".utf8), response)
+        }
+        #expect(title.title == "Монолог фармацевта 3")
+        #expect(title.path == url.path)
+        #expect(title.year == nil)
+    }
+
+    @Test func directAnimeGoTitlePreservesServerRefusal() async throws {
+        let url = try #require(AnimeGoSearch.directTitleURL("https://animego.me/anime/sample-42"))
+        var requests = 0
+        do {
+            _ = try await AnimeGoSearch.title(at: url) { _ in
+                requests += 1
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil))
+                return (Data(), response)
+            }
+            Issue.record("Expected explicit provider refusal")
+        } catch {
+            #expect((error as NSError).domain == "AnimeGo.CatalogPageHTTP")
+            #expect((error as NSError).code == 403)
+        }
+        #expect(requests == 1)
+    }
+
     @Test func animeGoSearchPreservesStatusAndDoesNotRetryDenial() async throws {
         for status in [403, 429, 451, 500, 503] {
             var requests = 0
