@@ -659,6 +659,41 @@ final class PlaybackSession {
         }
     }
 
+    private func historyEpisodeID(_ episode: CatalogEpisode) -> String {
+        switch source {
+        case .aniLiberty:
+            return episode.id.hasPrefix("aniliberty:") ? String(episode.id.dropFirst("aniliberty:".count)) : episode.id
+        case .animeGo:
+            return episode.number.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))
+        case .yummy:
+            return episode.id
+        }
+    }
+
+    var titleProgress: WatchProgress? {
+        historyID.flatMap { history.progress(for: $0) }
+    }
+
+    var completedEpisodeIDs: Set<String> {
+        guard let progress = titleProgress else { return [] }
+        return Set(episodes.filter { progress.isCompleted(historyEpisodeID($0)) }.map(\.id))
+    }
+
+    var episodeProgress: [String: Double] {
+        guard let progress = titleProgress else { return [:] }
+        return Dictionary(episodes.compactMap { episode -> (String, Double)? in
+            guard let saved = progress.position(for: historyEpisodeID(episode)), saved.fraction > 0 else { return nil }
+            return (episode.id, saved.fraction)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func resetTitleHistory() {
+        guard let id = historyID, !showingPlayer, !loading else { return }
+        history.reset(releaseID: id)
+        lastKnownPosition = 0
+        selectedEpisode = nil
+    }
+
     func load() async {
         let current = requestID
         loading = true
@@ -698,6 +733,10 @@ final class PlaybackSession {
     func open(_ episode: CatalogEpisode) async {
         if selectedEpisode?.id == episode.id, player.currentItem?.status == .readyToPlay {
             showingPlayer = true
+            if titleProgress?.isCompleted(historyEpisodeID(episode)) == true {
+                await player.seek(to: .zero)
+                lastKnownPosition = 0
+            }
             player.play()
             return
         }
@@ -734,7 +773,7 @@ final class PlaybackSession {
             let sourceDefault = nativeOptions.first { $0.providerID == source.metadata.provider }
             let remembered = rememberedOption()
             if let option = remembered ?? preferred ?? savedOption ?? sourceDefault ?? nativeOptions.first {
-                let position = saved?.episodeNumber == episode.number ? saved?.position ?? 0 : 0
+                let position = saved?.resumePosition(for: historyEpisodeID(episode)) ?? 0
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
                                     preferExactFirst: remembered != nil || preferred != nil || savedOption != nil)
@@ -1054,15 +1093,7 @@ final class PlaybackSession {
         let duration = player.currentItem?.duration.seconds ?? 0
         guard seconds.isFinite, seconds >= 0 else { return }
         lastKnownPosition = seconds
-        let episodeID: String
-        switch source {
-        case .aniLiberty:
-            episodeID = episode.id.hasPrefix("aniliberty:") ? String(episode.id.dropFirst("aniliberty:".count)) : episode.id
-        case .animeGo:
-            episodeID = episode.number.formatted(.number.locale(Locale(identifier: "en_US_POSIX")))
-        case .yummy:
-            episodeID = episode.id
-        }
+        let episodeID = historyEpisodeID(episode)
         var completed = history.progress(for: id)?.completedEpisodeIDs ?? []
         let watched = duration.isFinite && duration > 0 && seconds / duration >= 0.9
         if watched && !completed.contains(episodeID) { completed.append(episodeID) }
@@ -1075,7 +1106,7 @@ final class PlaybackSession {
                                    voice: savedName(option), completedEpisodeIDs: completed, updatedAt: Date(),
                                    source: yummyID == nil ? nil : "YummyAnime", sourceID: yummyID))
         if case .aniLiberty = source, episode.id.hasPrefix("aniliberty:") {
-            history.uploadToAniLiberty(episodeID: episodeID, time: seconds, watched: watched)
+            history.uploadToAniLiberty(episodeID: episodeID, time: seconds, watched: completed.contains(episodeID))
         }
     }
 
@@ -1093,6 +1124,7 @@ struct UnifiedSourceDetailView: View {
     var onRelatedRelease: ((Release) -> Void)?
     @State private var relatedReleases: [Release] = []
     @State private var relatedError: String?
+    @State private var confirmHistoryReset = false
 
     init(source: CatalogPlaybackSource, autoStart: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
          animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
@@ -1129,7 +1161,15 @@ struct UnifiedSourceDetailView: View {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
                                     .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.episodes.isEmpty)
-                                Text("\(session.episodes.count) эпизодов").foregroundStyle(.secondary)
+                                Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.episodes.count)").foregroundStyle(.secondary)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    confirmHistoryReset = true
+                                } label: {
+                                    Label("Сбросить историю", systemImage: "arrow.counterclockwise")
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(session.titleProgress == nil || session.loading)
                             }
                             if let onRelatedRelease, !relatedReleases.isEmpty {
                                 Text("Связанные релизы").font(.headline)
@@ -1160,7 +1200,9 @@ struct UnifiedSourceDetailView: View {
                                 Button("Повторить") { Task { await session.load() } }
                             } else {
                                 UnifiedEpisodeList(episodes: session.episodes,
-                                                   selectedID: session.selectedEpisode?.id) { episode in
+                                                   selectedID: session.selectedEpisode?.id,
+                                                   completedIDs: session.completedEpisodeIDs,
+                                                   episodeProgress: session.episodeProgress) { episode in
                                     Task { await session.open(episode) }
                                 }
                             }
@@ -1173,6 +1215,12 @@ struct UnifiedSourceDetailView: View {
             }
         }
         .background(SmotriTheme.background)
+        .confirmationDialog("Сбросить историю просмотра этого тайтла?", isPresented: $confirmHistoryReset, titleVisibility: .visible) {
+            Button("Сбросить историю", role: .destructive) { session.resetTitleHistory() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Отметки и позиции всех серий этого тайтла в Smotri будут удалены. Озвучка, избранное и история на сервере не изменятся.")
+        }
         .background(EscapeKeyHandler(action: goBack))
         .background(BackSwipeHandler(enabled: true, action: goBack))
         .task {
@@ -1292,6 +1340,7 @@ private struct UnifiedPlaybackView: View {
                             ending: session.selectedSkipMarkers.ending,
                             skipTimingsVerified: session.selectedSkipMarkersVerified,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
+                            completedEpisodeIDs: session.completedEpisodeIDs, episodeProgress: session.episodeProgress,
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
                             notice: session.playbackNotice,
