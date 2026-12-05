@@ -132,9 +132,7 @@ struct AniLibertyView: View {
                     GeometryReader { proxy in
                         if let anchor, searchFocused, (!searchResults.isEmpty || !searchWarnings.isEmpty), search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
                             let rect = proxy[anchor]
-                            PosterGate(urls: searchResults.map { $0.primary.presentation.posterURL }) {
-                                suggestionList
-                            }
+                            suggestionList
                                 .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64 + (searchWarnings.isEmpty ? 0 : 48)))
                                 .offset(x: rect.minX, y: rect.maxY + 4)
                         }
@@ -180,13 +178,11 @@ struct AniLibertyView: View {
                                            description: Text(error))
                     Button("Повторить") { Task { await load() } }
                 } else if let featured = releases.first {
-                    PosterGate(urls: releases.map(\.posterURL)) {
-                        FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, rememberedID: $selectedReleaseID, openDetail: {
-                            autoStart = false; route = .release($0)
-                        }) {
-                            autoStart = true
-                            route = .release($0)
-                        }
+                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, rememberedID: $selectedReleaseID, openDetail: {
+                        autoStart = false; route = .release($0)
+                    }) {
+                        autoStart = true
+                        route = .release($0)
                     }
                 }
             }
@@ -232,7 +228,7 @@ struct AniLibertyView: View {
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
                         HStack(spacing: 16) {
-                            CachedPoster(url: result.primary.presentation.posterURL) { image in
+                            AsyncImage(url: result.primary.presentation.posterURL) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Circle().fill(Color(white: 0.25)) }
                             .frame(width: 40, height: 40).clipShape(Circle())
