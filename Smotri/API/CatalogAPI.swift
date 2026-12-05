@@ -427,7 +427,7 @@ enum CatalogNetwork {
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
         if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
-        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP", "CVH.HTTP", "AniBoom.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
+        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP", "CVH.HTTP", "AniBoom.HTTP", "AnimeGo.SearchHTTP", "AnimeGo.SearchAccessChallenge"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
     }
 
     static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -631,13 +631,32 @@ enum AnimeGoSearch {
         return result.isEmpty ? nil : result
     }
 
-    static func search(_ query: String) async throws -> [AnimeGoTitle] {
+    static func search(_ query: String,
+                       fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> [AnimeGoTitle] {
         var components = URLComponents(string: "https://animego.me/search/anime")
         components?.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = components?.url else { throw URLError(.badURL) }
-        let (data, response) = try await CatalogNetwork.data(for: URLRequest(url: url))
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8) else { throw URLError(.badServerResponse) }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+        let (data, response): (Data, URLResponse)
+        if let fetch { (data, response) = try await fetch(request) }
+        else { (data, response) = try await CatalogNetwork.data(for: request) }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AnimeGo.SearchHTTP", code: http.statusCode)
+        }
+        guard let final = http.url, isAnimeGoWebsiteOrigin(final), final.path == url.path else {
+            throw NSError(domain: "AnimeGo.SearchRedirect", code: 1)
+        }
+        guard let html = String(data: data, encoding: .utf8), !html.isEmpty else {
+            throw NSError(domain: "AnimeGo.SearchResponseInvalid", code: 2)
+        }
+        // An interstitial is not an empty search result. Do not retry or solve it.
+        if html.range(of: #"(?i)<title[^>]*>\s*(?:Just a moment|Access denied|Attention required)"#, options: .regularExpression) != nil
+            || html.contains("/cdn-cgi/challenge-platform/") {
+            throw NSError(domain: "AnimeGo.SearchAccessChallenge", code: 403)
+        }
         return parseResults(html)
     }
 
