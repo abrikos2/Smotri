@@ -231,7 +231,22 @@ final class LiveAniLibertyTests: XCTestCase {
         }
         let control = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
                                    title: "Богиня", english: nil, year: nil, posterURL: nil)
-        for (prefix, title) in [("control", control), ("season3", season3)] {
+        let tabakoshka = AnimeGoTitle(path: "/anime/tabakoshka-3442",
+                                      title: "Табакошка", english: nil, year: nil, posterURL: nil)
+        await report("tabakoshka_search") {
+            let titles = try await AnimeGoSearch.search(tabakoshka.title)
+            guard titles.contains(where: { $0.path == tabakoshka.path }) else {
+                throw NSError(domain: "AnimeGo.ExactTitleCount", code: 0)
+            }
+            return "exact title ID 3442 found"
+        }
+        for (prefix, title) in [("tabakoshka", tabakoshka), ("season3", season3), ("control", control)] {
+            await report(prefix + "_direct_title") {
+                guard let url = title.pageURL else { throw URLError(.badURL) }
+                let actual = try await AnimeGoSearch.title(at: url)
+                guard actual.path == title.path else { throw URLError(.cannotParseResponse) }
+                return "title page decoded"
+            }
             await report(prefix + "_page") {
                 guard let text = try await AnimeGoSearch.description(for: title), !text.isEmpty else {
                     throw NSError(domain: "AnimeGo.DescriptionMissing", code: 1)
@@ -249,7 +264,10 @@ final class LiveAniLibertyTests: XCTestCase {
                 let episode = CatalogEpisode(id: "live:episode:1", number: 1, options: [])
                 let options = try await CatalogPlaybackAPI.options(for: episode, source: .animeGo(title))
                 guard !options.isEmpty else { throw NSError(domain: "AnimeGo.VoicesMissing", code: 1) }
-                return "\(options.count) advertised; \(options.filter(\.isNative).count) native candidates (not playback proof)"
+                let counts = Dictionary(grouping: options, by: \.playerName).map { player, variants in
+                    "\(player): \(variants.count) total / \(variants.filter(\.isNative).count) native"
+                }.sorted().joined(separator: "; ")
+                return "\(options.count) advertised; \(options.filter(\.isNative).count) native candidates (not playback proof); " + counts
             }
         }
     }
