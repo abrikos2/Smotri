@@ -47,7 +47,7 @@ struct FeaturedReleaseView: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(releases) { release in
-                            CachedPoster(url: release.posterURL) { image in
+                            AsyncImage(url: release.posterURL) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
                                 Rectangle().fill(SmotriTheme.surface)
@@ -197,9 +197,6 @@ struct HistoryPage: View {
                 ContentUnavailableView("История пуста", systemImage: "clock.arrow.circlepath",
                                        description: Text("Здесь появятся просмотренные тайтлы."))
             } else {
-                PosterGate(urls: history.entries.map { item in
-                    item.poster.flatMap { URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL }
-                }) {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18)], spacing: 22) {
                         ForEach(history.entries) { item in
@@ -209,7 +206,6 @@ struct HistoryPage: View {
                             .buttonStyle(.plain)
                         }
                     }
-                }
                 }
             }
         }
@@ -224,7 +220,7 @@ struct HistoryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            CachedPoster(url: item.poster.flatMap {
+            AsyncImage(url: item.poster.flatMap {
                 URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
             }) { image in
                 image.resizable().scaledToFill()
@@ -372,7 +368,6 @@ struct BookmarksPage: View {
                                        systemImage: query.isEmpty ? "star" : "magnifyingglass")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                PosterGate(urls: entries.map { $0.poster.flatMap(URL.init(string:)) }) {
                 ScrollView {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                         ForEach(entries) { item in
@@ -398,7 +393,6 @@ struct BookmarksPage: View {
                         }
                     }
                     .padding(.vertical, 8)
-                }
                 }
             }
         }
@@ -429,7 +423,7 @@ private struct FavoritePosterCard: View {
             .aspectRatio(0.7, contentMode: .fit)
             .overlay {
                 GeometryReader { geometry in
-                    CachedPoster(url: item.poster.flatMap(URL.init(string:))) { image in
+                    AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Color(white: 0.20)
@@ -496,7 +490,7 @@ struct FavoritesView: View {
                         ForEach(items) { item in
                             Button { open(item) } label: {
                                 VStack(alignment: .leading) {
-                                    CachedPoster(url: item.posterURL) { image in
+                                    AsyncImage(url: item.posterURL) { image in
                                         image.resizable().scaledToFill()
                                     } placeholder: {
                                         Rectangle().fill(.white.opacity(0.08))
