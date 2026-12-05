@@ -27,7 +27,7 @@ private indirect enum DetailRoute {
 }
 
 private enum SourceAccountSheet: String, Identifiable {
-    case aniLiberty, animeGo, yummyAnime
+    case aniLiberty, animeGo, yummyAnime, playbackSettings
 
     var id: String { rawValue }
 }
@@ -102,6 +102,10 @@ struct AniLibertyView: View {
                                 Button("AniLiberty") { sourceAccountSheet = .aniLiberty }
                                 Button("AnimeGO") { sourceAccountSheet = .animeGo }
                                 Button("YummyAnime") { sourceAccountSheet = .yummyAnime }
+                                Divider()
+                                Button { sourceAccountSheet = .playbackSettings } label: {
+                                    Label("Настройки", systemImage: "gearshape")
+                                }
                             } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                             .help("Аккаунты и настройки источников")
@@ -155,6 +159,8 @@ struct AniLibertyView: View {
                     AnimeGoNativeLoginSheet(account: animeGoAccount)
                 case .yummyAnime:
                     YummySettingsView(service: yummy)
+                case .playbackSettings:
+                    PlaybackSettingsSheet()
                 }
             }
             .task(id: account.token) {
