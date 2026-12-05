@@ -281,7 +281,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                 }.help("К списку релизов")
                             }
                             Button(action: onBack) {
-                                AsyncImage(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
+                                CachedPoster(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
                                     .frame(width: 24, height: 24).clipShape(Circle())
                             }.help("К релизу")
                             if let onLibraryPage {
