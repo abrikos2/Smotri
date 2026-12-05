@@ -462,6 +462,61 @@ private final class ConcurrentVoiceProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func animeGoRecoversFirstEpisodeFromIndependentCatalogueResponse() async throws {
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let url = try #require(URL(string: "https://aniboom.one/example"))
+        let voice = AnimeGoVoice(name: "AniDUB", embedURL: url)
+        var calls = 0
+        let episodes = try await CatalogPlaybackAPI.animeGoEpisodes(for: title, fetchEpisodes: {
+            throw NSError(domain: "AnimeGo.HTTP", code: 500)
+        }, fetchFirstVoices: {
+            calls += 1
+            return [voice]
+        })
+        #expect(calls == 1)
+        let episode = try #require(episodes.first)
+        #expect(episode.number == 1)
+        #expect(episode.options.first?.isNative == true)
+        let options = try await CatalogPlaybackAPI.options(for: episode, source: .animeGo(title))
+        #expect(options == episode.options)
+    }
+
+    @Test func animeGoNeverTriesFirstEpisodeFallbackAfterDenial() async throws {
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        for status in [401, 403, 429, 451] {
+            var calls = 0
+            do {
+                _ = try await CatalogPlaybackAPI.animeGoEpisodes(for: title, fetchEpisodes: {
+                    throw NSError(domain: "AnimeGo.HTTP", code: status)
+                }, fetchFirstVoices: {
+                    calls += 1
+                    return []
+                })
+                Issue.record("Expected explicit provider refusal")
+            } catch {
+                #expect((error as NSError).code == status)
+            }
+            #expect(calls == 0)
+        }
+    }
+
+    @Test func metadataOnlyVoicesIncludeFailureExplanation() async throws {
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/example"))
+        let embed = try #require(URL(string: "https://alloha.yani.tv/example"))
+        let option = PlaybackOption(id: "yummy:1", source: "YummyAnime", label: "Example Studio",
+            location: .website(.init(provider: .yummy, pageURL: page, episode: 1, studio: "Example Studio", player: "Alloha", embedURL: embed)))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let session = PlaybackSession(source: .animeGo(title), provider: TestPlaybackProvider(episode: episode),
+                                      history: WatchHistory(defaults: nil))
+        await session.load()
+        await session.open(episode)
+        #expect(session.nativeOptions.isEmpty)
+        #expect(session.voiceFailureReport.contains("прямой поток не предоставлен"))
+        #expect(session.playbackDiagnosticReport?.contains("Причины по озвучкам") == true)
+        session.closePlayer()
+    }
+
     @Test func automaticPlaybackResolvesVoicesInParallelAndCancelsAfterSuccess() async throws {
         let options = ["slow1", "slow2", "fast", "slow3", "slow4", "slow5"].map { id in
             PlaybackOption(id: id, source: "AnimeGo", label: id,
