@@ -730,12 +730,26 @@ final class PlaybackSession {
         }
     }
 
+    private func restartCompletedHistory(for episode: CatalogEpisode) {
+        guard let id = historyID else { return }
+        history.restartCompletedEpisode(releaseID: id, episodeID: historyEpisodeID(episode), episodeNumber: episode.number)
+    }
+
     func open(_ episode: CatalogEpisode) async {
         if selectedEpisode?.id == episode.id, player.currentItem?.status == .readyToPlay {
             showingPlayer = true
             if titleProgress?.isCompleted(historyEpisodeID(episode)) == true {
-                await player.seek(to: .zero)
-                lastKnownPosition = 0
+                let current = requestID
+                let item = player.currentItem
+                loading = true
+                player.pause()
+                let finished = await player.seek(to: .zero)
+                guard requestID == current, player.currentItem === item, !Task.isCancelled else { return }
+                if finished {
+                    restartCompletedHistory(for: episode)
+                    lastKnownPosition = 0
+                }
+                loading = false
             }
             player.play()
             return
@@ -777,6 +791,9 @@ final class PlaybackSession {
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
                                     preferExactFirst: remembered != nil || preferred != nil || savedOption != nil)
+                if requestID == current, !Task.isCancelled, error == nil, selectedOption != nil {
+                    restartCompletedHistory(for: episode)
+                }
             } else {
                 error = options.isEmpty
                     ? "Источники не вернули вариантов для этой серии."
