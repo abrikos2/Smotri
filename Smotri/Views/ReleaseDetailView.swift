@@ -8,6 +8,8 @@ struct UnifiedEpisodeList: View {
     var showHeading = true
     var completedIDs: Set<String> = []
     var episodeProgress: [String: Double] = [:]
+    var onResetHistory: (() -> Void)? = nil
+    var canResetHistory = false
     let open: (CatalogEpisode) -> Void
     @State private var query = ""
     @State private var ascending = true
@@ -29,6 +31,19 @@ struct UnifiedEpisodeList: View {
                 TextField("Поиск эпизода ...", text: $query).textFieldStyle(.plain)
                     .padding(.horizontal, 12).frame(height: 36)
                     .background(Color(white: 0.24), in: RoundedRectangle(cornerRadius: 4))
+                if let onResetHistory {
+                    Button(action: onResetHistory) {
+                        Label("Сбросить историю", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 12, weight: .medium))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canResetHistory ? Color.primary : Color.secondary)
+                    .disabled(!canResetHistory)
+                    .help("Сбросить прогресс всех эпизодов этого тайтла")
+                }
                 Button { ascending.toggle() } label: { Image(systemName: ascending ? "arrow.down" : "arrow.up") }
                     .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Сортировка эпизодов")
             }
