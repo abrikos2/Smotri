@@ -909,6 +909,10 @@ struct PlaybackSessionTests {
         #expect(session.completedEpisodeIDs == [first.id])
         #expect(session.episodeProgress[second.id] == 0.25)
         await session.open(first)
+        #expect(session.completedEpisodeIDs.isEmpty)
+        #expect(history.progress(for: 1)?.position(for: "one")?.position == 0)
+        #expect(history.progress(for: 1)?.position(for: "two")?.position == 350)
+        #expect(WatchHistory(defaults: defaults).progress(for: 1)?.isCompleted("one") == false)
         await session.open(second)
         #expect(positions == [0, 350])
         session.closePlayer()
@@ -923,6 +927,25 @@ struct PlaybackSessionTests {
         await session.open(second)
         #expect(positions == [0, 350, 0])
         session.closePlayer()
+    }
+
+    @Test func restartingEpisodeKeepsOtherCompletedEpisodesAndNewPartialPosition() throws {
+        let history = WatchHistory(defaults: nil)
+        history.save(WatchProgress(releaseID: 1, title: "Test", episodeID: "one", episodeNumber: 1,
+                                   position: 1000, duration: 1000, completedEpisodeIDs: ["one"], updatedAt: Date()))
+        history.save(WatchProgress(releaseID: 1, title: "Test", episodeID: "two", episodeNumber: 2,
+                                   position: 1000, duration: 1000, completedEpisodeIDs: ["one", "two"], updatedAt: Date()))
+        history.restartCompletedEpisode(releaseID: 1, episodeID: "one", episodeNumber: 1)
+        let restarted = try #require(history.progress(for: 1))
+        #expect(restarted.completedEpisodeIDs == ["two"])
+        #expect(restarted.episodeID == "one")
+        #expect(restarted.position == 0)
+        #expect(restarted.position(for: "two")?.position == 1000)
+        history.save(WatchProgress(releaseID: 1, title: "Test", episodeID: "one", episodeNumber: 1,
+                                   position: 120, duration: 1000, completedEpisodeIDs: ["two"], updatedAt: Date()))
+        history.restartCompletedEpisode(releaseID: 1, episodeID: "one", episodeNumber: 1)
+        #expect(history.progress(for: 1)?.resumePosition(for: "one") == 120)
+        #expect(history.progress(for: 1)?.isCompleted("two") == true)
     }
 
     @Test func oldWatchProgressDecodesWithoutPerEpisodePositions() throws {
