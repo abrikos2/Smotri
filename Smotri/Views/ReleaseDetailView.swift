@@ -6,45 +6,98 @@ struct UnifiedEpisodeList: View {
     let selectedID: String?
     var requireOptions = false
     var showHeading = true
+    var completedIDs: Set<String> = []
+    var episodeProgress: [String: Double] = [:]
+    var onResetHistory: (() -> Void)? = nil
+    var canResetHistory = false
     let open: (CatalogEpisode) -> Void
+    @State private var query = ""
+    @State private var ascending = true
+
+    private var visible: [CatalogEpisode] {
+        let matches = episodes.filter { query.isEmpty || $0.displayTitle.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ".", with: ",")) }
+        return matches.sorted { ascending ? $0.number < $1.number : $0.number > $1.number }
+    }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             if showHeading {
-                Text("ЭПИЗОДЫ")
-                    .font(.headline)
-                    .padding(.bottom, 4)
+                Text("Эпизоды").font(.system(size: 14, weight: .medium))
+                    .padding(.vertical, 12)
+                    .overlay(alignment: .bottom) { Rectangle().fill(.white).frame(height: 2) }
+                Divider()
             }
-            if episodes.isEmpty {
+            HStack {
+                TextField("Поиск эпизода ...", text: $query).textFieldStyle(.plain)
+                    .padding(.horizontal, 12).frame(height: 36)
+                    .background(Color(white: 0.24), in: RoundedRectangle(cornerRadius: 4))
+                if let onResetHistory {
+                    Button(action: onResetHistory) {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(LibrixIconButtonStyle(size: 36))
+                    .disabled(!canResetHistory)
+                    .accessibilityLabel("Сбросить историю")
+                    .help("Сбросить прогресс всех эпизодов этого тайтла")
+                }
+                Button { ascending.toggle() } label: { Image(systemName: ascending ? "arrow.down" : "arrow.up") }
+                    .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Сортировка эпизодов")
+            }
+            if visible.isEmpty {
                 ContentUnavailableView("Серии недоступны", systemImage: "play.slash")
             } else {
-                ForEach(episodes) { episode in
-                    Button { open(episode) } label: {
-                        HStack(spacing: 16) {
-                            Image(systemName: "play.circle.fill")
-                                .font(.title2)
-                                .foregroundStyle(SmotriTheme.accent)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Серия \(episode.number.formatted())")
-                                    .font(.headline)
-                                if let name = episode.name, !name.isEmpty {
-                                    Text(name).foregroundStyle(.secondary)
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { episode in
+                        Button { open(episode) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(episode.displayTitle).font(.system(size: 14, weight: .medium))
+                                    HStack(spacing: 4) {
+                                        let qualities = Array(Set(episode.options.compactMap(\.quality))).sorted(by: >)
+                                        ForEach(qualities, id: \.self) { quality in
+                                            Text("\(quality)p").font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if qualities.isEmpty {
+                                            Text(!episode.options.isEmpty && !episode.options.contains(where: { $0.isNative }) ? "Веб" : "Авто")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                Spacer()
+                                if completedIDs.contains(episode.id) {
+                                    Label("Просмотрено", systemImage: "checkmark.circle.fill")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else if let progress = episodeProgress[episode.id], progress > 0 {
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                if episode.id == selectedID { Image(systemName: "waveform").foregroundStyle(SmotriTheme.accent) }
+                                Image(systemName: "play.fill").font(.system(size: 18))
+                                    .frame(width: 40)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 64)
+                            .background(episode.id == selectedID ? .white.opacity(0.09) : .clear)
+                            .overlay(alignment: .bottomLeading) {
+                                if completedIDs.contains(episode.id) || episodeProgress[episode.id] != nil {
+                                    GeometryReader { proxy in
+                                        Rectangle()
+                                            .fill(completedIDs.contains(episode.id) ? Color.secondary.opacity(0.65) : SmotriTheme.accent)
+                                            .frame(width: proxy.size.width * (completedIDs.contains(episode.id) ? 1 : min(1, max(0, episodeProgress[episode.id] ?? 0))), height: 2)
+                                    }
+                                    .frame(height: 2)
+                                    .allowsHitTesting(false)
                                 }
                             }
-                            Spacer()
-                            if episode.id == selectedID {
-                                Text("Выбрано").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
                         }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(episode.id == selectedID ? SmotriTheme.accent.opacity(0.20) : .white.opacity(0.045), in: RoundedRectangle(cornerRadius: 4))
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .disabled(requireOptions && episode.options.isEmpty)
+                        Divider().overlay(.white.opacity(0.05))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(requireOptions && episode.options.isEmpty)
                 }
+                .background(SmotriTheme.surface)
             }
         }
     }
@@ -58,15 +111,17 @@ struct ReleaseDetailView: View {
     let onYummy: (YummyTitle) -> Void
     let onBack: () -> Void
     let autoStart: Bool
+    let onLibraryPage: ((LibraryPage) -> Void)?
     @State private var current: Release
     @State private var seasonStack: [Release] = []
 
     init(release: Release, animeGo: AnimeGoTitle?, yummyTitle: YummyTitle?,
-         autoStart: Bool = false, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
+         autoStart: Bool = false, onLibraryPage: ((LibraryPage) -> Void)? = nil, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
         self.release = release
         self.animeGo = animeGo
         self.yummyTitle = yummyTitle
         self.autoStart = autoStart
+        self.onLibraryPage = onLibraryPage
         self.onYummy = onYummy
         self.onBack = onBack
         _current = State(initialValue: release)
@@ -78,6 +133,7 @@ struct ReleaseDetailView: View {
                                 onRelatedYummy: onYummy,
                                 animeGo: current.id == release.id ? animeGo : nil,
                                 yummy: current.id == release.id ? yummyTitle : nil,
+                                onLibraryPage: onLibraryPage,
                                 onRelatedRelease: { next in
                                     seasonStack.append(current)
                                     current = next

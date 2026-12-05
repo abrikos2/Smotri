@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AppKit
 
 
 
@@ -11,9 +12,9 @@ enum LibraryPage: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .releases: "play.rectangle"
-        case .catalog: "square.grid.2x2"
-        case .favorites: "bookmark"
+        case .releases: "rectangle.split.3x1"
+        case .catalog: "folder"
+        case .favorites: "star.fill"
         case .history: "clock.arrow.circlepath"
         }
     }
@@ -25,6 +26,12 @@ private indirect enum DetailRoute {
     case yummy(YummyTitle, returnTo: DetailRoute?)
 }
 
+private enum SourceAccountSheet: String, Identifiable {
+    case aniLiberty, animeGo, yummyAnime, playbackSettings
+
+    var id: String { rawValue }
+}
+
 struct AniLibertyView: View {
     @State private var page: LibraryPage = .releases
     @State private var releases: [Release] = []
@@ -32,279 +39,279 @@ struct AniLibertyView: View {
     @State private var yummy = YummyAnime.shared
     @State private var yummyItems: [YummyTitle] = []
     @State private var yummyError: String?
-    @State private var showYummySettings = false
     @State private var account = AniLibertyAccount.shared
-    @State private var showAccount = false
+    @State private var animeGoAccount = AnimeGoAccount.shared
+    @State private var sourceAccountSheet: SourceAccountSheet?
     @State private var animeGoError = false
     @State private var history = WatchHistory.shared
     @State private var historyError: String?
-    @Environment(\.openURL) private var openURL
     @State private var search = ""
+    @FocusState private var searchFocused: Bool
+    @State private var searchResults: [GroupedSearchSuggestion] = []
+    @State private var nativeSearchItems: [Release] = []
+    @State private var searching = false
+    @State private var searchWarnings: [String] = []
+    @State private var catalogReload = 0
+    @State private var catalogState = CatalogBrowserState()
+    @State private var pageStack: [LibraryPage] = []
+    @State private var selectedCatalogID: Int?
+    @State private var selectedReleaseID: Int?
     @State private var route: DetailRoute?
     @State private var autoStart = false
     @State private var loading = false
     @State private var error: String?
-    @State private var olderPage = 0
-    @State private var loadingOlder = false
-    @State private var hasOlder = true
-    @State private var olderError: String?
 
     var body: some View {
         if case let .yummy(title, parent) = route {
             UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, onRelatedYummy: { next in
                 autoStart = false
                 route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
-            }) { autoStart = false; route = parent }
+            }, animeGo: uniqueMatch(animeGo, where: { matchesExternalTitles($0, title) }),
+               liberty: uniqueMatch(nativeSearchItems, where: { matchesYummy($0, title) }),
+               onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
             .id("yummy:\(title.id)")
         } else if case let .animeGo(title) = route {
-            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart) { autoStart = false; route = nil }
+            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart,
+                                    yummy: uniqueMatch(yummyItems, where: { matchesExternalTitles(title, $0) }),
+                                    liberty: uniqueMatch(nativeSearchItems, where: { matches($0, title) }),
+                                    onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
                 .id(title.id)
         } else if case let .release(selected) = route {
-            ReleaseDetailView(release: selected, animeGo: animeGo.first { matches(selected, $0) },
-                              yummyTitle: yummyItems.first { matchesYummy(selected, $0) },
+            ReleaseDetailView(release: selected, animeGo: uniqueMatch(animeGo, where: { matches(selected, $0) }),
+                              yummyTitle: uniqueMatch(yummyItems, where: { matchesYummy(selected, $0) }),
                               autoStart: autoStart,
+                              onLibraryPage: navigateFromPlayer,
                               onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
                 autoStart = false
                 route = nil
             }
         } else {
-            VStack(spacing: 0) {
-                LibraryNavigationBar(page: $page) { item in
-                    if item == .releases {
-                        search = ""
-                        olderPage = 0
-                        hasOlder = true
-                        olderError = nil
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    HStack(spacing: 16) {
+                        LibraryNavigationBar(page: Binding(get: { page }, set: { navigate($0) }))
+                        searchField
+                            .zIndex(2)
+                        HStack(spacing: 0) {
+                            Button {
+                                if page == .catalog { catalogReload += 1 }
+                                else { Task { await load() } }
+                            } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
+                            Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
+                            Menu {
+                                Button("AniLiberty") { sourceAccountSheet = .aniLiberty }
+                                Button("AnimeGO") { sourceAccountSheet = .animeGo }
+                                Button("YummyAnime") { sourceAccountSheet = .yummyAnime }
+                                Divider()
+                                Button { sourceAccountSheet = .playbackSettings } label: {
+                                    Label("Настройки", systemImage: "gearshape")
+                                }
+                            } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Аккаунты и настройки источников")
+                        }
+                        .font(.system(size: 20))
+                        .buttonStyle(LibrixIconButtonStyle(size: 38))
+                    }
+                    .frame(height: SmotriTheme.toolbarHeight)
+                    .padding(.horizontal, SmotriTheme.sideInset(geometry.size.width))
+                    .padding(.top, 22)
+                    .zIndex(5)
+                    switch page {
+                    case .releases:
+                        releaseWheel(viewport: geometry.size)
+                    case .catalog:
+                        LibrixCatalogPage(viewport: geometry.size, reload: catalogReload,
+                                          state: catalogState, selectedID: $selectedCatalogID) { release in
+                            autoStart = false; route = .release(release)
+                        }
+                    case .favorites:
+                        BookmarksPage(account: account, viewport: geometry.size, openError: historyError) { item in
+                            Task { await openBookmark(item) }
+                        }
+                    case .history:
+                        HistoryPage(history: history, openError: historyError) { item in
+                            Task { await openHistory(item) }
+                        }
                     }
                 }
-                HStack(spacing: 12) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Поиск по каталогу…", text: $search)
-                        .textFieldStyle(.plain)
-                        .onChange(of: search) { _, value in if !value.isEmpty { page = .catalog } }
-                    if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
-                    Spacer()
-                    Button { showYummySettings = true } label: { Image(systemName: "gearshape") }.help("Настройки YummyAnime")
-                    Button { if let url = URL(string: "https://animego.org/login") { openURL(url) } } label: { Image(systemName: "person.crop.circle") }.help("Вход AnimeGo")
-                    Button { showAccount = true } label: { Image(systemName: "person.crop.circle.badge.checkmark") }.help("Аккаунт AniLiberty")
-                }
-                .buttonStyle(.borderless)
-                .padding(12)
-                .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
-                .padding(.horizontal, 28).padding(.vertical, 12)
-                switch page {
-                case .releases:
-                    releaseWheel
-                case .catalog:
-                    catalog
-                case .favorites:
-                    BookmarksPage(account: account, openRelease: { route = .release($0) }) { item in
-                        Task { await openBookmark(item) }
-                    }
-                case .history:
-                    HistoryPage(history: history, openError: historyError) { item in
-                        Task { await openHistory(item) }
+                .overlayPreferenceValue(SearchFieldBounds.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor, searchFocused, (!searchResults.isEmpty || !searchWarnings.isEmpty), search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
+                            let rect = proxy[anchor]
+                            suggestionList
+                                .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64 + (searchWarnings.isEmpty ? 0 : 48)))
+                                .offset(x: rect.minX, y: rect.maxY + 4)
+                        }
                     }
                 }
             }
             .background(SmotriTheme.background)
-            .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
-            .sheet(isPresented: $showAccount) { AccountView(account: account) }
+            .background(BackSwipeHandler(enabled: page != .releases && !pageStack.isEmpty && !searchFocused) {
+                if let previous = pageStack.popLast() { page = previous }
+            })
+            .task(id: search + "\u{0}" + String(animeGoAccount.revision)) { await updateSearch() }
+            .sheet(item: $sourceAccountSheet) { source in
+                switch source {
+                case .aniLiberty:
+                    AccountView(account: account)
+                case .animeGo:
+                    AnimeGoNativeLoginSheet(account: animeGoAccount)
+                case .yummyAnime:
+                    YummySettingsView(service: yummy)
+                case .playbackSettings:
+                    PlaybackSettingsSheet()
+                }
+            }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
         }
     }
 
-    private var releaseWheel: some View {
+    private func navigateFromPlayer(_ destination: LibraryPage) {
+        autoStart = false
+        route = nil
+        search = ""
+        navigate(destination)
+    }
+
+    private func navigate(_ destination: LibraryPage) {
+        guard page != destination else { return }
+        pageStack.append(page)
+        if pageStack.count > 30 { pageStack.removeFirst() }
+        page = destination
+        searchFocused = false
+        search = ""
+    }
+
+    private func releaseWheel(viewport: CGSize) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 0) {
                 if loading && releases.isEmpty {
                     ProgressView("Загрузка релизов…")
+                        .frame(maxWidth: .infinity, alignment: .center)
                 } else if let error, releases.isEmpty {
                     ContentUnavailableView("Не удалось загрузить релизы", systemImage: "wifi.exclamationmark",
                                            description: Text(error))
                     Button("Повторить") { Task { await load() } }
                 } else if let featured = releases.first {
-                    FeaturedReleaseView(releases: releases, featured: featured, openDetail: {
+                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, rememberedID: $selectedReleaseID, openDetail: {
                         autoStart = false; route = .release($0)
                     }) {
                         autoStart = true
                         route = .release($0)
                     }
-                    Button(loadingOlder ? "Загрузка…" : "Загрузить более старые релизы") {
-                        Task { await loadOlderReleases() }
-                    }
-                    .disabled(loadingOlder || !hasOlder)
-                    if let olderError { Text(olderError).foregroundStyle(.secondary) }
                 }
             }
-            .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
+            .padding(.vertical, 15)
+            .frame(maxWidth: .infinity, minHeight: max(0, viewport.height - SmotriTheme.toolbarHeight - 22 - 30), alignment: .leading)
         }
+        .scrollIndicators(.hidden)
         .background(SmotriTheme.background)
         .task(id: yummy.revision) { await load() }
     }
 
-    private func loadOlderReleases() async {
-        guard !loadingOlder, hasOlder else { return }
-        loadingOlder = true
-        olderError = nil
-        defer { loadingOlder = false }
-        do {
-            let result: FavoritesPage = try await AniAPI.fetch("/anime/catalog/releases", query: [
-                .init(name: "page", value: String(olderPage + 1)),
-                .init(name: "limit", value: "50"),
-                .init(name: "f[sorting]", value: "YEAR_DESC")
-            ])
-            guard page == .releases else { return }
-            let known = Set(releases.map(\.id))
-            releases.append(contentsOf: result.data.filter { !known.contains($0.id) })
-            olderPage = result.meta.pagination.currentPage
-            hasOlder = olderPage < result.meta.pagination.totalPages && !result.data.isEmpty
-        } catch {
-            olderError = "Не удалось загрузить дополнительные релизы."
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            TextField("Поиск аниме", text: $search)
+                .textFieldStyle(.plain)
+                .font(.system(size: 16))
+                .focused($searchFocused)
+                .onSubmit { if let first = searchResults.first { openSuggestion(first) } }
+            if searching {
+                ProgressView().controlSize(.small)
+            }
+            if !search.isEmpty {
+                Button { search = ""; searchResults = [] } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain)
+            }
         }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+        .anchorPreference(key: SearchFieldBounds.self, value: .bounds) { $0 }
     }
 
-    private var catalog: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(search.isEmpty ? "Каталог" : "Результаты поиска").font(.title2.bold())
-
-            if let historyError = historyError ?? history.syncError {
-                Text(historyError).font(.caption).foregroundStyle(.secondary)
-            }
-            if search.isEmpty && !history.entries.isEmpty {
-                Text("Продолжить просмотр").font(.headline)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 12) {
-                        ForEach(history.entries) { item in
-                            Button {
-                                Task { await openHistory(item) }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    AsyncImage(url: item.poster.flatMap {
-                                        URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
-                                    }) { image in
-                                        image.resizable().scaledToFill()
-                                    } placeholder: {
-                                        Rectangle().fill(.white.opacity(0.08))
-                                            .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
-                                    }
-                                    .frame(width: 55, height: 75)
-                                    .clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title).font(.headline).lineLimit(2)
-                                        Text("Серия \(item.episodeNumber.formatted())")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text("Просмотрено: \(item.completedEpisodeIDs.count)")
-                                            .font(.caption2).foregroundStyle(.secondary)
-                                        if item.duration > 0 {
-                                            ProgressView(value: min(item.position / item.duration, 1))
-                                                .controlSize(.small)
-                                        }
-                                    }
+    private var suggestionList: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if !searchWarnings.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(searchWarnings.joined(separator: " · "))
+                            .font(.system(size: 12)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                ForEach(searchResults) { result in
+                    Button { openSuggestion(result) } label: {
+                        HStack(spacing: 16) {
+                            AsyncImage(url: result.primary.presentation.posterURL) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: { Circle().fill(Color(white: 0.25)) }
+                            .frame(width: 40, height: 40).clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(result.primary.presentation.title).font(.system(size: 16)).lineLimit(1)
+                                if let subtitle = result.primary.presentation.subtitle {
+                                    Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
                                 }
-                                .padding(10)
-                                .frame(width: 260, alignment: .leading)
-                                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
                             }
-                            .buttonStyle(.plain)
+                            Spacer(minLength: 0)
+                            Text(result.providersLabel)
+                                .font(.system(size: 11)).foregroundStyle(SmotriTheme.muted)
                         }
+                        .padding(.horizontal, 16).frame(height: 64)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
+        }
+        .background(Color(white: 0.15), in: RoundedRectangle(cornerRadius: 4))
+        .shadow(color: .black.opacity(0.55), radius: 8, y: 4)
+    }
 
-            if !yummy.hasKey {
-                Text("Добавьте ключ YummyAnime в настройках, чтобы включить его каталог.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if let yummyError {
-                Text(yummyError).font(.caption).foregroundStyle(.secondary)
-            }
-            if let error, !animeGo.isEmpty {
-                Text("AniLiberty временно недоступен: \(error)")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if animeGoError {
-                Text("AnimeGo временно недоступен. Показаны результаты AniLiberty.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if loading && releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                Spacer()
-                ProgressView("Загрузка каталога…").frame(maxWidth: .infinity)
-                Spacer()
-            } else if let error, releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                ContentUnavailableView {
-                    Label("Не удалось загрузить каталог", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Повторить") { Task { await load() } }
-                }
-            } else if releases.isEmpty && animeGo.isEmpty && yummyItems.isEmpty {
-                ContentUnavailableView.search(text: search)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        ForEach(releases) { release in
-                            CatalogTitleRow(title: release.name.main, subtitle: release.name.english,
-                                                year: release.year, posterURL: release.posterURL,
-                                                description: release.description,
-                                                sources: ["AniLiberty",
-                                                    animeGo.contains { matches(release, $0) } ? "AnimeGo" : nil,
-                                                    yummyItems.contains { matchesYummy(release, $0) } ? "YummyAnime" : nil]
-                                                    .compactMap { $0 }.joined(separator: " · "))
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .release(release)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .release(release)
-                            }))
-                        }
-                        ForEach(yummyItems.filter { candidate in
-                            !releases.contains { matchesYummy($0, candidate) }
-                        }) { item in
-                            CatalogTitleRow(title: item.title, subtitle: nil, year: item.year,
-                                                posterURL: item.posterURL, description: item.description,
-                                                sources: "YummyAnime")
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .yummy(item, returnTo: nil)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .yummy(item, returnTo: nil)
-                            }))
-                        }
-                        ForEach(animeGo.filter { candidate in
-                            !releases.contains { matches($0, candidate) }
-                        }) { title in
-                            CatalogTitleRow(title: title.title, subtitle: title.english, year: title.year,
-                                                posterURL: title.posterURL, description: nil, sources: "AnimeGo")
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded {
-                                autoStart = true; route = .animeGo(title)
-                            }.exclusively(before: TapGesture().onEnded {
-                                autoStart = false; route = .animeGo(title)
-                            }))
-                        }
-                    }
-                    .padding(.bottom, 20)
-                }
-            }
+    private func openSuggestion(_ suggestion: GroupedSearchSuggestion) {
+        autoStart = false
+        route = suggestion.playbackPrimary.route
+        searchFocused = false
+        search = ""
+        searchResults = []
+    }
+
+    private func updateSearch() async {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchResults = []
+        searchWarnings = []
+        searching = false
+        guard term.count >= 3 else { return }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        searching = true
+        async let liberty = loadLiberty(term)
+        async let go = loadAnimeGo(term)
+        async let yummyResult = loadYummy(term)
+        let (first, second, third) = await (liberty, go, yummyResult)
+        guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        nativeSearchItems = (try? first.get()) ?? []
+        animeGo = (try? second.get()) ?? []
+        yummyItems = (try? third.get()) ?? []
+        func warning<T>(_ provider: String, _ result: Result<T, Error>) -> String? {
+            guard case .failure(let error) = result else { return nil }
+            if provider == "AnimeGo", let hint = CatalogNetwork.animeGoNetworkHint(error) { return hint }
+            return provider + ": не удалось выполнить поиск."
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(SmotriTheme.background)
-        .task(id: "\(search):\(yummy.revision)") {
-            if !search.isEmpty {
-                try? await Task.sleep(for: .milliseconds(350))
-            }
-            guard !Task.isCancelled else { return }
-            await load()
-        }
+        searchWarnings = [warning("AniLiberty", first), warning("AnimeGo", second), warning("YummyAnime", third)].compactMap { $0 }
+        searchResults = groupedSearchSuggestions(nativeSearchItems.map(SearchSuggestion.liberty)
+            + animeGo.map(SearchSuggestion.animeGo) + yummyItems.map(SearchSuggestion.yummy), query: term)
+        searching = false
     }
 
     private func openBookmark(_ item: BookmarkTitle) async {
+        autoStart = false
         do {
             switch item.source {
             case "AniLiberty":
@@ -359,30 +366,13 @@ struct AniLibertyView: View {
     }
 
     private func load() async {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         loading = true
         error = nil
-        animeGoError = false
-        async let libertyResult = loadLiberty(query)
-        async let goResult = loadAnimeGo(query)
-        async let yummyResult = loadYummy(query)
-        let (liberty, go, yummyResponse) = await (libertyResult, goResult, yummyResult)
-        guard !Task.isCancelled, query == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        switch liberty {
+        let result = await loadLiberty("")
+        guard !Task.isCancelled else { return }
+        switch result {
         case .success(let values): releases = values
-        case .failure(let failure):
-            releases = []
-            error = failure.localizedDescription
-        }
-        switch go {
-        case .success(let values): animeGo = values
-        case .failure:
-            animeGo = []
-            animeGoError = true
-        }
-        switch yummyResponse {
-        case .success(let values): yummyItems = values; yummyError = nil
-        case .failure(let failure): yummyItems = []; yummyError = failure.localizedDescription
+        case .failure(let failure): error = failure.localizedDescription
         }
         loading = false
     }
@@ -399,7 +389,7 @@ struct AniLibertyView: View {
             if query.isEmpty {
                 values = try await AniAPI.fetch("/anime/releases/latest", query: [.init(name: "limit", value: "30")])
             } else {
-                values = try await AniAPI.fetch("/app/search/releases", query: [.init(name: "query", value: query)])
+                values = try await AniAPI.searchReleases(query)
             }
             return .success(values)
         } catch { return .failure(error) }
@@ -412,3 +402,75 @@ struct AniLibertyView: View {
     }
 }
 
+
+
+private extension SearchSuggestion {
+    var route: DetailRoute {
+        switch self {
+        case .liberty(let value): .release(value)
+        case .animeGo(let value): .animeGo(value)
+        case .yummy(let value): .yummy(value, returnTo: nil)
+        }
+    }
+}
+
+
+private struct SearchFieldBounds: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+
+private struct AnimeGoNativeLoginSheet: View {
+    let account: AnimeGoAccount
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var password = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Аккаунт AnimeGO").font(.title2.bold())
+            if account.hasSession {
+                Label("Сессия приложения сохранена", systemImage: "person.crop.circle.badge.checkmark")
+                Text("Доступ к отдельным тайтлам проверяется сервером при запросах.").font(.caption)
+            } else {
+                Text("Вход через форму animego.me. Пароль не сохраняется.")
+                    .foregroundStyle(.secondary)
+                TextField("Логин или электронная почта", text: $username)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(account.busy)
+                SecureField("Пароль", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(account.busy)
+            }
+            if !account.status.isEmpty {
+                Text(account.status).font(.caption).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if account.busy {
+                    ProgressView().controlSize(.small)
+                } else if account.hasSession {
+                    Button("Удалить локальную сессию", role: .destructive) { account.logout() }
+                } else {
+                    Button("Войти") {
+                        let entered = password
+                        password = ""
+                        Task { await account.login(username: username, password: entered) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }
+                Spacer()
+                Button("Закрыть") { dismiss() }.disabled(account.busy)
+            }
+            Link("Открыть сайт AnimeGO", destination: URL(string: "https://animego.me/")!)
+                .font(.caption)
+        }
+        .padding(24)
+        .frame(width: 440)
+        .interactiveDismissDisabled(account.busy)
+        .onDisappear { password = "" }
+    }
+}

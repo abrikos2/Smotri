@@ -1,0 +1,160 @@
+name: macOS tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Select Xcode and inspect host
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+          xcodebuild -list -project Smotri.xcodeproj
+      - name: Build and run all native tests
+        id: native_build
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p TestResults
+          # The hosted image can run macOS 27.0 even though the SDK is 27.2.
+          # Override the deployment target for CI only, not the shipping project.
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/Smotri.xcresult \
+            -parallel-testing-enabled NO \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            clean test 2>&1 | tee TestResults/xcodebuild.log
+      - name: Inspect public AniLiberty metadata for regression title
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p TestResults
+          python3 scripts/check-aniliberty-metadata.py | tee TestResults/aniliberty-metadata.log
+      - name: Verify native AniLiberty playback startup (live smoke)
+        continue-on-error: true
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_LIVE_CHECK: "1"
+        run: |
+          set -o pipefail
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/LivePlayback.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testRegressionTitleNativeStartup \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testSecondSeasonNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/live-playback.log
+          grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
+      - name: AnimeGo intermediate discovery checks
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_ANIMEGO_DISCOVERY_CHECK: "1"
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/AnimeGoDiscovery.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testAnimeGoDiscoveryStages \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/animego-discovery.log
+          status=$?
+          set -e
+          echo '### AnimeGO discovery stages' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+          grep 'SMOTRI_ANIMEGO_STAGE |' TestResults/animego-discovery.log >> "$GITHUB_STEP_SUMMARY" || echo 'No stage results; inspect test log.' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Verify AnimeGo season three native playback
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_ANIMEGO_SEASON3_CHECK: "1"
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/AnimeGoSeason3.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testAnimeGoSeasonThreeNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/animego-season3.log
+          status=$?
+          set -e
+          echo '### AnimeGO season three native playback' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+          grep 'SMOTRI_SEASON3 |' TestResults/animego-season3.log >> "$GITHUB_STEP_SUMMARY" || echo 'No stage results; inspect test log.' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          test "$status" -eq 0
+          grep -q 'SMOTRI_SEASON3 | playback | PASS |' TestResults/animego-season3.log
+      - name: Verify native AniDUB and AniStar playback (live smoke)
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_KODIK_LIVE_CHECK: "1"
+        run: |
+          set -o pipefail
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/KodikLive.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testKodikNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/kodik-live.log
+          grep -q 'SMOTRI_KODIK_LIVE: started AniDUB' TestResults/kodik-live.log
+          grep -q 'SMOTRI_KODIK_LIVE: started AniStar' TestResults/kodik-live.log
+      - name: Verify native YummyAnime voices (live smoke, configured key)
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_YUMMY_APP_KEY: ${{ secrets.SMOTRI_YUMMY_APP_KEY }}
+        run: |
+          set -o pipefail
+          if [ -z "$TEST_RUNNER_SMOTRI_YUMMY_APP_KEY" ]; then
+            echo "YummyAnime live playback not tested: SMOTRI_YUMMY_APP_KEY is not configured."
+            echo "YummyAnime live playback not tested: application key missing." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/YummyLive.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testYummyCVHNativeStartup \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/yummy-live.log
+          for studio in 'SHIZA Project' 'Animedia' 'Persona99' 'Get Smart Group'; do
+            grep -q "SMOTRI_CVH_LIVE: started $studio" TestResults/yummy-live.log || exit 1
+          done
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macOS-test-results
+          path: TestResults/
+          if-no-files-found: warn
+          retention-days: 7

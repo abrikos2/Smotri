@@ -7,6 +7,10 @@ import Foundation
 final class WatchHistory {
     static let shared = WatchHistory()
     private let key = "watchProgress.v1"
+    private let resetKey = "watchProgress.localReset.v1"
+    private var resetDates: [String: Double]
+    private let episodeResetKey = "watchProgress.episodeReset.v1"
+    private var episodeResetDates: [String: Double]
     private let defaults: UserDefaults?
     private(set) var entries: [WatchProgress]
     private(set) var syncError: String?
@@ -14,6 +18,8 @@ final class WatchHistory {
 
     init(defaults: UserDefaults? = .standard) {
         self.defaults = defaults
+        resetDates = defaults?.dictionary(forKey: resetKey) as? [String: Double] ?? [:]
+        episodeResetDates = defaults?.dictionary(forKey: episodeResetKey) as? [String: Double] ?? [:]
         if let data = defaults?.data(forKey: key),
            let saved = try? JSONDecoder().decode([WatchProgress].self, from: data) {
             entries = saved
@@ -82,12 +88,21 @@ final class WatchHistory {
                 let episode = item.releaseEpisode
                 let release = episode.release
                 let date = formatter.date(from: item.updatedAt) ?? .distantPast
+                // A local reset must not be undone by an older account history entry.
+                if let reset = resetDates[String(release.id)], date.timeIntervalSince1970 <= reset { continue }
+                if let reset = episodeResetDates[episodeResetID(releaseID: release.id, episodeID: episode.id)],
+                   date.timeIntervalSince1970 <= reset { continue }
                 let local = progress(for: release.id)
                 var completed = local?.completedEpisodeIDs ?? []
                 if item.isWatched && !completed.contains(episode.id) { completed.append(episode.id) }
                 if let local, local.updatedAt >= date {
                     var merged = local
                     merged.completedEpisodeIDs = completed
+                    if merged.position(for: episode.id) == nil {
+                        var positions = merged.episodePositions ?? [:]
+                        positions[episode.id] = EpisodeWatchPosition(position: item.time, duration: episode.duration ?? 0)
+                        merged.episodePositions = positions
+                    }
                     save(merged)
                 } else {
                     save(WatchProgress(releaseID: release.id, title: release.name.main,
@@ -142,8 +157,53 @@ final class WatchHistory {
     }
 
     func save(_ progress: WatchProgress) {
+        var merged = progress
+        let previous = self.progress(for: progress.releaseID)
+        var positions = previous?.episodePositions ?? [:]
+        if let previous {
+            positions[previous.episodeID] = previous.position(for: previous.episodeID)
+        }
+        for (id, position) in progress.episodePositions ?? [:] { positions[id] = position }
+        positions[progress.episodeID] = EpisodeWatchPosition(position: progress.position, duration: progress.duration)
+        merged.episodePositions = positions
         entries.removeAll { $0.releaseID == progress.releaseID }
-        entries.insert(progress, at: 0)
+        entries.insert(merged, at: 0)
+        persist()
+    }
+
+    private func episodeResetID(releaseID: Int, episodeID: String) -> String {
+        "\(releaseID):\(episodeID)"
+    }
+
+    /// Start a new viewing of a completed episode without touching other episodes.
+    func restartCompletedEpisode(releaseID: Int, episodeID: String, episodeNumber: Double) {
+        guard var progress = progress(for: releaseID), progress.isCompleted(episodeID) else { return }
+        var positions = progress.episodePositions ?? [:]
+        if let previous = progress.position(for: progress.episodeID) {
+            positions[progress.episodeID] = previous
+        }
+        let duration = progress.position(for: episodeID)?.duration ?? 0
+        positions[episodeID] = EpisodeWatchPosition(position: 0, duration: duration)
+        progress.completedEpisodeIDs.removeAll { $0 == episodeID }
+        progress.episodePositions = positions
+        progress.episodeID = episodeID
+        progress.episodeNumber = episodeNumber
+        progress.position = 0
+        progress.duration = duration
+        progress.updatedAt = Date()
+        episodeResetDates[episodeResetID(releaseID: releaseID, episodeID: episodeID)] = progress.updatedAt.timeIntervalSince1970
+        defaults?.set(episodeResetDates, forKey: episodeResetKey)
+        save(progress)
+    }
+
+    /// Reset only Smotri's local progress. Do not delete the user's server history.
+    func reset(releaseID: Int) {
+        entries.removeAll { $0.releaseID == releaseID }
+        resetDates[String(releaseID)] = Date().timeIntervalSince1970
+        let prefix = "\(releaseID):"
+        episodeResetDates = episodeResetDates.filter { !$0.key.hasPrefix(prefix) }
+        defaults?.set(episodeResetDates, forKey: episodeResetKey)
+        defaults?.set(resetDates, forKey: resetKey)
         persist()
     }
 
