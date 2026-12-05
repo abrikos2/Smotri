@@ -886,7 +886,7 @@ struct UnifiedSourceDetailView: View {
                 UnifiedPlaybackView(session: session, onLibraryPage: { page in
                     session.closePlayer()
                     if let onLibraryPage { onLibraryPage(page) } else { onBack() }
-                })
+                }, onClose: closePlayback)
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -982,10 +982,16 @@ struct UnifiedSourceDetailView: View {
         if let window = NSApplication.shared.keyWindow, window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
         } else if session.showingPlayer {
-            session.closePlayer()
+            closePlayback()
         } else {
             onBack()
         }
+    }
+
+    private func closePlayback() {
+        let returnToOrigin = autoStart && session.episodes.isEmpty
+        session.closePlayer()
+        if returnToOrigin { onBack() }
     }
 }
 
@@ -1050,6 +1056,7 @@ private struct RelatedYummyTitles: View {
 private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
+    let onClose: () -> Void
     var body: some View {
         UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
                             opening: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.opening : nil,
@@ -1062,7 +1069,7 @@ private struct UnifiedPlaybackView: View {
                             onRetry: { Task { await session.retryUnavailable() } },
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
-                            onBack: { session.closePlayer() }) {
+                            onBack: onClose) {
             Menu {
                 Picker("Озвучка", selection: Binding(
                     get: { session.selectedOption?.voiceKey ?? "" },
