@@ -472,16 +472,16 @@ final class PlaybackSession {
         voiceGroups.filter { showUnavailableVoices || isVoiceAvailable($0) }
     }
     func isVoiceAvailable(_ group: PlaybackVoiceGroup) -> Bool {
-        group.id == selectedOption?.voiceKey || preferredOption(for: group) != nil
+        preferredOption(for: group) != nil
     }
     var selectedVoiceGroup: PlaybackVoiceGroup? {
         voiceGroups.first { $0.id == selectedOption?.voiceKey }
     }
 
     func preferredOption(for group: PlaybackVoiceGroup) -> PlaybackOption? {
-        if let selectedOption, selectedOption.voiceKey == group.id,
-           !failedOptionIDs.contains(selectedOption.id) { return selectedOption }
         let native = group.variants.filter { $0.isNative && !failedOptionIDs.contains($0.id) }
+        if let selectedOption, selectedOption.voiceKey == group.id,
+           let current = native.first(where: { $0.id == selectedOption.id }) { return current }
         return native.first { verifiedOptionIDs.contains($0.id) }
             ?? native.first { $0.engine == .directMedia }
             ?? native.first
@@ -783,6 +783,11 @@ final class PlaybackSession {
         if error != nil, let previousItem, let previousOption, previousItem.status == .readyToPlay {
             player.replaceCurrentItem(with: previousItem)
             selectedOption = previousOption
+            // A successful existing item can keep playing even if a partial
+            // catalogue refresh omitted its provider. Keep its menu row too.
+            if !options.contains(where: { $0.id == previousOption.id }) {
+                options = orderedPlaybackOptions(options + [previousOption])
+            }
             await player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
             guard requestID == current, !Task.isCancelled else { return }
             if autoplay { player.play() }
@@ -918,8 +923,11 @@ final class PlaybackSession {
                                   position: position, autoplay: autoplay, request: request) { return }
         }
         guard requestID == request, !Task.isCancelled else { return }
-        if preferExactFirst {
-            let same = candidates.filter { $0.voiceKey == preferred.voiceKey }
+        let same = candidates.filter { $0.voiceKey == preferred.voiceKey }
+        // When a studio has alternate native variants, exhaust those before
+        // switching to a different studio. A failed provider is not a failed voice.
+        let hasStudioAlternatives = options.filter { $0.isNative && $0.voiceKey == preferred.voiceKey }.count > 1
+        if preferExactFirst || hasStudioAlternatives {
             if await tryParallelCandidates(same, preferred: preferred, position: position,
                                            autoplay: autoplay, request: request) { return }
             candidates.removeAll { $0.voiceKey == preferred.voiceKey }
