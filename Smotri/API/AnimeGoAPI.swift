@@ -32,8 +32,7 @@ enum AnimeGoAPI {
         var numbers: [Int] = []
         for page in 0..<20 {
             let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)", catalogPage: catalogPage)
-            let found = captures(#"data-episode-number="(\d+)""#, in: html)
-                .compactMap { $0.first.flatMap(Int.init) }
+            let found = parseEpisodeIDs(html).keys.sorted()
             guard !found.isEmpty else { break }
             numbers.append(contentsOf: found)
             if found.count < 100 { break }
@@ -48,28 +47,59 @@ enum AnimeGoAPI {
         } else {
             let page = max(0, (episode - 1) / 100)
             let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)", catalogPage: catalogPage)
-            let pattern = #"data-episode-number="(\d+)"[\s\S]*?data-episode="(\d+)""#
-            let entries = captures(pattern, in: html)
-            guard let id = entries.first(where: { Int($0[0]) == episode })?[1] else { return [] }
+            guard let id = parseEpisodeIDs(html)[episode] else { return [] }
             path = "/player/videos/\(id)"
         }
         let html = try await playerHTML(path, catalogPage: catalogPage)
         return parseVoices(html)
     }
 
+    /// Episode number and ID must be advertised on the same element.
+    /// Attribute order and quoting are not part of the episode identity.
+    static func parseEpisodeIDs(_ html: String) -> [Int: String] {
+        var ids: [Int: Set<String>] = [:]
+        for tag in openingTags("[a-z][a-z0-9:-]*", in: html) {
+            let attrs = attributes(tag)
+            guard let raw = attrs["data-episode-number"], let number = Int(raw), number > 0,
+                  let id = attrs["data-episode"], !id.isEmpty,
+                  id.allSatisfy({ $0.isASCII && $0.isNumber }), Int(id).map({ $0 > 0 }) == true else { continue }
+            ids[number, default: []].insert(id)
+        }
+        return ids.compactMapValues { $0.count == 1 ? $0.first : nil }
+    }
+
+    private static func openingTags(_ name: String, in html: String) -> [String] {
+        let cleaned = html.replacingOccurrences(
+            of: #"(?is)<!--.*?-->|<(?:script|style)\b(?:"[^"]*"|'[^']*'|[^"'<>])*?>.*?</(?:script|style)\s*>"#,
+            with: "", options: .regularExpression)
+        let pattern = "(?is)<" + name + #"\s+((?:"[^"]*"|'[^']*'|[^"'<>])*)>"#
+        return captures(pattern, in: cleaned).compactMap(\.first)
+    }
+
+    private static func attributes(_ tag: String) -> [String: String] {
+        let pairs = captures(#"(?is)(?:^|\s)([a-z_:][a-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))"#, in: tag)
+        var result: [String: String] = [:]
+        var conflicts = Set<String>()
+        for pair in pairs {
+            let key = pair[0].lowercased()
+            let value = decode(pair.dropFirst().first(where: { !$0.isEmpty }) ?? "")
+            if let previous = result[key], previous != value { conflicts.insert(key) }
+            result[key] = value
+        }
+        for key in conflicts { result[key] = nil }
+        return result
+    }
+
     /// Keep every provider's advertised voice, but don't treat unsupported
     /// embeds as direct media URLs or route them through AniBoom's resolver.
     static func parseVoices(_ html: String) -> [AnimeGoVoice] {
-        let buttons = captures(#"(?is)<button\b([^>]*)>"#, in: html)
+        let buttons = openingTags("button", in: html)
         var seen = Set<String>()
-        func attribute(_ name: String, _ tag: String) -> String? {
-            first(#"(?i)(?:^|\s)"# + name + #"\s*=\s*["']([^"']+)["']"#, in: tag).map(decode)
-        }
-        return buttons.compactMap { parts in
-            let tag = parts[0]
-            guard let provider = attribute("data-provider-title", tag),
-                  let name = attribute("data-translation-title", tag),
-                  let raw = attribute("data-player", tag),
+        return buttons.compactMap { tag in
+            let attrs = attributes(tag)
+            guard let provider = attrs["data-provider-title"],
+                  let name = attrs["data-translation-title"],
+                  let raw = attrs["data-player"],
                   let url = URL(string: raw.hasPrefix("//") ? "https:" + raw : raw),
                   url.scheme?.lowercased() == "https", url.host != nil,
                   url.user == nil, url.password == nil, url.port == nil || url.port == 443,
