@@ -551,19 +551,6 @@ final class AnimeGoAccount {
         _ = try await Self.fetchLoginForm(session: probe)
     }
 
-    func checkLoginAvailability() async {
-        guard !busy else { return }
-        busy = true
-        status = "Проверка доступности формы входа…"
-        defer { busy = false }
-        do {
-            try await Self.probeLoginForm()
-            status = "Форма входа доступна. Можно ввести данные аккаунта."
-        } catch {
-            status = "Форма входа недоступна: " + CatalogNetwork.diagnosticCode(error)
-        }
-    }
-
     func login(username: String, password: String) async {
         guard !busy, !username.isEmpty, !password.isEmpty else { return }
         busy = true
@@ -592,7 +579,7 @@ final class AnimeGoAccount {
                 : "Сессия получена, но Keychain недоступен. Вход сохранён только до закрытия приложения."
         } catch {
             let formStage = status == "Получение формы входа…"
-            status = (formStage ? "Форма входа недоступна. Пароль не отправлялся: " : "Вход не подтверждён: ") + CatalogNetwork.diagnosticCode(error)
+            status = (formStage ? "Не удалось открыть форму входа. Пароль не отправлялся." : "Не удалось войти в AnimeGO.") + "\n" + (CatalogNetwork.animeGoNetworkHint(error) ?? CatalogNetwork.diagnosticCode(error))
         }
     }
 
@@ -661,6 +648,22 @@ enum CatalogNetwork {
             ? mime : "не определён"
         let details = "HTTP \(response.statusCode); сервер: \(edge); тип: \(type); тело: \(data.count) байт"
         return NSError(domain: domain, code: response.statusCode, userInfo: ["AnimeGoHTTPDiagnostic": details])
+    }
+
+    static let animeGoVPNHint = "AnimeGO может быть недоступен при включённом VPN. Если это безопасно и разрешено вашей сетью, отключите VPN и повторите попытку."
+
+    /// A server error is a possible connectivity issue, not proof of VPN use.
+    static func animeGoNetworkHint(_ error: Error) -> String? {
+        let failure = error as NSError
+        if failure.domain.hasPrefix("AnimeGo."), failure.domain.hasSuffix("HTTP"),
+           [500, 502, 503, 504].contains(failure.code) {
+            return animeGoVPNHint
+        }
+        if failure.domain == NSURLErrorDomain,
+           [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost].contains(failure.code) {
+            return animeGoVPNHint
+        }
+        return nil
     }
 
     static func diagnosticCode(_ error: Error) -> String {
