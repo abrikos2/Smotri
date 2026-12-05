@@ -343,6 +343,24 @@ struct UnifiedPlaybackModelTests {
         #expect(!YummyVideo.isMedia(URL(string:"https://yani.tv.example.com/video.mp4")!))
     }
 
+    @Test func yummyAniBoomUsesItsOwnConfirmedCatalogueContext() throws {
+        let json = #"{"id":10,"number":1,"iframe_url":"https://aniboom.one/example","data":{"dubbing":"Example Studio","player":"AniBoom"}}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        let page = try #require(URL(string: "https://old.yummyani.me/catalog/item/example"))
+        let option = try #require(video.unifiedOption(pageURL: page, episode: 1))
+        #expect(option.isNative)
+        #expect(option.engine == .aniBoom)
+        #expect(option.providerID == .yummy)
+        guard case .deferred(let reference) = option.location else {
+            Issue.record("Expected native reference")
+            return
+        }
+        let voice = AnimeGoVoice(name: option.label, embedURL: reference.url, source: option.source)
+        let request = try AnimeGoAPI.aniBoomRequest(for: voice, catalogPage: reference.catalogPage)
+        #expect(request.value(forHTTPHeaderField: "Referer") == "https://old.yummyani.me/")
+        #expect(video.unifiedOption(pageURL: nil, episode: 1)?.isNative == false)
+    }
+
     @Test func explicitDirectMediaWinsOverCVHReferenceForSameRecord() throws {
         let json = #"{"id":10,"number":1,"iframe_url":"https://ru.yummyani.me/iframeCVH.html?anime_id=1&episode=1","data":{"dubbing":"SHIZA Project","player":"CVH","hls_url":"https://cdn.yani.tv/video.m3u8"}}"#
         let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
