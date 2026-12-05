@@ -501,24 +501,24 @@ enum AnimeGoSearch {
     /// Prefer the full synopsis over social metadata. Limit extraction to the
     /// designated description element and preserve nested paragraphs.
     static func parseDescription(_ html: String) -> String? {
-        let cleaned = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>"#,
+        let cleaned = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(?:script|style)\b(?:"[^"]*"|'[^']*'|[^"'<>])*>.*?</(?:script|style)\s*>"#,
                                                 with: "", options: .regularExpression)
         // Current AnimeGO details use div.entity > ... > div.description.
         // Match the exact class token and scope the generic description class
         // to the title container, not recommendations, comments or footer.
-        let entity = #"(?is)<(div|section|article)\b[^>]*\bclass\s*=\s*["'][^"']*(?<![\w-])entity(?![\w-])[^"']*["'][^>]*>"#
-        let description = #"(?is)<(div|section|article|p)\b[^>]*\bclass\s*=\s*["'][^"']*(?<![\w-])description(?![\w-])[^"']*["'][^>]*>"#
+        let entity = #"(?is)<(div|section|article)\b(?:"[^"]*"|'[^']*'|[^"'<>])*\bclass\s*=\s*["'][^"']*(?<![\w-])entity(?![\w-])[^"']*["'](?:"[^"]*"|'[^']*'|[^"'<>])*>"#
+        let description = #"(?is)<(div|section|article|p)\b(?:"[^"]*"|'[^']*'|[^"'<>])*\bclass\s*=\s*["'][^"']*(?<![\w-])description(?![\w-])[^"']*["'](?:"[^"]*"|'[^']*'|[^"'<>])*>"#
         for body in elementContents(entity, in: cleaned) {
             for synopsis in elementContents(description, in: body) {
                 if let value = synopsisText(synopsis) { return value }
             }
         }
-        let element = #"(?is)<(div|section|article|p)\b[^>]*(?:\bitemprop\s*=\s*["']description["']|\bclass\s*=\s*["'][^"']*(?<![\w-])(?:anime-description|anime__description|anime-info-description|anime-info__description|anime__description-text|anime-description__text|description-text|description__text|description-content)(?![\w-])[^"']*["'])[^>]*>"#
+        let element = #"(?is)<(div|section|article|p)\b(?:"[^"]*"|'[^']*'|[^"'<>])*(?:\bitemprop\s*=\s*["']description["']|\bclass\s*=\s*["'][^"']*(?<![\w-])(?:anime-description|anime__description|anime-info-description|anime-info__description|anime__description-text|anime-description__text|description-text|description__text|description-content)(?![\w-])[^"']*["'])(?:"[^"]*"|'[^']*'|[^"'<>])*>"#
         for synopsis in elementContents(element, in: cleaned) {
             if let value = synopsisText(synopsis) { return value }
         }
         // Attribute order and quoting vary across releases.
-        if let metas = try? NSRegularExpression(pattern: #"(?is)<meta\b[^>]*>"#) {
+        if let metas = try? NSRegularExpression(pattern: #"(?is)<meta\b(?:"[^"]*"|'[^']*'|[^"'<>])*>"#) {
             var fallback: String?
             for match in metas.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
                 guard let range = Range(match.range, in: cleaned) else { continue }
@@ -543,7 +543,7 @@ enum AnimeGoSearch {
                   let tagRange = Range(match.range(at: 1), in: html) else { continue }
             let tag = String(html[tagRange])
             let tail = String(html[opening.upperBound...])
-            guard let tags = try? NSRegularExpression(pattern: "(?is)</?" + tag + #"\b[^>]*>"#) else { continue }
+            guard let tags = try? NSRegularExpression(pattern: "(?is)</?" + tag + #"\b(?:"[^"]*"|'[^']*'|[^"'<>])*>"#) else { continue }
             var depth = 1
             for part in tags.matches(in: tail, range: NSRange(tail.startIndex..., in: tail)) {
                 guard let range = Range(part.range, in: tail) else { continue }
@@ -561,7 +561,7 @@ enum AnimeGoSearch {
     private static func synopsisText(_ raw: String) -> String? {
         var value = raw
             .replacingOccurrences(of: #"(?i)<br\s*/?>|</(?:p|div|li)>"#, with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"<(?:"[^"]*"|'[^']*'|[^"'<>])*>"#, with: "", options: .regularExpression)
         // Decode entities without interpreting embedded HTML as executable markup.
         if let entities = try? NSRegularExpression(pattern: #"&#(x[0-9a-fA-F]+|[0-9]+);"#) {
             for match in entities.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
