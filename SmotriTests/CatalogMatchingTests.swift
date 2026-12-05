@@ -886,6 +886,53 @@ struct PlaybackSessionTests {
         session.closePlayer()
     }
 
+    @Test func completedEpisodeRestartsAndOtherEpisodeResumesAfterReset() async throws {
+        let media = URL(string: "https://example.test/stream.m3u8")!
+        let option = PlaybackOption(id: "native", source: "AniLiberty", label: "720p", location: .direct(media))
+        let first = CatalogEpisode(id: "aniliberty:one", number: 1, options: [option])
+        let second = CatalogEpisode(id: "aniliberty:two", number: 2, options: [option])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let suite = "Smotri.watchReset.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = WatchHistory(defaults: defaults)
+        history.save(WatchProgress(releaseID: 1, title: "Test", episodeID: "one", episodeNumber: 1,
+                                   position: 1350, duration: 1400, completedEpisodeIDs: ["one"], updatedAt: Date()))
+        history.save(WatchProgress(releaseID: 1, title: "Test", episodeID: "two", episodeNumber: 2,
+                                   position: 350, duration: 1400, completedEpisodeIDs: ["one"], updatedAt: Date()))
+        history.save(WatchProgress(releaseID: 2, title: "Other", episodeID: "other", episodeNumber: 1,
+                                   position: 50, duration: 1400, completedEpisodeIDs: [], updatedAt: Date()))
+        var positions: [Double] = []
+        let session = PlaybackSession(source: .aniLiberty(release), provider: HistoryLaunchProvider(episodes: [first, second]),
+                                      history: history, prepare: { _, _, position, _ in positions.append(position) })
+        await session.load()
+        #expect(session.completedEpisodeIDs == [first.id])
+        #expect(session.episodeProgress[second.id] == 0.25)
+        await session.open(first)
+        await session.open(second)
+        #expect(positions == [0, 350])
+        session.closePlayer()
+        session.resetTitleHistory()
+        #expect(session.titleProgress == nil)
+        #expect(session.completedEpisodeIDs.isEmpty)
+        #expect(session.episodeProgress.isEmpty)
+        #expect(history.progress(for: 2) != nil)
+        let reopened = WatchHistory(defaults: defaults)
+        #expect(reopened.progress(for: 1) == nil)
+        #expect(reopened.progress(for: 2) != nil)
+        await session.open(second)
+        #expect(positions == [0, 350, 0])
+        session.closePlayer()
+    }
+
+    @Test func oldWatchProgressDecodesWithoutPerEpisodePositions() throws {
+        let old = #"{"releaseID":1,"title":"Test","episodeID":"one","episodeNumber":1,"position":120,"duration":1200,"completedEpisodeIDs":[],"updatedAt":0}"#
+        let progress = try JSONDecoder().decode(WatchProgress.self, from: Data(old.utf8))
+        #expect(progress.episodePositions == nil)
+        #expect(progress.resumePosition(for: "one") == 120)
+        #expect(progress.resumePosition(for: "two") == 0)
+    }
+
     @Test func normalCatalogLaunchStillOpensDetailsAndHistoryRetryLoadsEpisodes() async throws {
         let option = PlaybackOption(id: "one", source: "AnimeGo", label: "AniDUB", location: .direct(URL(string: "https://example.test/video.m3u8")!))
         let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
