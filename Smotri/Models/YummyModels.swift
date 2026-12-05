@@ -217,9 +217,17 @@ struct YummyVideo: Decodable, Identifiable {
 
     func unifiedOption(pageURL: URL?, episode: Int) -> PlaybackOption? {
         if let playbackOption { return playbackOption }
-        guard url != nil else { return nil }
+        guard let url else { return nil }
         let studio = data?.dubbing ?? "Неизвестная озвучка"
         let player = data?.player ?? "Веб-плеер"
+        if let pageURL, isYummyProviderPage(pageURL),
+           normalizedPlayerName(player) == "AniBoom",
+           ["aniboom.one", "aniboom.tv"].contains(url.host?.lowercased() ?? ""),
+           url.user == nil, url.password == nil, url.port == nil || url.port == 443 {
+            return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
+                location: .deferred(PlaybackReference(resolver: .animeGo, url: url, catalogPage: pageURL)),
+                upstreamPlayer: player, provider: .yummy, studio: studio)
+        }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
                               location: .website(.init(provider: .yummy, pageURL: pageURL,
