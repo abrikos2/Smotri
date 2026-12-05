@@ -491,7 +491,24 @@ final class PlaybackSession {
         }
     }
 
-    var presentation: TitlePresentation { TitlePresentation(source.metadata) }
+    private(set) var animeGoDescription: String?
+
+    var presentation: TitlePresentation {
+        TitlePresentation(source.metadata, descriptionOverride: animeGoDescription)
+    }
+
+    /// The synopsis is optional metadata; loading or failing to load it must
+    /// never delay episode discovery or native playback.
+    func loadDescription(fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async {
+        guard case .animeGo(let title) = source, animeGoDescription == nil else { return }
+        do {
+            let value = try await AnimeGoSearch.description(for: title, fetch: fetch)
+            guard !Task.isCancelled else { return }
+            animeGoDescription = value
+        } catch {
+            // The description is optional. Leave playback and its errors alone.
+        }
+    }
 
     var shikimoriID: Int? { source.metadata.shikimoriID }
 
@@ -967,6 +984,10 @@ struct UnifiedSourceDetailView: View {
             } else {
                 await session.load()
             }
+        }
+        .task(id: session.showingPlayer) {
+            guard !session.showingPlayer else { return }
+            await session.loadDescription()
         }
         .task {
             while !Task.isCancelled {
