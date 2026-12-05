@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AppKit
 
 
 
@@ -99,7 +100,7 @@ struct AniLibertyView: View {
                             .help("Настройки")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
-                                Button("Вход AnimeGo") { if let url = URL(string: "https://animego.org/login") { openURL(url) } }
+                                Button("Аккаунт AnimeGO в браузере") { if let url = URL(string: "https://animego.me/") { openURL(url) } }
                             } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }
@@ -220,10 +221,22 @@ struct AniLibertyView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if !searchWarnings.isEmpty {
-                    Text(searchWarnings.joined(separator: " · "))
-                        .font(.system(size: 12)).foregroundStyle(.orange)
-                        .padding(.horizontal, 12).frame(height: 48)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 8) {
+                        Text(searchWarnings.joined(separator: " · "))
+                            .font(.system(size: 12)).foregroundStyle(.orange)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(searchWarnings.joined(separator: "\n"), forType: .string)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                        }
+                        .buttonStyle(.plain)
+                        .help("Скопировать диагностику поиска")
+                    }
+                    .padding(.horizontal, 12).frame(height: 48)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
@@ -279,8 +292,7 @@ struct AniLibertyView: View {
                 searchResults = groupedSearchSuggestions([.animeGo(title)], query: title.title)
             } catch {
                 guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                let failure = error as NSError
-                searchWarnings = ["AnimeGo: \(failure.domain) (\(failure.code))"]
+                searchWarnings = ["AnimeGo: " + CatalogNetwork.diagnosticCode(error)]
             }
             searching = false
             return
@@ -295,8 +307,7 @@ struct AniLibertyView: View {
         yummyItems = (try? third.get()) ?? []
         func warning<T>(_ provider: String, _ result: Result<T, Error>) -> String? {
             guard case .failure(let error) = result else { return nil }
-            let failure = error as NSError
-            return "\(provider): \(failure.domain) (\(failure.code))"
+            return provider + ": " + CatalogNetwork.diagnosticCode(error)
         }
         searchWarnings = [warning("AniLiberty", first), warning("AnimeGo", second), warning("YummyAnime", third)].compactMap { $0 }
         searchResults = groupedSearchSuggestions(nativeSearchItems.map(SearchSuggestion.liberty)
