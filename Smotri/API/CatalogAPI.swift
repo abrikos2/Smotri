@@ -631,6 +631,42 @@ enum AnimeGoSearch {
         return result.isEmpty ? nil : result
     }
 
+    /// Open an explicitly supplied catalogue page independently of search.
+    /// No mirror, guessed identifier, or alternative access route is used.
+    static func directTitleURL(_ input: String) -> URL? {
+        guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
+              isAnimeGoProviderPage(url), url.query == nil, url.fragment == nil else { return nil }
+        return url
+    }
+
+    static func title(at url: URL,
+                      fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> AnimeGoTitle {
+        guard let page = directTitleURL(url.absoluteString) else { throw URLError(.badURL) }
+        var request = URLRequest(url: page, timeoutInterval: 12)
+        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+        let (data, response): (Data, URLResponse)
+        if let fetch { (data, response) = try await fetch(request) }
+        else { (data, response) = try await CatalogNetwork.data(for: request) }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AnimeGo.CatalogPageHTTP", code: http.statusCode)
+        }
+        guard let final = http.url, directTitleURL(final.absoluteString) != nil,
+              final.path == page.path, let html = String(data: data, encoding: .utf8) else {
+            throw URLError(.cannotParseResponse)
+        }
+        if html.range(of: #"(?i)<title[^>]*>\s*(?:Just a moment|Access denied|Attention required)"#, options: .regularExpression) != nil
+            || html.contains("/cdn-cgi/challenge-platform/") {
+            throw NSError(domain: "AnimeGo.SearchAccessChallenge", code: 403)
+        }
+        guard let raw = capture(#"(?is)<h1\b(?:"[^"]*"|'[^']*'|[^"'<>])*?>(.*?)</h1\s*>"#, in: html),
+              let name = synopsisText(raw), !name.isEmpty else {
+            throw NSError(domain: "AnimeGo.TitleMissing", code: 1)
+        }
+        return AnimeGoTitle(path: final.path, title: name, english: nil, year: nil, posterURL: nil)
+    }
+
     static func search(_ query: String,
                        fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> [AnimeGoTitle] {
         var components = URLComponents(string: "https://animego.me/search/anime")
