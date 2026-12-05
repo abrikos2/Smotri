@@ -1,8 +1,146 @@
 import Foundation
+import AppKit
+import ImageIO
 import SwiftUI
 import Observation
 
 
+
+/// Shared decoded-poster cache. Loading finishes only after pixels are decoded.
+@MainActor
+final class PosterImageCache {
+    static let shared = PosterImageCache()
+    private let images = NSCache<NSURL, NSImage>()
+    private var pending: [URL: Task<NSImage?, Never>] = [:]
+    private var failedUntil: [URL: Date] = [:]
+    private let session: URLSession
+
+    init() {
+        images.countLimit = 256
+        images.totalCostLimit = 128 * 1024 * 1024
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        config.httpMaximumConnectionsPerHost = 6
+        session = URLSession(configuration: config)
+    }
+
+    func image(for url: URL) -> NSImage? { images.object(forKey: url as NSURL) }
+    func settled(_ url: URL) -> Bool {
+        image(for: url) != nil || (failedUntil[url] ?? .distantPast) > Date()
+    }
+
+    func load(_ url: URL) async -> NSImage? {
+        if let image = image(for: url) { return image }
+        guard !settled(url) else { return nil }
+        if let task = pending[url] { return await task.value }
+        let task = Task { @MainActor [self] () -> NSImage? in
+            defer { pending[url] = nil }
+            do {
+                guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                      url.user == nil, url.password == nil else { throw URLError(.badURL) }
+                let (data, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 1024,
+                        kCGImageSourceShouldCacheImmediately: true
+                      ] as CFDictionary) else { throw URLError(.cannotDecodeContentData) }
+                let image = NSImage(cgImage: bitmap, size: NSSize(width: bitmap.width, height: bitmap.height))
+                images.setObject(image, forKey: url as NSURL, cost: bitmap.bytesPerRow * bitmap.height)
+                return image
+            } catch {
+                failedUntil = failedUntil.filter { $0.value > Date() }
+                failedUntil[url] = Date().addingTimeInterval(30)
+                return nil
+            }
+        }
+        pending[url] = task
+        return await task.value
+    }
+}
+
+/// Keep each currently displayed batch of posters alive until its view leaves.
+private struct PreparedPostersKey: EnvironmentKey {
+    static let defaultValue: [URL: NSImage] = [:]
+}
+private extension EnvironmentValues {
+    var preparedPosters: [URL: NSImage] {
+        get { self[PreparedPostersKey.self] }
+        set { self[PreparedPostersKey.self] = newValue }
+    }
+}
+
+struct PosterGate<Content: View>: View {
+    let urls: [URL?]
+    @ViewBuilder let content: () -> Content
+    @State private var completed: [URL]? = nil
+    @State private var prepared: [URL: NSImage] = [:]
+    private var keys: [URL] {
+        Array(Set(urls.compactMap { $0 })).sorted { $0.absoluteString < $1.absoluteString }
+    }
+
+    var body: some View {
+        Group {
+            if keys.isEmpty || completed == keys {
+                content().environment(\.preparedPosters, prepared)
+            } else {
+                ProgressView("Загрузка изображений…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(24)
+            }
+        }
+        .task(id: keys) {
+            let current = keys
+            var result: [URL: NSImage] = [:]
+            // Bound concurrent requests so a long list does not overwhelm the host.
+            for start in stride(from: 0, to: current.count, by: 8) {
+                guard !Task.isCancelled else { return }
+                let batch = Array(current[start..<min(start + 8, current.count)])
+                await withTaskGroup(of: Void.self) { group in
+                    for url in batch {
+                        group.addTask { @MainActor in
+                            _ = await PosterImageCache.shared.load(url)
+                        }
+                    }
+                }
+                for url in batch { result[url] = PosterImageCache.shared.image(for: url) }
+            }
+            guard !Task.isCancelled else { return }
+            prepared = result
+            completed = current
+        }
+    }
+}
+
+struct CachedPoster<Content: View, Placeholder: View>: View {
+    let url: URL?
+    @ViewBuilder let content: (Image) -> Content
+    @ViewBuilder let placeholder: () -> Placeholder
+    @Environment(\.preparedPosters) private var prepared
+    @State private var loaded: NSImage?
+    @State private var loadedURL: URL?
+
+    var body: some View {
+        Group {
+            if let url, let image = prepared[url] ?? PosterImageCache.shared.image(for: url) ?? (loadedURL == url ? loaded : nil) {
+                content(Image(nsImage: image))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: url) {
+            guard let url else { return }
+            if prepared[url] != nil { return }
+            let image = await PosterImageCache.shared.load(url)
+            guard !Task.isCancelled else { return }
+            loaded = image
+            loadedURL = url
+        }
+    }
+}
 
 struct BookmarkMenu: View {
     let title: BookmarkTitle
@@ -45,7 +183,7 @@ struct UniversalTitleHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .center, spacing: 32) {
-                AsyncImage(url: content.posterURL) { image in
+                CachedPoster(url: content.posterURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Rectangle().fill(SmotriTheme.surface)
@@ -90,7 +228,7 @@ struct CatalogTitleRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            AsyncImage(url: posterURL) { image in
+            CachedPoster(url: posterURL) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Rectangle().fill(.white.opacity(0.08))
