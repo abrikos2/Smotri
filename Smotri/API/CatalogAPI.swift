@@ -424,6 +424,28 @@ enum CVHPlaybackAPI {
 }
 
 enum CatalogNetwork {
+    /// Keep a small allowlisted diagnostic, never cookies, tokens, response
+    /// bodies, arbitrary header values or the request's query string.
+    static func animeGoHTTPError(_ domain: String, response: HTTPURLResponse, data: Data) -> NSError {
+        let server = response.value(forHTTPHeaderField: "Server")?.lowercased() ?? ""
+        let edge = server.contains("ddos-guard") ? "DDoS-Guard"
+            : server.contains("cloudflare") ? "Cloudflare" : "не определён"
+        let mime = response.mimeType?.lowercased() ?? ""
+        let type = ["text/html", "application/json", "text/plain", "application/xhtml+xml"].contains(mime)
+            ? mime : "не определён"
+        let details = "HTTP \(response.statusCode); сервер: \(edge); тип: \(type); тело: \(data.count) байт"
+        return NSError(domain: domain, code: response.statusCode, userInfo: ["AnimeGoHTTPDiagnostic": details])
+    }
+
+    static func diagnosticCode(_ error: Error) -> String {
+        let failure = error as NSError
+        let code = "\(failure.domain) (\(failure.code))"
+        if let details = failure.userInfo["AnimeGoHTTPDiagnostic"] as? String {
+            return code + " · " + details
+        }
+        return code
+    }
+
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
         if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
@@ -535,7 +557,7 @@ enum AnimeGoSearch {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "AnimeGo.DescriptionHTTP", code: http.statusCode)
+            throw CatalogNetwork.animeGoHTTPError("AnimeGo.DescriptionHTTP", response: http, data: data)
         }
         guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
               let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
@@ -650,7 +672,7 @@ enum AnimeGoSearch {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "AnimeGo.CatalogPageHTTP", code: http.statusCode)
+            throw CatalogNetwork.animeGoHTTPError("AnimeGo.CatalogPageHTTP", response: http, data: data)
         }
         guard let final = http.url, directTitleURL(final.absoluteString) != nil,
               final.path == page.path, let html = String(data: data, encoding: .utf8) else {
@@ -680,7 +702,7 @@ enum AnimeGoSearch {
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "AnimeGo.SearchHTTP", code: http.statusCode)
+            throw CatalogNetwork.animeGoHTTPError("AnimeGo.SearchHTTP", response: http, data: data)
         }
         guard let final = http.url, isAnimeGoWebsiteOrigin(final), final.path == url.path else {
             throw NSError(domain: "AnimeGo.SearchRedirect", code: 1)
