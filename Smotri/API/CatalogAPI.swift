@@ -22,14 +22,56 @@ enum CatalogPlaybackAPI {
         case .aniLiberty(let release):
             return try await nativeEpisodes(for: release)
         case .animeGo(let title):
-            let animeID = try animeGoID(title)
-            return try await AnimeGoAPI.episodes(animeID: animeID, catalogPage: title.pageURL).map { number in
-                CatalogEpisode(id: "animego:\(animeID):episode:\(number)", number: Double(number),
-                               options: [])
-            }
+            return try await animeGoEpisodes(for: title)
         case .yummy(let title):
             return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id), pageURL: title.pageURL)
         }
+    }
+
+    /// Episode pagination and the initial episode player are independent public
+    /// catalogue requests. If pagination fails transiently, only advertise the
+    /// first episode if its own response actually contains advertised voices.
+    static func animeGoEpisodes(for title: AnimeGoTitle,
+                                fetchEpisodes: (() async throws -> [Int])? = nil,
+                                fetchFirstVoices: (() async throws -> [AnimeGoVoice])? = nil) async throws -> [CatalogEpisode] {
+        let id = try animeGoID(title)
+        let load = fetchEpisodes ?? { try await AnimeGoAPI.episodes(animeID: id, catalogPage: title.pageURL) }
+        let first = fetchFirstVoices ?? { try await AnimeGoAPI.voices(animeID: id, episode: 1, catalogPage: title.pageURL) }
+        var originalError: Error?
+        do {
+            let numbers = try await load()
+            try Task.checkCancellation()
+            if !numbers.isEmpty {
+                return numbers.map { number in
+                    CatalogEpisode(id: "animego:\(id):episode:\(number)", number: Double(number), options: [])
+                }
+            }
+        } catch {
+            try Task.checkCancellation()
+            if CatalogNetwork.isExplicitDenial(error) { throw error }
+            let failure = error as NSError
+            if !((failure.domain == "AnimeGo.HTTP" || failure.domain == "AnimeGo.CatalogPageHTTP") &&
+                [500, 502, 503, 504].contains(failure.code)) &&
+                !(failure.domain == NSURLErrorDomain &&
+                  [URLError.timedOut.rawValue, URLError.networkConnectionLost.rawValue, URLError.cannotParseResponse.rawValue].contains(failure.code)) {
+                throw error
+            }
+            originalError = error
+        }
+        do {
+            let voices = try await first()
+            try Task.checkCancellation()
+            if !voices.isEmpty {
+                return [CatalogEpisode(id: "animego:\(id):episode:1", number: 1,
+                                       options: unifiedOptions(for: voices, animeID: id, episode: 1, pageURL: title.pageURL))]
+            }
+        } catch {
+            try Task.checkCancellation()
+            if CatalogNetwork.isExplicitDenial(error) { throw error }
+            throw originalError ?? error
+        }
+        if let originalError { throw originalError }
+        return []
     }
 
     /// Always refresh from the documented detail endpoint, including retries.
@@ -57,6 +99,10 @@ enum CatalogPlaybackAPI {
               episode.number.rounded() == episode.number,
               episode.number < Double(Int.max) else { throw URLError(.badServerResponse) }
         let animeID = try animeGoID(title)
+        if episode.id == "animego:\(animeID):episode:\(Int(episode.number))",
+           !episode.options.isEmpty, episode.options.allSatisfy({ $0.providerID == .animeGo }) {
+            return episode.options
+        }
         let voices = try await AnimeGoAPI.voices(animeID: animeID, episode: Int(episode.number), catalogPage: title.pageURL)
         return unifiedOptions(for: voices, animeID: animeID, episode: Int(episode.number), pageURL: title.pageURL)
     }
