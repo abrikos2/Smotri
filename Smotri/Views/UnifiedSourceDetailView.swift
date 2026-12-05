@@ -536,11 +536,12 @@ final class PlaybackSession {
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
          history: WatchHistory? = nil, autoStart: Bool = false,
+         voiceDefaults: UserDefaults? = nil,
          prepare: (@MainActor (URL, AVPlayer, Double, Bool) async throws -> Void)? = nil) {
         self.source = source
         self.provider = provider ?? CatalogPlaybackProvider()
         self.history = history ?? WatchHistory.shared
-        self.preferenceDefaults = history == nil ? .standard : nil
+        self.preferenceDefaults = voiceDefaults ?? (history == nil ? .standard : nil)
         self.showingPlayer = autoStart
         self.loading = autoStart
         self.prepare = prepare ?? { url, player, position, autoplay in
