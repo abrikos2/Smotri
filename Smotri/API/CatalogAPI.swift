@@ -503,24 +503,19 @@ enum AnimeGoSearch {
     static func parseDescription(_ html: String) -> String? {
         let cleaned = html.replacingOccurrences(of: #"(?is)<!--.*?-->|<(?:script|style)\b[^>]*>.*?</(?:script|style)\s*>"#,
                                                 with: "", options: .regularExpression)
-        let element = #"(?is)<(div|section|article|p)\b[^>]*(?:\bitemprop\s*=\s*["']description["']|\bclass\s*=\s*["'][^"']*(?<![\w-])(?:anime-description|anime__description|anime-info-description|anime-info__description|anime__description-text|anime-description__text|description-text|description__text|description-content)(?![\w-])[^"']*["'])[^>]*>"#
-        if let regex = try? NSRegularExpression(pattern: element) {
-            for match in regex.matches(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)) {
-                guard let opening = Range(match.range, in: cleaned),
-                      let tagRange = Range(match.range(at: 1), in: cleaned) else { continue }
-                let tag = String(cleaned[tagRange])
-                let tail = String(cleaned[opening.upperBound...])
-                guard let tags = try? NSRegularExpression(pattern: "(?is)</?" + tag + #"\b[^>]*>"#) else { continue }
-                var depth = 1
-                for part in tags.matches(in: tail, range: NSRange(tail.startIndex..., in: tail)) {
-                    guard let range = Range(part.range, in: tail) else { continue }
-                    depth += tail[range].hasPrefix("</") ? -1 : 1
-                    if depth == 0 {
-                        if let value = synopsisText(String(tail[..<range.lowerBound])) { return value }
-                        break
-                    }
-                }
+        // Current AnimeGO details use div.entity > ... > div.description.
+        // Match the exact class token and scope the generic description class
+        // to the title container, not recommendations, comments or footer.
+        let entity = #"(?is)<(div|section|article)\b[^>]*\bclass\s*=\s*["'][^"']*(?<![\w-])entity(?![\w-])[^"']*["'][^>]*>"#
+        let description = #"(?is)<(div|section|article|p)\b[^>]*\bclass\s*=\s*["'][^"']*(?<![\w-])description(?![\w-])[^"']*["'][^>]*>"#
+        for body in elementContents(entity, in: cleaned) {
+            for synopsis in elementContents(description, in: body) {
+                if let value = synopsisText(synopsis) { return value }
             }
+        }
+        let element = #"(?is)<(div|section|article|p)\b[^>]*(?:\bitemprop\s*=\s*["']description["']|\bclass\s*=\s*["'][^"']*(?<![\w-])(?:anime-description|anime__description|anime-info-description|anime-info__description|anime__description-text|anime-description__text|description-text|description__text|description-content)(?![\w-])[^"']*["'])[^>]*>"#
+        for synopsis in elementContents(element, in: cleaned) {
+            if let value = synopsisText(synopsis) { return value }
         }
         // Attribute order and quoting vary across releases.
         if let metas = try? NSRegularExpression(pattern: #"(?is)<meta\b[^>]*>"#) {
@@ -538,6 +533,29 @@ enum AnimeGoSearch {
             return fallback
         }
         return nil
+    }
+
+    private static func elementContents(_ pattern: String, in html: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var result: [String] = []
+        for match in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            guard let opening = Range(match.range, in: html),
+                  let tagRange = Range(match.range(at: 1), in: html) else { continue }
+            let tag = String(html[tagRange])
+            let tail = String(html[opening.upperBound...])
+            guard let tags = try? NSRegularExpression(pattern: "(?is)</?" + tag + #"\b[^>]*>"#) else { continue }
+            var depth = 1
+            for part in tags.matches(in: tail, range: NSRange(tail.startIndex..., in: tail)) {
+                guard let range = Range(part.range, in: tail) else { continue }
+                if tail[range].hasPrefix("</") { depth -= 1 }
+                else if !tail[range].hasSuffix("/>") { depth += 1 }
+                if depth == 0 {
+                    result.append(String(tail[..<range.lowerBound]))
+                    break
+                }
+            }
+        }
+        return result
     }
 
     private static func synopsisText(_ raw: String) -> String? {
