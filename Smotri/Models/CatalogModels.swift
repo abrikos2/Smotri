@@ -110,6 +110,7 @@ struct PlaybackOption: Identifiable, Equatable {
     let studio: String
     let quality: Int?
     let playerName: String
+    var skipMarkers: PlaybackSkipMarkers? = nil
 
     // The adapter provides structured fields; inference exists only for old
     // fixtures/callers and history-compatible labels.
@@ -199,6 +200,48 @@ func uniqueDubbingOptions(_ options: [PlaybackOption], excluding labels: [String
 struct PlaybackSegment: Equatable {
     let start: Double?
     let stop: Double?
+}
+
+/// Provider marks are scoped to a particular advertised video, not a studio.
+struct PlaybackSkipMarkers: Equatable, Decodable {
+    let opening: PlaybackSegment?
+    let ending: PlaybackSegment?
+
+    init(opening: PlaybackSegment?, ending: PlaybackSegment?) {
+        self.opening = opening
+        self.ending = ending
+    }
+
+    private struct Mark: Decodable {
+        let time: Double
+        let length: Double
+        enum CodingKeys: String, CodingKey { case time, length }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            func value(_ key: CodingKeys) -> Double? {
+                (try? fields.decode(Double.self, forKey: key))
+                    ?? (try? fields.decode(String.self, forKey: key)).flatMap(Double.init)
+            }
+            guard let start = value(.time), let length = value(.length),
+                  start.isFinite, length.isFinite, start >= 0, length > 0,
+                  (start + length).isFinite else { throw URLError(.cannotParseResponse) }
+            self.time = start
+            self.length = length
+        }
+
+        var segment: PlaybackSegment { PlaybackSegment(start: time, stop: time + length) }
+    }
+
+    enum CodingKeys: String, CodingKey { case opening, ending }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        opening = (try? fields.decode(Mark.self, forKey: .opening))?.segment
+        ending = (try? fields.decode(Mark.self, forKey: .ending))?.segment
+    }
+
+    var hasMarkers: Bool { opening != nil || ending != nil }
 }
 
 /// User-facing episode labels depend only on the canonical episode number.
