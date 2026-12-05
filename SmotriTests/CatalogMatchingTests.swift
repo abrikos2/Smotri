@@ -435,6 +435,21 @@ private final class HistoryLaunchProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func animeGoSynopsisUsesEntityDescriptionNotSEOOrOtherBlocks() {
+        let html = """
+        <meta name="description" content="Смотреть онлайн аниме — начало сюжета...">
+        <div class="description">Постороннее описание</div>
+        <div class="entity entity--anime">
+            <div class="entity__title">Название</div>
+            <div class="description-header">Описание</div>
+            <div class="description"><div><p>Первый абзац.</p><p>Второй абзац.</p></div><p>Полное окончание истории.</p></div>
+            <div class="screenshots">Скриншоты</div>
+        </div>
+        <div class="description">Подвал</div>
+        """
+        #expect(AnimeGoSearch.parseDescription(html) == "Первый абзац.\n\nВторой абзац.\n\nПолное окончание истории.")
+    }
+
     @Test func animeGoSynopsisPrefersFullTextAndDecodesMarkup() {
         let html = """
         <meta property="og:description" content="Краткая версия">
