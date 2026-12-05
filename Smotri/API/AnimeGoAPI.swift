@@ -80,12 +80,34 @@ enum AnimeGoAPI {
         }
     }
 
-    static func stream(for voice: AnimeGoVoice) async throws -> URL {
-        guard voice.supportsNative else { throw URLError(.unsupportedURL) }
-        var request = URLRequest(url: voice.embedURL)
-        request.setValue("https://animego.me/", forHTTPHeaderField: "Referer")
+    static func aniBoomRequest(for voice: AnimeGoVoice, catalogPage: URL? = nil) throws -> URLRequest {
+        guard voice.supportsNative, voice.embedURL.scheme == "https",
+              voice.embedURL.user == nil, voice.embedURL.password == nil,
+              voice.embedURL.port == nil || voice.embedURL.port == 443 else {
+            throw URLError(.unsupportedURL)
+        }
+        var request = URLRequest(url: voice.embedURL, timeoutInterval: 12)
+        if let page = catalogPage {
+            guard isAnimeGoProviderPage(page) || isYummyProviderPage(page) else { throw URLError(.badURL) }
+            var origin = URLComponents()
+            origin.scheme = page.scheme
+            origin.host = page.host
+            origin.path = "/"
+            request.setValue(origin.url?.absoluteString, forHTTPHeaderField: "Referer")
+        } else if voice.source == "AnimeGo" {
+            request.setValue("https://animego.me/", forHTTPHeaderField: "Referer")
+        }
+        return request
+    }
+
+    static func stream(for voice: AnimeGoVoice, catalogPage: URL? = nil) async throws -> URL {
+        let request = try aniBoomRequest(for: voice, catalogPage: catalogPage)
         let (data, response) = try await CatalogNetwork.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw NSError(domain: "AniBoom.HTTP", code: http.statusCode)
+        }
+        guard let final = http.url, final.scheme == "https", final.host == voice.embedURL.host,
               let page = String(data: data, encoding: .utf8),
               let raw = first(#"<video[^>]*data-parameters="([^"]+)""#, in: page),
               let json = decode(raw).data(using: .utf8) else { throw URLError(.cannotParseResponse) }
