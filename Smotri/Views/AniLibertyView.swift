@@ -26,6 +26,12 @@ private indirect enum DetailRoute {
     case yummy(YummyTitle, returnTo: DetailRoute?)
 }
 
+private enum SourceAccountSheet: String, Identifiable {
+    case aniLiberty, animeGo, yummyAnime
+
+    var id: String { rawValue }
+}
+
 struct AniLibertyView: View {
     @State private var page: LibraryPage = .releases
     @State private var releases: [Release] = []
@@ -33,15 +39,12 @@ struct AniLibertyView: View {
     @State private var yummy = YummyAnime.shared
     @State private var yummyItems: [YummyTitle] = []
     @State private var yummyError: String?
-    @State private var showYummySettings = false
     @State private var account = AniLibertyAccount.shared
-    @State private var showAccount = false
     @State private var animeGoAccount = AnimeGoAccount.shared
-    @State private var showAnimeGoAccount = false
+    @State private var sourceAccountSheet: SourceAccountSheet?
     @State private var animeGoError = false
     @State private var history = WatchHistory.shared
     @State private var historyError: String?
-    @Environment(\.openURL) private var openURL
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     @State private var searchResults: [GroupedSearchSuggestion] = []
@@ -96,15 +99,12 @@ struct AniLibertyView: View {
                             } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
                             Menu {
-                                Button("Настройки YummyAnime") { showYummySettings = true }
-                            } label: { LibrixIcon(name: "settings", size: 24).foregroundStyle(.white) }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                            .help("Настройки")
-                            Menu {
-                                Button("Аккаунт AniLiberty") { showAccount = true }
-                                Button(animeGoAccount.hasSession ? "Аккаунт AnimeGO" : "Войти в AnimeGO") { showAnimeGoAccount = true }
+                                Button("AniLiberty") { sourceAccountSheet = .aniLiberty }
+                                Button("AnimeGO") { sourceAccountSheet = .animeGo }
+                                Button("YummyAnime") { sourceAccountSheet = .yummyAnime }
                             } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("Аккаунты и настройки источников")
                         }
                         .font(.system(size: 20))
                         .buttonStyle(LibrixIconButtonStyle(size: 38))
@@ -147,9 +147,16 @@ struct AniLibertyView: View {
                 if let previous = pageStack.popLast() { page = previous }
             })
             .task(id: search + "\u{0}" + String(animeGoAccount.revision)) { await updateSearch() }
-            .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
-            .sheet(isPresented: $showAccount) { AccountView(account: account) }
-            .sheet(isPresented: $showAnimeGoAccount) { AnimeGoNativeLoginSheet(account: animeGoAccount) }
+            .sheet(item: $sourceAccountSheet) { source in
+                switch source {
+                case .aniLiberty:
+                    AccountView(account: account)
+                case .animeGo:
+                    AnimeGoNativeLoginSheet(account: animeGoAccount)
+                case .yummyAnime:
+                    YummySettingsView(service: yummy)
+                }
+            }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
