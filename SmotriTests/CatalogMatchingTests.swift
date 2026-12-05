@@ -415,7 +415,76 @@ private struct TestPlaybackProvider: PlaybackProviding {
 }
 
 @MainActor
+private final class HistoryLaunchProvider: PlaybackProviding {
+    let episodes: [CatalogEpisode]
+    var failFirst: Bool
+    init(episodes: [CatalogEpisode], failFirst: Bool = false) {
+        self.episodes = episodes
+        self.failFirst = failFirst
+    }
+    func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] {
+        if failFirst {
+            failFirst = false
+            throw URLError(.timedOut)
+        }
+        return episodes
+    }
+    func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] { episode.options }
+    func resolve(_ option: PlaybackOption) async throws -> PlaybackLocation { option.location }
+}
+
+@MainActor
 struct PlaybackSessionTests {
+    @Test func historyAutostartShowsPlayerBeforeLoadingAndResumesSavedEpisode() async throws {
+        let media = try #require(URL(string: "https://example.test/first.m3u8"))
+        let secondMedia = try #require(URL(string: "https://example.test/second.m3u8"))
+        let option = PlaybackOption(id: "one", source: "AnimeGo", label: "AniDUB", location: .direct(media))
+        let second = PlaybackOption(id: "two", source: "AnimeGo", label: "AniDUB", location: .direct(secondMedia))
+        let first = CatalogEpisode(id: "episode1", number: 1, options: [option])
+        let saved = CatalogEpisode(id: "episode2", number: 2, options: [second])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let history = WatchHistory(defaults: nil)
+        history.save(WatchProgress(releaseID: 1, title: "Test", poster: nil, episodeID: saved.id,
+                                   episodeNumber: 2, position: 125, duration: 1400,
+                                   voice: second.historyVoice, completedEpisodeIDs: [], updatedAt: Date()))
+        let provider = HistoryLaunchProvider(episodes: [first, saved])
+        var positions: [Double] = []
+        let session = PlaybackSession(source: .aniLiberty(release), provider: provider,
+                                      history: history, autoStart: true, prepare: { _, _, position, _ in
+            positions.append(position)
+        })
+        #expect(session.showingPlayer)
+        #expect(session.loading)
+        #expect(session.episodes.isEmpty)
+        await session.startPlaybackFromHistory()
+        #expect(session.showingPlayer)
+        #expect(!session.loading)
+        #expect(session.selectedEpisode == saved)
+        #expect(session.selectedOption == second)
+        #expect(positions == [125])
+        session.closePlayer()
+    }
+
+    @Test func normalCatalogLaunchStillOpensDetailsAndHistoryRetryLoadsEpisodes() async throws {
+        let option = PlaybackOption(id: "one", source: "AnimeGo", label: "AniDUB", location: .direct(URL(string: "https://example.test/video.m3u8")!))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
+        let release = Release(id: 1, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let provider = HistoryLaunchProvider(episodes: [episode], failFirst: true)
+        let normal = PlaybackSession(source: .aniLiberty(release), provider: provider, history: WatchHistory(defaults: nil))
+        #expect(!normal.showingPlayer)
+        #expect(!normal.loading)
+        let direct = PlaybackSession(source: .aniLiberty(release), provider: provider,
+                                     history: WatchHistory(defaults: nil), autoStart: true, prepare: { _, _, _, _ in })
+        await direct.startPlaybackFromHistory()
+        #expect(direct.showingPlayer)
+        #expect(direct.error != nil)
+        #expect(!direct.loading)
+        await direct.retryUnavailable()
+        #expect(direct.selectedEpisode == episode)
+        #expect(direct.error == nil)
+        direct.closePlayer()
+    }
+
     @Test func metadataCacheExpiresAndRefreshInvalidatesOnlyMatchingEntries() {
         let start = Date(timeIntervalSince1970: 100)
         var cache = PlaybackMetadataCache<String, [String]>(capacity: 3)
