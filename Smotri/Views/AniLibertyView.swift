@@ -201,7 +201,7 @@ struct AniLibertyView: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            TextField("Название или ссылка AnimeGO ...", text: $search)
+            TextField("Поиск аниме", text: $search)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16))
                 .focused($searchFocused)
@@ -227,18 +227,10 @@ struct AniLibertyView: View {
                     HStack(spacing: 8) {
                         Text(searchWarnings.joined(separator: " · "))
                             .font(.system(size: 12)).foregroundStyle(.orange)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(searchWarnings.joined(separator: "\n"), forType: .string)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Скопировать диагностику поиска")
                     }
-                    .padding(.horizontal, 12).frame(height: 48)
+                    .padding(.horizontal, 12).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 ForEach(searchResults) { result in
@@ -285,21 +277,6 @@ struct AniLibertyView: View {
         guard term.count >= 3 else { return }
         do { try await Task.sleep(for: .seconds(1)) } catch { return }
         searching = true
-        if let page = AnimeGoSearch.directTitleURL(term) {
-            do {
-                let title = try await AnimeGoSearch.title(at: page)
-                guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                nativeSearchItems = []
-                yummyItems = []
-                animeGo = [title]
-                searchResults = groupedSearchSuggestions([.animeGo(title)], query: title.title)
-            } catch {
-                guard !Task.isCancelled, term == search.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-                searchWarnings = ["AnimeGo: " + CatalogNetwork.diagnosticCode(error)]
-            }
-            searching = false
-            return
-        }
         async let liberty = loadLiberty(term)
         async let go = loadAnimeGo(term)
         async let yummyResult = loadYummy(term)
@@ -310,7 +287,8 @@ struct AniLibertyView: View {
         yummyItems = (try? third.get()) ?? []
         func warning<T>(_ provider: String, _ result: Result<T, Error>) -> String? {
             guard case .failure(let error) = result else { return nil }
-            return provider + ": " + CatalogNetwork.diagnosticCode(error)
+            if provider == "AnimeGo", let hint = CatalogNetwork.animeGoNetworkHint(error) { return hint }
+            return provider + ": не удалось выполнить поиск."
         }
         searchWarnings = [warning("AniLiberty", first), warning("AnimeGo", second), warning("YummyAnime", third)].compactMap { $0 }
         searchResults = groupedSearchSuggestions(nativeSearchItems.map(SearchSuggestion.liberty)
@@ -462,9 +440,6 @@ private struct AnimeGoNativeLoginSheet: View {
                 } else if account.hasSession {
                     Button("Удалить локальную сессию", role: .destructive) { account.logout() }
                 } else {
-                    Button("Проверить доступность входа") {
-                        Task { await account.checkLoginAvailability() }
-                    }
                     Button("Войти") {
                         let entered = password
                         password = ""
@@ -476,8 +451,6 @@ private struct AnimeGoNativeLoginSheet: View {
                 Spacer()
                 Button("Закрыть") { dismiss() }.disabled(account.busy)
             }
-            Text("Вход в обычном браузере не авторизует Smotri. Если сервис требует подтверждение в браузере, приложение остановит запрос.")
-                .font(.caption).foregroundStyle(.secondary)
             Link("Открыть сайт AnimeGO", destination: URL(string: "https://animego.me/")!)
                 .font(.caption)
         }
