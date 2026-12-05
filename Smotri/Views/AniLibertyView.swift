@@ -190,6 +190,7 @@ struct AniLibertyView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if loading && releases.isEmpty {
                     ProgressView("Загрузка релизов…")
+                        .frame(maxWidth: .infinity, alignment: .center)
                 } else if let error, releases.isEmpty {
                     ContentUnavailableView("Не удалось загрузить релизы", systemImage: "wifi.exclamationmark",
                                            description: Text(error))
