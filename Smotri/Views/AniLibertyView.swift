@@ -462,6 +462,9 @@ private struct AnimeGoNativeLoginSheet: View {
                 } else if account.hasSession {
                     Button("Удалить локальную сессию", role: .destructive) { account.logout() }
                 } else {
+                    Button("Проверить доступность входа") {
+                        Task { await account.checkLoginAvailability() }
+                    }
                     Button("Войти") {
                         let entered = password
                         password = ""
