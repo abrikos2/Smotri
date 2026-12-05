@@ -36,6 +36,8 @@ struct AniLibertyView: View {
     @State private var showYummySettings = false
     @State private var account = AniLibertyAccount.shared
     @State private var showAccount = false
+    @State private var animeGoAccount = AnimeGoAccount.shared
+    @State private var showAnimeGoAccount = false
     @State private var animeGoError = false
     @State private var history = WatchHistory.shared
     @State private var historyError: String?
@@ -100,7 +102,7 @@ struct AniLibertyView: View {
                             .help("Настройки")
                             Menu {
                                 Button("Аккаунт AniLiberty") { showAccount = true }
-                                Button("Аккаунт AnimeGO в браузере") { if let url = URL(string: "https://animego.me/") { openURL(url) } }
+                                Button(animeGoAccount.hasSession ? "Аккаунт AnimeGO" : "Войти в AnimeGO") { showAnimeGoAccount = true }
                             } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                         }
@@ -144,9 +146,10 @@ struct AniLibertyView: View {
             .background(BackSwipeHandler(enabled: page != .releases && !pageStack.isEmpty && !searchFocused) {
                 if let previous = pageStack.popLast() { page = previous }
             })
-            .task(id: search) { await updateSearch() }
+            .task(id: search + "\u{0}" + String(animeGoAccount.revision)) { await updateSearch() }
             .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
             .sheet(isPresented: $showAccount) { AccountView(account: account) }
+            .sheet(isPresented: $showAnimeGoAccount) { AnimeGoAccountView(account: animeGoAccount) }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
@@ -424,5 +427,60 @@ private struct SearchFieldBounds: PreferenceKey {
     static var defaultValue: Anchor<CGRect>? { nil }
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
         value = nextValue() ?? value
+    }
+}
+
+
+private struct AnimeGoAccountView: View {
+    let account: AnimeGoAccount
+    @Environment(\.dismiss) private var dismiss
+    @State private var username = ""
+    @State private var password = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Аккаунт AnimeGO").font(.title2.bold())
+            if account.hasSession {
+                Label("Сессия приложения сохранена", systemImage: "person.crop.circle.badge.checkmark")
+                Text("Доступ к отдельным тайтлам проверяется сервером при запросах.").font(.caption)
+            } else {
+                Text("Вход через форму animego.me. Пароль не сохраняется.")
+                    .foregroundStyle(.secondary)
+                TextField("Логин или электронная почта", text: $username)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(account.busy)
+                SecureField("Пароль", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(account.busy)
+            }
+            if !account.status.isEmpty {
+                Text(account.status).font(.caption).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if account.busy {
+                    ProgressView().controlSize(.small)
+                } else if account.hasSession {
+                    Button("Удалить локальную сессию", role: .destructive) { account.logout() }
+                } else {
+                    Button("Войти") {
+                        let entered = password
+                        password = ""
+                        Task { await account.login(username: username, password: entered) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+                }
+                Spacer()
+                Button("Закрыть") { dismiss() }.disabled(account.busy)
+            }
+            Text("Вход в обычном браузере не авторизует Smotri. Если сервис требует подтверждение в браузере, приложение остановит запрос.")
+                .font(.caption).foregroundStyle(.secondary)
+            Link("Открыть сайт AnimeGO", destination: URL(string: "https://animego.me/")!)
+                .font(.caption)
+        }
+        .padding(24)
+        .frame(width: 440)
+        .interactiveDismissDisabled(account.busy)
+        .onDisappear { password = "" }
     }
 }
