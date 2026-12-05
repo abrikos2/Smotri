@@ -66,6 +66,24 @@ struct CatalogMatchingTests {
         #expect(requests == 1)
     }
 
+    @Test func animeGoHTTPDiagnosticsDoNotExposeCookiesOrResponseBody() throws {
+        let url = try #require(URL(string: "https://animego.me/search/anime?q=private-query"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 500,
+            httpVersion: nil, headerFields: [
+                "Server": "ddos-guard",
+                "Content-Type": "text/html; charset=UTF-8",
+                "Set-Cookie": "session=private-cookie",
+                "X-Secret": "private-header"
+            ]))
+        let error = CatalogNetwork.animeGoHTTPError("AnimeGo.SearchHTTP", response: response, data: Data("private-body".utf8))
+        let report = CatalogNetwork.diagnosticCode(error)
+        #expect(report.contains("AnimeGo.SearchHTTP (500)"))
+        #expect(report.contains("DDoS-Guard"))
+        #expect(report.contains("text/html"))
+        #expect(report.contains("12 байт"))
+        #expect(!report.contains("private-"))
+    }
+
     @Test func animeGoSearchPreservesStatusAndDoesNotRetryDenial() async throws {
         for status in [403, 429, 451, 500, 503] {
             var requests = 0
