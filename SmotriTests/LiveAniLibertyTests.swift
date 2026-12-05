@@ -200,6 +200,68 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 
+    /// Keep discovery stages independent, so a failed search does not hide the
+    /// status of the known control title. No mirror or access bypass is used.
+    @MainActor
+    func testAnimeGoDiscoveryStages() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_ANIMEGO_DISCOVERY_CHECK"] == "1" else {
+            throw XCTSkip("AnimeGo discovery runs in its own CI step.")
+        }
+        let query = "Монолог фармацевта 3"
+        var selected: AnimeGoTitle?
+        func report(_ stage: String, _ operation: () async throws -> String) async {
+            let start = Date()
+            do {
+                let info = try await operation()
+                print("SMOTRI_ANIMEGO_STAGE | \(stage) | PASS | \(Int(Date().timeIntervalSince(start) * 1000)) ms | \(info)")
+            } catch {
+                let code = safeCode(error)
+                print("SMOTRI_ANIMEGO_STAGE | \(stage) | FAIL | \(Int(Date().timeIntervalSince(start) * 1000)) ms | \(code)")
+                XCTFail(stage + ": " + code)
+            }
+        }
+        await report("season3_search") {
+            let titles = try await AnimeGoSearch.search(query)
+            let matches = titles.filter { matchKey($0.title) == matchKey(query) }
+            guard matches.count == 1, let title = matches.first else {
+                throw NSError(domain: "AnimeGo.ExactTitleCount", code: matches.count)
+            }
+            selected = title
+            return "exact title found"
+        }
+        let control = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
+                                   title: "Богиня", english: nil, year: nil, posterURL: nil)
+        for (prefix, title) in [("control", control), ("season3", selected)].compactMap({ pair -> (String, AnimeGoTitle)? in
+            guard let title = pair.1 else { return nil }
+            return (pair.0, title)
+        }) {
+            await report(prefix + "_page") {
+                guard let text = try await AnimeGoSearch.description(for: title), !text.isEmpty else {
+                    throw NSError(domain: "AnimeGo.DescriptionMissing", code: 1)
+                }
+                return "description decoded"
+            }
+            await report(prefix + "_episodes") {
+                let episodes = try await CatalogPlaybackAPI.episodes(for: .animeGo(title))
+                guard episodes.contains(where: { $0.number == 1 }) else {
+                    throw NSError(domain: "AnimeGo.EpisodeOneMissing", code: 1)
+                }
+                return "\(episodes.count) episodes"
+            }
+            await report(prefix + "_voices") {
+                let episode = CatalogEpisode(id: "live:episode:1", number: 1, options: [])
+                let options = try await CatalogPlaybackAPI.options(for: episode, source: .animeGo(title))
+                guard !options.isEmpty else { throw NSError(domain: "AnimeGo.VoicesMissing", code: 1) }
+                return "\(options.count) advertised; \(options.filter(\.isNative).count) native candidates (not playback proof)"
+            }
+        }
+        if selected == nil {
+            print("SMOTRI_ANIMEGO_STAGE | season3_page | NOT_RUN | search failed")
+            print("SMOTRI_ANIMEGO_STAGE | season3_episodes | NOT_RUN | search failed")
+            print("SMOTRI_ANIMEGO_STAGE | season3_voices | NOT_RUN | search failed")
+        }
+    }
+
     private func safeCode(_ error: Error) -> String {
         switch error {
         case DecodingError.typeMismatch(_, let context),
