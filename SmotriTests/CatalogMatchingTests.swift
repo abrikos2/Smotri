@@ -435,6 +435,30 @@ private final class HistoryLaunchProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func posterCacheReusesDecodedImageAndDoesNotRetryInvalidImageImmediately() async throws {
+        let good = try #require(URL(string: "https://example.test/good.png"))
+        let bad = try #require(URL(string: "https://example.test/bad.png"))
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfkAAAAASUVORK5CYII="))
+        var counts: [URL: Int] = [:]
+        let cache = PosterImageCache { url in
+            counts[url, default: 0] += 1
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (url == good ? png : Data("not an image".utf8), response)
+        }
+        #expect(!cache.settled(good))
+        let first = await cache.load(good)
+        #expect(first != nil)
+        #expect(cache.settled(good))
+        let second = await cache.load(good)
+        #expect(first === second)
+        #expect(counts[good] == 1)
+        let failed = await cache.load(bad)
+        #expect(failed == nil)
+        #expect(cache.settled(bad))
+        _ = await cache.load(bad)
+        #expect(counts[bad] == 1)
+    }
+
     @Test func animeGoSynopsisDoesNotLeakStimulusAttributesWithGreaterThanSigns() {
         let html = """
         <div class="entity">
