@@ -452,6 +452,27 @@ final class PlaybackSession {
     var optionFailures: [String: String] = [:]
     var playbackNotice: String?
     private var lastKnownPosition = 0.0
+    private let preferenceDefaults: UserDefaults?
+    private var preferredStudio: String?
+    private var preferredProvider: String?
+
+    private var voicePreferenceKey: String {
+        let metadata = source.metadata
+        if let id = metadata.shikimoriID { return "player.titleVoice.shiki.\(id)" }
+        return "player.titleVoice.\(metadata.provider.rawValue).\(metadata.providerID)"
+    }
+
+    private func rememberVoice(_ option: PlaybackOption) {
+        preferredStudio = option.voiceKey
+        preferredProvider = option.providerID.rawValue
+        preferenceDefaults?.set(["studio": option.voiceKey, "provider": option.providerID.rawValue], forKey: voicePreferenceKey)
+    }
+
+    private func rememberedOption() -> PlaybackOption? {
+        guard let studio = preferredStudio else { return nil }
+        return nativeOptions.first { $0.voiceKey == studio && $0.providerID.rawValue == preferredProvider }
+            ?? nativeOptions.first { $0.voiceKey == studio }
+    }
 
     var episodes: [CatalogEpisode] = []
     var selectedEpisode: CatalogEpisode?
@@ -493,11 +514,15 @@ final class PlaybackSession {
         self.source = source
         self.provider = provider ?? CatalogPlaybackProvider()
         self.history = history ?? WatchHistory.shared
+        self.preferenceDefaults = history == nil ? .standard : nil
         self.showingPlayer = autoStart
         self.loading = autoStart
         self.prepare = prepare ?? { url, player, position, autoplay in
             try await DirectPlaybackPreparation.start(url, player: player, position: position, autoplay: autoplay)
         }
+        let stored = preferenceDefaults?.dictionary(forKey: voicePreferenceKey)
+        preferredStudio = stored?["studio"] as? String
+        preferredProvider = stored?["provider"] as? String
     }
 
     private(set) var animeGoDescription: String?
@@ -680,11 +705,12 @@ final class PlaybackSession {
                 ?? nativeOptions.first { $0.voiceKey == previous.voiceKey }
             }
             let sourceDefault = nativeOptions.first { $0.providerID == source.metadata.provider }
-            if let option = preferred ?? savedOption ?? sourceDefault ?? nativeOptions.first {
+            let remembered = rememberedOption()
+            if let option = remembered ?? preferred ?? savedOption ?? sourceDefault ?? nativeOptions.first {
                 let position = saved?.episodeNumber == episode.number ? saved?.position ?? 0 : 0
                 lastKnownPosition = position
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
-                                    preferExactFirst: preferred != nil || savedOption != nil)
+                                    preferExactFirst: remembered != nil || preferred != nil || savedOption != nil)
             } else {
                 error = options.isEmpty
                     ? "Источники не вернули вариантов для этой серии."
@@ -725,6 +751,9 @@ final class PlaybackSession {
             let reason = optionFailures[option.id].map { " (" + $0 + ")" } ?? ""
             playbackNotice = "Озвучка \(option.studio) недоступна\(reason). Продолжаем \(previousOption.studio)."
             error = nil
+        }
+        if let selectedOption, selectedOption.voiceKey == option.voiceKey, error == nil {
+            rememberVoice(selectedOption)
         }
         loading = false
     }
@@ -825,7 +854,17 @@ final class PlaybackSession {
     private func resolveCandidate(_ option: PlaybackOption, index: Int) async -> ResolvedCandidate {
         do {
             try Task.checkCancellation()
-            guard case .direct(let url) = try await provider.resolve(option),
+            let location = try await withThrowingTaskGroup(of: PlaybackLocation.self) { group in
+                group.addTask { @MainActor in try await self.provider.resolve(option) }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(7))
+                    throw URLError(.timedOut)
+                }
+                defer { group.cancelAll() }
+                guard let first = try await group.next() else { throw URLError(.resourceUnavailable) }
+                return first
+            }
+            guard case .direct(let url) = location,
                   url.scheme?.lowercased() == "https", url.host != nil else {
                 throw URLError(.unsupportedURL)
             }
@@ -857,6 +896,7 @@ final class PlaybackSession {
             try await prepare(url, player, position, autoplay)
             guard requestID == request, !Task.isCancelled else { return false }
             selectedOption = option
+            if preferredStudio == nil { rememberVoice(option) }
             verifiedOptionIDs.insert(option.id)
             failedOptionIDs.remove(option.id)
             optionFailures[option.id] = nil
@@ -1255,7 +1295,8 @@ private struct UnifiedPlaybackView: View {
                             Button {
                                 Task { await session.retryUnavailable(voiceKey: group.id) }
                             } label: {
-                                Label(group.name + " — повторить (" + detail + ")", systemImage: "arrow.clockwise")
+                                Label(group.name + " — недоступна, повторить", systemImage: "arrow.clockwise")
+                                    .help(detail)
                             }.disabled(session.loading)
                         } else {
                             Label(group.name + " — недоступна (" + detail + ")", systemImage: "exclamationmark.triangle")
