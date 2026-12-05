@@ -33,15 +33,11 @@ struct UnifiedEpisodeList: View {
                     .background(Color(white: 0.24), in: RoundedRectangle(cornerRadius: 4))
                 if let onResetHistory {
                     Button(action: onResetHistory) {
-                        Label("Сбросить историю", systemImage: "arrow.counterclockwise")
-                            .font(.system(size: 12, weight: .medium))
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 10)
-                            .frame(height: 36)
+                        Image(systemName: "arrow.counterclockwise")
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(canResetHistory ? Color.primary : Color.secondary)
+                    .buttonStyle(LibrixIconButtonStyle(size: 36))
                     .disabled(!canResetHistory)
+                    .accessibilityLabel("Сбросить историю")
                     .help("Сбросить прогресс всех эпизодов этого тайтла")
                 }
                 Button { ascending.toggle() } label: { Image(systemName: ascending ? "arrow.down" : "arrow.up") }
