@@ -73,6 +73,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         let yummyHint: Int?
         let libertyHint: Int?
         let accountRevision: Int
+        let animeGoAccountRevision: Int
     }
     private struct EpisodeKey: Hashable {
         let title: CacheKey
@@ -94,7 +95,8 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private func cacheKey(_ source: CatalogPlaybackSource) -> CacheKey {
         CacheKey(provider: source.metadata.provider.rawValue, id: source.metadata.providerID,
                  animeGoHint: hintedAnimeGo?.path, yummyHint: hintedYummy?.id,
-                 libertyHint: hintedLiberty?.id, accountRevision: YummyAnime.shared.revision)
+                 libertyHint: hintedLiberty?.id, accountRevision: YummyAnime.shared.revision,
+                 animeGoAccountRevision: AnimeGoAccount.shared.revision)
     }
 
     func invalidateCache() {
