@@ -498,6 +498,7 @@ struct CatalogMatchingTests {
 @MainActor
 private struct TestPlaybackProvider: PlaybackProviding {
     let episode: CatalogEpisode
+    var discoveryDiagnostics: [String] = []
 
     func episodes(for source: CatalogPlaybackSource) async throws -> [CatalogEpisode] { [episode] }
     func options(for episode: CatalogEpisode, source: CatalogPlaybackSource) async throws -> [PlaybackOption] {
@@ -590,6 +591,24 @@ struct PlaybackSessionTests {
             }
             #expect(calls == 0)
         }
+    }
+
+    @Test func fullDiagnosticReportRetainsAnimeGoFailureEvenWithWorkingOtherProvider() async throws {
+        let media = try #require(URL(string: "https://example.test/stream.m3u8"))
+        let option = PlaybackOption(id: "yummy:1", source: "YummyAnime", label: "Example Studio", location: .direct(media))
+        let episode = CatalogEpisode(id: "episode", number: 1, options: [option])
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let provider = TestPlaybackProvider(episode: episode, discoveryDiagnostics: ["AnimeGo / серии: AnimeGo.CatalogPageHTTP (500)"])
+        let session = PlaybackSession(source: .animeGo(title), provider: provider,
+                                      history: WatchHistory(defaults: nil), prepare: { _, _, _, _ in })
+        await session.load()
+        await session.open(episode)
+        #expect(session.error == nil)
+        #expect(session.playbackDiagnosticReport == nil)
+        #expect(session.completeDiagnosticReport.contains("AnimeGo.CatalogPageHTTP (500)"))
+        #expect(session.completeDiagnosticReport.contains("Выбранный источник: YummyAnime"))
+        #expect(!session.completeDiagnosticReport.contains(media.absoluteString))
+        session.closePlayer()
     }
 
     @Test func metadataOnlyVoicesIncludeFailureExplanation() async throws {
