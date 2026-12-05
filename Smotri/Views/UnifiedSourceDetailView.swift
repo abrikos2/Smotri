@@ -145,7 +145,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         default:
             explanation = ""
         }
-        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation )
+        discoveryDiagnostics.append("\(stage): \(code.domain) (\(code.code))" + detail + response + explanation)
+        if stage.lowercased().contains("animego"), let hint = CatalogNetwork.animeGoNetworkHint(error),
+           !discoveryDiagnostics.contains(hint) {
+            discoveryDiagnostics.append(hint)
+        }
     }
 
     private func discoverAnimeGo(names: [String], matching: (AnimeGoTitle) -> Bool) async throws -> AnimeGoTitle? {
@@ -572,7 +576,11 @@ final class PlaybackSession {
 
     var playbackErrorSummary: String? {
         guard let error else { return nil }
-        return playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics)
+        let summary = playbackFailureSummary(error: error, diagnostics: provider.discoveryDiagnostics)
+        if provider.discoveryDiagnostics.contains(CatalogNetwork.animeGoVPNHint) {
+            return summary + "\n" + CatalogNetwork.animeGoVPNHint
+        }
+        return summary
     }
 
     var bookmark: BookmarkTitle {
