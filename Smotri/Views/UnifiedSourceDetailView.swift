@@ -236,7 +236,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
             if case .aniLiberty(let release) = source {
                 recordFailure("AniLiberty #\(release.id) / серии", error)
             } else {
-                recordFailure("Основной источник / серии", error)
+                recordFailure(source.metadata.provider.rawValue + " / серии", error)
             }
         }
         try Task.checkCancellation()
@@ -544,13 +544,28 @@ final class PlaybackSession {
         }.joined(separator: "\n")
     }
 
-    var playbackDiagnosticReport: String? {
-        guard let error else { return nil }
+    /// Copy the complete discovery report even when another provider plays,
+    /// or when AnimeGo never returned any voice options.
+    var completeDiagnosticReport: String {
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
         let voices = voiceFailureReport
-        let diagnostics = provider.discoveryDiagnostics + (voices.isEmpty ? [] : ["Причины по озвучкам:\n" + voices])
-        return makePlaybackDiagnosticReport(error: error, discovery: diagnostics,
-                                            providers: providers, optionCount: nativeOptions.count)
+        let counts = Dictionary(grouping: options, by: \.providerID).map { provider, variants in
+            "\(provider.rawValue): всего \(variants.count), нативных \(variants.filter(\.isNative).count)"
+        }.sorted()
+        let context = [
+            "Тайтл: " + source.metadata.title,
+            "Основной источник: " + source.metadata.provider.rawValue,
+            "Серия: " + (selectedEpisode.map { String($0.number) } ?? "не выбрана"),
+            "Выбранный источник: " + (selectedOption?.providerID.rawValue ?? "нет")
+        ]
+        let diagnostics = context + counts + provider.discoveryDiagnostics
+            + (voices.isEmpty ? [] : ["Причины по озвучкам:\n" + voices])
+        return makePlaybackDiagnosticReport(error: error ?? playbackNotice ?? "Диагностика воспроизведения",
+                                            discovery: diagnostics, providers: providers, optionCount: nativeOptions.count)
+    }
+
+    var playbackDiagnosticReport: String? {
+        error == nil ? nil : completeDiagnosticReport
     }
 
     var playbackErrorSummary: String? {
@@ -1239,17 +1254,14 @@ private struct UnifiedPlaybackView: View {
                 Divider()
                 Button("Обновить список озвучек") { Task { await session.retryUnavailable() } }
                     .disabled(session.loading)
-                if !session.voiceFailureReport.isEmpty {
-                    Button("Скопировать причины ошибок") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(session.voiceFailureReport, forType: .string)
-                    }.disabled(session.voiceFailureReport.isEmpty)
+                Button("Скопировать полную диагностику") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(session.completeDiagnosticReport, forType: .string)
                 }
             } label: {
                 Image(systemName: "waveform").font(.system(size: 20)).help(session.selectedOption?.studio ?? "Озвучка")
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(session.voiceGroups.isEmpty)
             Menu {
                 // The second menu selects the actual provider/quality without
                 // expanding the main voice menu into a flat list of duplicates.
