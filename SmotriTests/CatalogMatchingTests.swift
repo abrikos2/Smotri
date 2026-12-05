@@ -84,6 +84,19 @@ struct CatalogMatchingTests {
         #expect(!report.contains("private-"))
     }
 
+    @Test func animeGoVPNHintOnlyForRelevantNetworkFailures() {
+        for status in [500, 502, 503, 504] {
+            #expect(CatalogNetwork.animeGoNetworkHint(NSError(domain: "AnimeGo.LoginFormHTTP", code: status)) != nil)
+            #expect(CatalogNetwork.animeGoNetworkHint(NSError(domain: "AnimeGo.SearchHTTP", code: status)) != nil)
+        }
+        for status in [401, 403, 404, 429, 451] {
+            #expect(CatalogNetwork.animeGoNetworkHint(NSError(domain: "AnimeGo.SearchHTTP", code: status)) == nil)
+        }
+        #expect(CatalogNetwork.animeGoNetworkHint(NSError(domain: "AnimeGo.LoginNotConfirmed", code: 1)) == nil)
+        #expect(CatalogNetwork.animeGoNetworkHint(NSError(domain: "AniLiberty.HTTP", code: 500)) == nil)
+        #expect(CatalogNetwork.animeGoNetworkHint(URLError(.timedOut)) != nil)
+    }
+
     @Test func animeGoLoginFormUsesOnlyValidatedSameOriginEndpoint() throws {
         let html = """
         <form action="/login" method="POST">
