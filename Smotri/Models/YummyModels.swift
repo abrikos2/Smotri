@@ -145,9 +145,10 @@ struct YummyVideo: Decodable, Identifiable {
     let number: String?
     let iframeURL: String?
     let data: Information?
+    let skips: PlaybackSkipMarkers?
 
     enum CodingKeys: String, CodingKey {
-        case videoID = "video_id", id, number, episode, index, iframeURL = "iframe_url", data
+        case videoID = "video_id", id, number, episode, index, iframeURL = "iframe_url", data, skips
         case url, playerURL = "player_url", hlsURL = "hls_url", videoURL = "video_url"
     }
 
@@ -173,6 +174,7 @@ struct YummyVideo: Decodable, Identifiable {
             info = nil
         }
         data = info
+        skips = try? fields.decode(PlaybackSkipMarkers.self, forKey: .skips)
         // The provider exposes alternate URL keys for some players. Accept a
         // valid HTTPS reference for metadata; unsupported embeds remain web-only.
         let candidates = [string(.hlsURL), info?.hlsURL, string(.videoURL), info?.videoURL,
@@ -216,7 +218,10 @@ struct YummyVideo: Decodable, Identifiable {
     }
 
     func unifiedOption(pageURL: URL?, episode: Int) -> PlaybackOption? {
-        if let playbackOption { return playbackOption }
+        if var playbackOption {
+            playbackOption.skipMarkers = skips
+            return playbackOption
+        }
         guard let url else { return nil }
         let studio = data?.dubbing ?? "Неизвестная озвучка"
         let player = data?.player ?? "Веб-плеер"
@@ -224,9 +229,11 @@ struct YummyVideo: Decodable, Identifiable {
            normalizedPlayerName(player) == "AniBoom",
            ["aniboom.one", "aniboom.tv"].contains(url.host?.lowercased() ?? ""),
            url.user == nil, url.password == nil, url.port == nil || url.port == 443 {
-            return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
+            var option = PlaybackOption(id: "yummy:\(id)", source: "YummyAnime", label: name,
                 location: .deferred(PlaybackReference(resolver: .animeGo, url: url, catalogPage: pageURL)),
                 upstreamPlayer: player, provider: .yummy, studio: studio)
+            option.skipMarkers = skips
+            return option
         }
         return PlaybackOption(id: "yummy:\(id)", source: "YummyAnime",
                               label: name.isEmpty ? "Веб-плеер YummyAnime" : name,
