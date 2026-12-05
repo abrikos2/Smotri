@@ -63,8 +63,31 @@ jobs:
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             test-without-building 2>&1 | tee TestResults/live-playback.log
           grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
+      - name: AnimeGo intermediate discovery checks
+        if: always() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          TEST_RUNNER_SMOTRI_ANIMEGO_DISCOVERY_CHECK: "1"
+        run: |
+          set -o pipefail
+          set +e
+          xcodebuild -project Smotri.xcodeproj -scheme Smotri \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
+            -resultBundlePath TestResults/AnimeGoDiscovery.xcresult \
+            -parallel-testing-enabled NO \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testAnimeGoDiscoveryStages \
+            MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+            test-without-building 2>&1 | tee TestResults/animego-discovery.log
+          status=$?
+          set -e
+          echo '### AnimeGO discovery stages' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+          grep 'SMOTRI_ANIMEGO_STAGE |' TestResults/animego-discovery.log >> "$GITHUB_STEP_SUMMARY" || echo 'No stage results; inspect test log.' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: Verify native AniDUB and AniStar playback (live smoke)
-        if: success()
+        if: always() && steps.native_build.outcome == 'success'
         shell: bash
         env:
           TEST_RUNNER_SMOTRI_KODIK_LIVE_CHECK: "1"
@@ -111,17 +134,3 @@ jobs:
           path: TestResults/
           if-no-files-found: warn
           retention-days: 7
-      - name: Inspect AnimeGo episode provider names
-        continue-on-error: true
-        run: |
-          python3 - <<'PY'
-          import json,urllib.request,urllib.parse,html.parser
-          class Parse(html.parser.HTMLParser):
-              def handle_starttag(self,t,attrs):
-                  a=dict(attrs)
-                  if a.get('data-player'):
-                      u=urllib.parse.urlsplit(a['data-player'])
-                      print('VOICE', t, a.get('data-translation-title'),a.get('data-provider-title'),u.hostname,u.path.split('/')[1:2])
-          q=urllib.request.Request('https://animego.me/player/3360',headers={'X-Requested-With':'XMLHttpRequest'})
-          Parse().feed(json.load(urllib.request.urlopen(q,timeout=10))['data']['content'])
-          PY
