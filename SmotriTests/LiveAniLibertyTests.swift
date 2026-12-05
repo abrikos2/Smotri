@@ -254,6 +254,61 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 
+    /// Acceptance criterion for the actual reported season, not another title.
+    /// Use the provider's advertised native streams, without mirrors or web playback.
+    @MainActor
+    func testAnimeGoSeasonThreeNativeStartup() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_ANIMEGO_SEASON3_CHECK"] == "1" else {
+            throw XCTSkip("Season three playback runs in its own CI step.")
+        }
+        let title = AnimeGoTitle(path: "/anime/monolog-farmatsevta-3-3803",
+                                 title: "Монолог фармацевта 3", english: nil, year: nil, posterURL: nil)
+        let episode = CatalogEpisode(id: "animego:3803:episode:1", number: 1, options: [])
+        let options: [PlaybackOption]
+        do {
+            options = try await CatalogPlaybackAPI.options(for: episode, source: .animeGo(title))
+            print("SMOTRI_SEASON3 | catalogue | PASS | \(options.count) variants")
+        } catch {
+            print("SMOTRI_SEASON3 | catalogue | FAIL | " + safeCode(error))
+            print("SMOTRI_SEASON3 | playback | NOT_RUN | catalogue unavailable")
+            XCTFail("Season three catalogue: " + safeCode(error))
+            return
+        }
+        // Only direct media or already supported AniBoom media. A web-only
+        // reference or an unverified protected-player adapter is not proof of playback.
+        let candidates = orderedPlaybackOptions(options).filter {
+            $0.providerID == .animeGo && ($0.engine == .directMedia || $0.engine == .aniBoom)
+        }
+        guard !candidates.isEmpty else {
+            print("SMOTRI_SEASON3 | playback | NOT_RUN | no supported native media")
+            XCTFail("No supported native stream advertised by AnimeGo for season three")
+            return
+        }
+        let player = AVPlayer()
+        player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        for option in candidates.prefix(6) {
+            do {
+                guard case .direct(let url) = try await CatalogPlaybackAPI.resolve(option) else {
+                    throw URLError(.unsupportedURL)
+                }
+                print("SMOTRI_SEASON3 | resolve | PASS | \(option.studio) / \(option.playerName)")
+                do {
+                    try await DirectPlaybackPreparation.start(url, player: player)
+                    XCTAssertEqual(player.currentItem?.status, .readyToPlay)
+                    print("SMOTRI_SEASON3 | playback | PASS | \(option.studio) / \(option.playerName)")
+                    return
+                } catch {
+                    print("SMOTRI_SEASON3 | playback | FAIL | \(option.studio) / " + safeCode(error))
+                }
+            } catch {
+                print("SMOTRI_SEASON3 | resolve | FAIL | \(option.studio) / " + safeCode(error))
+                if CatalogNetwork.isExplicitDenial(error) { break }
+            }
+        }
+        XCTFail("Season three native playback did not start")
+    }
+
     private func safeCode(_ error: Error) -> String {
         switch error {
         case DecodingError.typeMismatch(_, let context),
