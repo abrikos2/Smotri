@@ -381,8 +381,11 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         }.flatMap { $0.episodes }
         async let cvhOptions = CVHPlaybackAPI.additionalVoices(episode.options, episode: episode.number, siblings: siblings)
         for candidate in candidates {
-            guard candidate.source.metadata.provider == .animeGo,
-                  let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else { continue }
+            guard candidate.source.metadata.provider == .animeGo else { continue }
+            guard let matchedEpisode = candidate.episodes.first(where: { $0.number == episode.number }) else {
+                discoveryDiagnostics.append("AnimeGo / серия \(episode.number): номер не подтверждён списком серий источника")
+                continue
+            }
             do {
                 let variants = try await CatalogPlaybackAPI.options(for: matchedEpisode, source: candidate.source)
                 try Task.checkCancellation()
@@ -515,7 +518,20 @@ final class PlaybackSession {
 
     func voiceFailureDetail(for group: PlaybackVoiceGroup) -> String? {
         let failures = group.variants.compactMap { option -> String? in
-            guard let reason = optionFailures[option.id] else { return nil }
+            let reason: String
+            if let failure = optionFailures[option.id] {
+                reason = failure
+            } else if let reference = option.webReference {
+                if normalizedPlayerName(reference.player) == "Kodik", let url = reference.embedURL {
+                    if !KodikPlaybackAPI.supports(url) {
+                        reason = "Формат ссылки Kodik не поддерживается нативным адаптером"
+                    } else {
+                        reason = "Нет подтверждённого контекста источника для нативного запуска"
+                    }
+                } else {
+                    reason = "Источник предоставил только веб-плеер; прямой поток не предоставлен"
+                }
+            } else { return nil }
             return option.providerID.rawValue + " · " + option.playerName + ": " + reason
         }
         let unique = Array(Set(failures)).sorted()
@@ -531,7 +547,9 @@ final class PlaybackSession {
     var playbackDiagnosticReport: String? {
         guard let error else { return nil }
         let providers = Set(options.map { $0.providerID.rawValue }).sorted().joined(separator: ", ")
-        return makePlaybackDiagnosticReport(error: error, discovery: provider.discoveryDiagnostics,
+        let voices = voiceFailureReport
+        let diagnostics = provider.discoveryDiagnostics + (voices.isEmpty ? [] : ["Причины по озвучкам:\n" + voices])
+        return makePlaybackDiagnosticReport(error: error, discovery: diagnostics,
                                             providers: providers, optionCount: nativeOptions.count)
     }
 
@@ -643,7 +661,9 @@ final class PlaybackSession {
                 await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
                                     preferExactFirst: preferred != nil || savedOption != nil)
             } else {
-                error = "Для серии нет совместимого потока."
+                error = options.isEmpty
+                    ? "Источники не вернули вариантов для этой серии."
+                    : "Источники вернули \(options.count) вариантов, но ни одного совместимого нативного потока."
             }
         } catch {
             guard requestID == current, !Task.isCancelled else { return }
@@ -1219,7 +1239,7 @@ private struct UnifiedPlaybackView: View {
                 Divider()
                 Button("Обновить список озвучек") { Task { await session.retryUnavailable() } }
                     .disabled(session.loading)
-                if !session.failedOptionIDs.isEmpty {
+                if !session.voiceFailureReport.isEmpty {
                     Button("Скопировать причины ошибок") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(session.voiceFailureReport, forType: .string)
