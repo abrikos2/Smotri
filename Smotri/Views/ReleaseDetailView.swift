@@ -6,6 +6,8 @@ struct UnifiedEpisodeList: View {
     let selectedID: String?
     var requireOptions = false
     var showHeading = true
+    var completedIDs: Set<String> = []
+    var episodeProgress: [String: Double] = [:]
     let open: (CatalogEpisode) -> Void
     @State private var query = ""
     @State private var ascending = true
@@ -52,6 +54,13 @@ struct UnifiedEpisodeList: View {
                                     }
                                 }
                                 Spacer()
+                                if completedIDs.contains(episode.id) {
+                                    Label("Просмотрено", systemImage: "checkmark.circle.fill")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else if let progress = episodeProgress[episode.id], progress > 0 {
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
                                 if episode.id == selectedID { Image(systemName: "waveform").foregroundStyle(SmotriTheme.accent) }
                                 Image(systemName: "play.fill").font(.system(size: 18))
                                     .frame(width: 40)
@@ -59,6 +68,17 @@ struct UnifiedEpisodeList: View {
                             .padding(.horizontal, 16)
                             .frame(height: 64)
                             .background(episode.id == selectedID ? .white.opacity(0.09) : .clear)
+                            .overlay(alignment: .bottomLeading) {
+                                if completedIDs.contains(episode.id) || episodeProgress[episode.id] != nil {
+                                    GeometryReader { proxy in
+                                        Rectangle()
+                                            .fill(completedIDs.contains(episode.id) ? Color.secondary.opacity(0.65) : SmotriTheme.accent)
+                                            .frame(width: proxy.size.width * (completedIDs.contains(episode.id) ? 1 : min(1, max(0, episodeProgress[episode.id] ?? 0))), height: 2)
+                                    }
+                                    .frame(height: 2)
+                                    .allowsHitTesting(false)
+                                }
+                            }
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
