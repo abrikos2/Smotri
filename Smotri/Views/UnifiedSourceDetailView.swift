@@ -479,11 +479,13 @@ final class PlaybackSession {
     }
 
     init(source: CatalogPlaybackSource, provider: (any PlaybackProviding)? = nil,
-         history: WatchHistory? = nil,
+         history: WatchHistory? = nil, autoStart: Bool = false,
          prepare: (@MainActor (URL, AVPlayer, Double, Bool) async throws -> Void)? = nil) {
         self.source = source
         self.provider = provider ?? CatalogPlaybackProvider()
         self.history = history ?? WatchHistory.shared
+        self.showingPlayer = autoStart
+        self.loading = autoStart
         self.prepare = prepare ?? { url, player, position, autoplay in
             try await DirectPlaybackPreparation.start(url, player: player, position: position, autoplay: autoplay)
         }
@@ -546,17 +548,32 @@ final class PlaybackSession {
     }
 
     func load() async {
+        let current = requestID
         loading = true
         error = nil
+        defer { if requestID == current { loading = false } }
         do {
             let result = try await provider.episodes(for: source)
-            guard !Task.isCancelled else { return }
+            guard requestID == current, !Task.isCancelled else { return }
             episodes = result
         } catch {
-            guard !Task.isCancelled else { return }
+            guard requestID == current, !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
-        loading = false
+    }
+
+    /// The player is already visible while its saved episode is being loaded.
+    /// Closing it during loading must not reopen it when discovery completes.
+    func startPlaybackFromHistory() async {
+        guard showingPlayer else { return }
+        let current = requestID
+        await load()
+        guard requestID == current, showingPlayer, !Task.isCancelled, error == nil else { return }
+        guard !episodes.isEmpty else {
+            error = "Не удалось найти серии для сохранённого тайтла."
+            return
+        }
+        await openPreferredEpisode()
     }
 
     func openPreferredEpisode() async {
@@ -649,7 +666,14 @@ final class PlaybackSession {
     }
 
     func retryUnavailable(voiceKey: String? = nil) async {
-        guard !loading, let episode = selectedEpisode else { return }
+        guard !loading else { return }
+        guard let episode = selectedEpisode else {
+            if showingPlayer {
+                provider.invalidateCache()
+                await startPlaybackFromHistory()
+            }
+            return
+        }
         let preferred = voiceKey.flatMap { key in nativeOptions.first { $0.voiceKey == key } }
             ?? selectedOption ?? nativeOptions.first
         let previousItem = player.currentItem
@@ -848,7 +872,7 @@ struct UnifiedSourceDetailView: View {
     init(source: CatalogPlaybackSource, autoStart: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
          animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
          onBack: @escaping () -> Void) {
-        _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty)))
+        _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty), autoStart: autoStart))
         self.onLibraryPage = onLibraryPage
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
@@ -938,8 +962,11 @@ struct UnifiedSourceDetailView: View {
             }
         }
         .task {
-            await session.load()
-            if autoStart && !Task.isCancelled { await session.openPreferredEpisode() }
+            if autoStart {
+                await session.startPlaybackFromHistory()
+            } else {
+                await session.load()
+            }
         }
         .task {
             while !Task.isCancelled {
