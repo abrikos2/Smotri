@@ -149,7 +149,7 @@ struct AniLibertyView: View {
             .task(id: search + "\u{0}" + String(animeGoAccount.revision)) { await updateSearch() }
             .sheet(isPresented: $showYummySettings) { YummySettingsView(service: yummy) }
             .sheet(isPresented: $showAccount) { AccountView(account: account) }
-            .sheet(isPresented: $showAnimeGoAccount) { AnimeGoAccountView(account: animeGoAccount) }
+            .sheet(isPresented: $showAnimeGoAccount) { AnimeGoNativeLoginSheet(account: animeGoAccount) }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
@@ -431,7 +431,7 @@ private struct SearchFieldBounds: PreferenceKey {
 }
 
 
-private struct AnimeGoAccountView: View {
+private struct AnimeGoNativeLoginSheet: View {
     let account: AnimeGoAccount
     @Environment(\.dismiss) private var dismiss
     @State private var username = ""
