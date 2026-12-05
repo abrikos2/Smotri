@@ -8,7 +8,7 @@ enum DirectPlaybackPreparation {
     static func start(_ url: URL, player: AVPlayer, position: Double = 0, autoplay: Bool = true) async throws {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
-        for _ in 0..<120 {
+        for _ in 0..<60 {
             try Task.checkCancellation()
             guard player.currentItem === item else { throw CancellationError() }
             if item.status == .failed { throw item.error ?? URLError(.cannotDecodeContentData) }
@@ -22,7 +22,7 @@ enum DirectPlaybackPreparation {
                     let before = player.currentTime().seconds
                     player.play()
                     // A manifest being ready is not proof that its media segments actually play.
-                    for _ in 0..<80 {
+                    for _ in 0..<40 {
                         try Task.checkCancellation()
                         guard player.currentItem === item else { throw CancellationError() }
                         if item.status == .failed { throw item.error ?? URLError(.cannotDecodeContentData) }
@@ -159,6 +159,7 @@ struct PlayerToolbar<Content: View>: View {
 enum PlaybackSkipSettings {
     static let automaticKey = "player.autoSkipSegments"
     static let delayKey = "player.autoSkipDelay"
+    static let autoNextKey = "player.autoNextEpisode"
     static let defaultDelay = 5.0
 }
 
@@ -214,11 +215,13 @@ struct PlaybackSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automatic = false
     @AppStorage(PlaybackSkipSettings.delayKey) private var delay = PlaybackSkipSettings.defaultDelay
+    @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Настройки").font(.title2.bold())
             Text("Воспроизведение").font(.headline)
+            Toggle("Автоматически включать следующую серию", isOn: $autoNext)
             Toggle("Автоматически пропускать опенинг и эндинг", isOn: $automatic)
             HStack {
                 Text("Задержка автопропуска")
@@ -226,7 +229,7 @@ struct PlaybackSettingsSheet: View {
                 Stepper("\(Int(delay)) сек.", value: $delay, in: 0...30, step: 1)
                     .fixedSize()
             }.disabled(!automatic)
-            Text("Автопропуск срабатывает после указанного времени воспроизведения внутри фрагмента. При отключении кнопка показывает оставшееся время опенинга или эндинга.")
+            Text("Автопропуск срабатывает после указанного времени воспроизведения внутри фрагмента. При отключении индикатор на кнопке показывает оставшуюся часть опенинга или эндинга.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Автоматический пропуск доступен только при наличии таймкодов текущего источника. Для таймкодов другого источника доступен ручной пропуск.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -277,6 +280,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @AppStorage(PlaybackSkipSettings.delayKey) private var skipDelay = PlaybackSkipSettings.defaultDelay
     @State private var skipCountdown = PlaybackSkipCountdown()
     @State private var skipItemID: ObjectIdentifier?
+    @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
+    @State private var endedItemID: ObjectIdentifier?
 
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
 
@@ -470,9 +475,9 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             }
             if let skip = activeSkip, !loading, player.currentItem != nil, error == nil, !showsEpisodes {
                 skipButton(skip)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, SmotriTheme.playerInset)
-                    .padding(.bottom, showToolbar ? 152 : 32)
+                    .padding(.bottom, showToolbar ? 180 : 32)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .animation(.easeInOut(duration: 0.18), value: showToolbar)
             }
             if showsEpisodes {
@@ -512,6 +517,14 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             feedbackTask?.cancel()
             if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
+            guard autoNext, !loading, error == nil,
+                  let item = notification.object as? AVPlayerItem, item === player.currentItem,
+                  endedItemID != ObjectIdentifier(item),
+                  let index, episodes.indices.contains(index + 1) else { return }
+            endedItemID = ObjectIdentifier(item)
+            step(1)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in fullScreen = true }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in fullScreen = false }
         .task {
@@ -541,25 +554,21 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         return Button {
             seek(skip.end)
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "forward.end.fill")
-                Text(skip.label)
-                Text("\(Int(ceil(remaining))) с").monospacedDigit().foregroundStyle(.white.opacity(0.8))
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .padding(.horizontal, 16).padding(.vertical, 12)
+            Text(skip.label)
+                .font(.system(size: 18, weight: .medium))
+                .padding(.horizontal, 22).padding(.vertical, 14)
             .background {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Color.black.opacity(0.8)
-                        SmotriTheme.accent.opacity(0.55)
+                        Color.black.opacity(0.16)
+                        Color.gray.opacity(0.24)
                             .frame(width: proxy.size.width * min(1, max(0, fraction)))
                             .animation(.linear(duration: 0.2), value: fraction)
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.22)) }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.38), lineWidth: 1) }
         }
         .buttonStyle(.plain)
         .help(skipTimingsVerified ? skip.label : "Таймкод из объединённой серии; может отличаться для этой озвучки")
