@@ -513,6 +513,25 @@ struct CatalogMatchingTests {
         #expect(timer.elapsed == 0)
     }
 
+    @Test func yummyVideoKeepsItsOwnOpeningAndEndingMarkers() throws {
+        let json = #"{"video_id":42,"number":"1","hls_url":"https://yani.tv/video.m3u8","data":{"dubbing":"AniDUB"},"skips":{"opening":{"time":30,"length":90},"ending":{"time":"1320","length":"85"}}}"#
+        let video = try JSONDecoder().decode(YummyVideo.self, from: Data(json.utf8))
+        let option = try #require(video.unifiedOption(pageURL: nil, episode: 1))
+        #expect(option.skipMarkers?.opening == PlaybackSegment(start: 30, stop: 120))
+        #expect(option.skipMarkers?.ending == PlaybackSegment(start: 1320, stop: 1405))
+        let invalid = try JSONDecoder().decode(PlaybackSkipMarkers.self, from: Data(#"{"opening":{"time":-1,"length":90},"ending":{"time":100,"length":0}}"#.utf8))
+        #expect(!invalid.hasMarkers)
+    }
+
+    @Test func kodikSkipMarkersRequireTwoValidOrderedIntervals() throws {
+        let html = #"playerSettings.skipButton = parseSkipButton("0:30-1:50,22:55-24:05", "anime");"#
+        let marks = try #require(KodikPlaybackAPI.parseSkipMarkers(html))
+        #expect(marks.opening == PlaybackSegment(start: 30, stop: 110))
+        #expect(marks.ending == PlaybackSegment(start: 1375, stop: 1445))
+        #expect(KodikPlaybackAPI.parseSkipMarkers(#"playerSettings.skipButton = parseSkipButton("0:30-1:50", "anime");"#) == nil)
+        #expect(KodikPlaybackAPI.parseSkipMarkers(#"playerSettings.skipButton = parseSkipButton("2:00-1:50,22:55-24:05", "anime");"#) == nil)
+    }
+
     @Test func decodesOpeningAndEndingTimes() throws {
         let json = #"{"id":"episode-1","ordinal":1,"opening":{"start":10,"stop":90},"ending":{"start":1200,"stop":1290}}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
@@ -1116,6 +1135,29 @@ struct PlaybackSessionTests {
 
 @MainActor
 struct PlaybackFallbackTests {
+    @Test func manualStudioPreferenceSurvivesEpisodeAndSessionChange() async throws {
+        let suite = "Smotri.voicePreference.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = PlaybackOption(id: "first", source: "AnimeGo", label: "AniDUB", location: .direct(URL(string: "https://example.test/first")!))
+        let desired = PlaybackOption(id: "desired", source: "YummyAnime", label: "SHIZA Project", location: .direct(URL(string: "https://example.test/desired")!))
+        let next = PlaybackOption(id: "next", source: "AnimeGo", label: "SHIZA Project", location: .direct(URL(string: "https://example.test/next")!))
+        let one = CatalogEpisode(id: "episode1", number: 1, options: [first, desired])
+        let two = CatalogEpisode(id: "episode2", number: 2, options: [first, next])
+        let release = Release(id: 42, shikimori: nil, name: .init(main: "Test", english: nil), year: nil, poster: nil, description: nil, episodes: nil)
+        let session = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: one), history: WatchHistory(defaults: nil), voiceDefaults: defaults, prepare: { _, _, _, _ in })
+        await session.load()
+        await session.open(one)
+        await session.select(desired)
+        #expect(session.selectedOption == desired)
+        session.closePlayer()
+        let reopened = PlaybackSession(source: .aniLiberty(release), provider: TestPlaybackProvider(episode: two), history: WatchHistory(defaults: nil), voiceDefaults: defaults, prepare: { _, _, _, _ in })
+        await reopened.load()
+        await reopened.open(two)
+        #expect(reopened.selectedOption == next)
+        reopened.closePlayer()
+    }
+
     @Test func mergedAniLibriaGroupSurvivesEitherProviderFailure() async throws {
         let liberty = PlaybackOption(id: "aniliberty:1", source: "AniLiberty", label: "720p",
             location: .direct(URL(string: "https://example.test/liberty.m3u8")!))
