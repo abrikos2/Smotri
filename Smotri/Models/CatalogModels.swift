@@ -197,13 +197,18 @@ func uniqueDubbingOptions(_ options: [PlaybackOption], excluding labels: [String
     }
 }
 
-struct PlaybackSegment: Equatable {
+struct PlaybackSegment: Equatable, Sendable {
     let start: Double?
     let stop: Double?
 }
 
 /// Provider marks are scoped to a particular advertised video, not a studio.
-struct PlaybackSkipMarkers: Equatable, Decodable {
+struct ResolvedNativeMedia: Sendable {
+    let url: URL
+    let markers: PlaybackSkipMarkers?
+}
+
+struct PlaybackSkipMarkers: Equatable, Decodable, Sendable {
     let opening: PlaybackSegment?
     let ending: PlaybackSegment?
 
