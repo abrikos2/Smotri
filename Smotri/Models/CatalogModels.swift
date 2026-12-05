@@ -289,12 +289,12 @@ struct TitlePresentation {
     let posterURL: URL?
     let description: String?
 
-    init(_ metadata: CatalogTitleMetadata) {
+    init(_ metadata: CatalogTitleMetadata, descriptionOverride: String? = nil) {
         title = metadata.title
         subtitle = metadata.originalTitle
         year = metadata.year
         posterURL = metadata.posterURL
-        description = metadata.description
+        description = descriptionOverride ?? metadata.description
     }
     init(_ release: Release) { self.init(CatalogTitleMetadata(release)) }
     init(_ title: AnimeGoTitle) { self.init(CatalogTitleMetadata(title)) }
