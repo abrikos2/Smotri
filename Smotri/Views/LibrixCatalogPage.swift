@@ -55,7 +55,6 @@ struct LibrixCatalogPage: View {
                     if let error = state.error {
                         Text(error).font(.system(size: 13)).foregroundStyle(.orange)
                     }
-                    PosterGate(urls: state.items.map(\.posterURL)) {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(state.items) { release in
                             CatalogTitleRow(title: release.name.main, subtitle: release.name.english, year: release.year,
@@ -69,7 +68,6 @@ struct LibrixCatalogPage: View {
                                 .accessibilityAction { selectedID = release.id; open(release) }
                                 .id(release.id)
                         }
-                    }
                     }
                     if state.loading { ProgressView().frame(maxWidth: .infinity).padding(20) }
                     if state.items.isEmpty && !state.loading && state.error == nil {
