@@ -435,6 +435,58 @@ private final class HistoryLaunchProvider: PlaybackProviding {
 
 @MainActor
 struct PlaybackSessionTests {
+    @Test func animeGoSynopsisPrefersFullTextAndDecodesMarkup() {
+        let html = """
+        <meta property="og:description" content="Краткая версия">
+        <div class="anime-description"><div><p>Первый &amp; второй.</p></div><p>Герой &#x2014; в пути.</p></div>
+        <div>Посторонний текст</div>
+        """
+        #expect(AnimeGoSearch.parseDescription(html) == "Первый & второй.\n\nГерой — в пути.")
+        #expect(AnimeGoSearch.parseDescription(#"<meta content="История &laquo;героя&raquo;" property="og:description">"#) == "История «героя»")
+        #expect(AnimeGoSearch.parseDescription("<script><div class='anime-description'>Fake</div></script>") == nil)
+    }
+
+    @Test func animeGoDescriptionUpdatesCardWithoutLoadingPlayback() async throws {
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let session = PlaybackSession(source: .animeGo(title), history: WatchHistory(defaults: nil))
+        #expect(session.presentation.description == nil)
+        await session.loadDescription { request in
+            let url = try #require(request.url)
+            #expect(url.path == title.path)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (Data("<div itemprop='description'>Описание тайтла.</div>".utf8), response)
+        }
+        #expect(session.presentation.description == "Описание тайтла.")
+        #expect(!session.loading)
+        #expect(!session.showingPlayer)
+        #expect(session.error == nil)
+        await session.loadDescription { _ in
+            Issue.record("Already loaded synopsis should not be requested again")
+            throw URLError(.badServerResponse)
+        }
+    }
+
+    @Test func animeGoSynopsisRejectsWrongTitleAndDenial() async throws {
+        let title = AnimeGoTitle(path: "/anime/sample-42", title: "Test", english: nil, year: nil, posterURL: nil)
+        let html = Data("<div itemprop='description'>Other title</div>".utf8)
+        let wrong = try #require(URL(string: "https://animego.me/anime/other-43"))
+        do {
+            _ = try await AnimeGoSearch.description(for: title) { _ in
+                let response = try #require(HTTPURLResponse(url: wrong, statusCode: 200, httpVersion: nil, headerFields: nil))
+                return (html, response)
+            }
+            Issue.record("Wrong title accepted")
+        } catch { #expect((error as NSError).code == URLError.cannotParseResponse.rawValue) }
+        let session = PlaybackSession(source: .animeGo(title), history: WatchHistory(defaults: nil))
+        await session.loadDescription { request in
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: nil))
+            return (html, response)
+        }
+        #expect(session.presentation.description == nil)
+        #expect(session.error == nil)
+    }
+
     @Test func historyAutostartShowsPlayerBeforeLoadingAndResumesSavedEpisode() async throws {
         let media = try #require(URL(string: "https://example.test/first.m3u8"))
         let secondMedia = try #require(URL(string: "https://example.test/second.m3u8"))
