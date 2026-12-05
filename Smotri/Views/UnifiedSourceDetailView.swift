@@ -636,10 +636,12 @@ final class PlaybackSession {
                 nativeOptions.first { $0.voiceKey == previous.voiceKey && $0.providerID == previous.providerID && $0.quality == previous.quality }
                 ?? nativeOptions.first { $0.voiceKey == previous.voiceKey }
             }
-            if let option = preferred ?? savedOption ?? nativeOptions.first {
+            let sourceDefault = nativeOptions.first { $0.providerID == source.metadata.provider }
+            if let option = preferred ?? savedOption ?? sourceDefault ?? nativeOptions.first {
                 let position = saved?.episodeNumber == episode.number ? saved?.position ?? 0 : 0
                 lastKnownPosition = position
-                await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true)
+                await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
+                                    preferExactFirst: preferred != nil || savedOption != nil)
             } else {
                 error = "Для серии нет совместимого потока."
             }
@@ -764,44 +766,122 @@ final class PlaybackSession {
         if requestID == current { loading = false }
     }
 
-    private func tryCandidates(_ preferred: PlaybackOption, position: Double, autoplay: Bool,
-                               request: UUID, allowOtherVoices: Bool) async {
-        let candidates = playbackCandidates(preferred: preferred, options: options,
-                                            failedIDs: failedOptionIDs, allowOtherVoices: allowOtherVoices)
-        for option in candidates {
-            guard requestID == request, !Task.isCancelled else { return }
-            var stage = "Получение потока"
-            do {
-                let location = try await provider.resolve(option)
-                guard requestID == request, !Task.isCancelled else { return }
-                let url: URL
-                switch location {
-                case .direct(let stream): url = stream
-                case .embedded, .deferred, .website: throw URLError(.unsupportedURL)
-                }
-                guard requestID == request, !Task.isCancelled else { return }
-                guard url.scheme?.lowercased() == "https", url.host != nil else { throw URLError(.badURL) }
-                player.pause()
-                embeddedURL = nil
-                stage = "AVPlayer"
-                try await prepare(url, player, position, autoplay)
-                guard requestID == request, !Task.isCancelled else { return }
-                selectedOption = option
-                verifiedOptionIDs.insert(option.id)
-                failedOptionIDs.remove(option.id)
-                optionFailures[option.id] = nil
-                error = nil
-                if option.id != preferred.id {
-                    playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
-                }
-                return
-            } catch {
-                guard requestID == request, !Task.isCancelled else { return }
-                failedOptionIDs.insert(option.id)
-                verifiedOptionIDs.remove(option.id)
-                optionFailures[option.id] = stage + ": " + Self.failureCode(error)
+    private struct ResolvedCandidate: Sendable {
+        let index: Int
+        let url: URL?
+        let failure: String?
+    }
+
+    private func resolveCandidate(_ option: PlaybackOption, index: Int) async -> ResolvedCandidate {
+        do {
+            try Task.checkCancellation()
+            guard case .direct(let url) = try await provider.resolve(option),
+                  url.scheme?.lowercased() == "https", url.host != nil else {
+                throw URLError(.unsupportedURL)
             }
+            try Task.checkCancellation()
+            return ResolvedCandidate(index: index, url: url, failure: nil)
+        } catch {
+            return ResolvedCandidate(index: index, url: nil, failure: Self.failureCode(error))
         }
+    }
+
+    private func recordCandidateFailure(_ option: PlaybackOption, reason: String) {
+        failedOptionIDs.insert(option.id)
+        verifiedOptionIDs.remove(option.id)
+        optionFailures[option.id] = reason
+    }
+
+    /// The AVPlayer must never be mutated by competing network tasks.
+    private func playResolved(_ resolved: ResolvedCandidate, option: PlaybackOption,
+                              preferred: PlaybackOption, position: Double, autoplay: Bool,
+                              request: UUID) async -> Bool {
+        guard requestID == request, !Task.isCancelled else { return false }
+        guard let url = resolved.url else {
+            recordCandidateFailure(option, reason: "Получение потока: " + (resolved.failure ?? "нет потока"))
+            return false
+        }
+        do {
+            player.pause()
+            embeddedURL = nil
+            try await prepare(url, player, position, autoplay)
+            guard requestID == request, !Task.isCancelled else { return false }
+            selectedOption = option
+            verifiedOptionIDs.insert(option.id)
+            failedOptionIDs.remove(option.id)
+            optionFailures[option.id] = nil
+            error = nil
+            if option.id != preferred.id {
+                playbackNotice = "Выбран доступный вариант: \(option.studio) · \(option.qualityLabel)."
+            }
+            return true
+        } catch {
+            guard requestID == request, !Task.isCancelled else { return false }
+            recordCandidateFailure(option, reason: "AVPlayer: " + Self.failureCode(error))
+            return false
+        }
+    }
+
+    /// Resolve up to four independent alternatives concurrently, then try
+    /// resolved URLs as they arrive. Only one URL is ever handed to AVPlayer
+    /// at a time; cancel outstanding lookups when playback is confirmed.
+    private func tryParallelCandidates(_ candidates: [PlaybackOption], preferred: PlaybackOption,
+                                       position: Double, autoplay: Bool, request: UUID) async -> Bool {
+        guard !candidates.isEmpty else { return false }
+        return await withTaskGroup(of: ResolvedCandidate.self) { group in
+            var next = 0
+            let limit = min(4, candidates.count)
+            for index in 0..<limit {
+                let option = candidates[index]
+                group.addTask { @MainActor in await self.resolveCandidate(option, index: index) }
+                next += 1
+            }
+            while let resolved = await group.next() {
+                guard requestID == request, !Task.isCancelled else {
+                    group.cancelAll()
+                    return false
+                }
+                let option = candidates[resolved.index]
+                if await playResolved(resolved, option: option, preferred: preferred,
+                                      position: position, autoplay: autoplay, request: request) {
+                    group.cancelAll()
+                    return true
+                }
+                if next < candidates.count, requestID == request, !Task.isCancelled {
+                    let index = next
+                    let option = candidates[index]
+                    group.addTask { @MainActor in await self.resolveCandidate(option, index: index) }
+                    next += 1
+                }
+            }
+            return false
+        }
+    }
+
+    private func tryCandidates(_ preferred: PlaybackOption, position: Double, autoplay: Bool,
+                               request: UUID, allowOtherVoices: Bool,
+                               preferExactFirst: Bool = true) async {
+        var candidates = playbackCandidates(preferred: preferred, options: options,
+                                            failedIDs: failedOptionIDs, allowOtherVoices: allowOtherVoices)
+        // Keep the user's explicit/history choice ahead of alternatives.
+        // On initial automatic selection, a direct URL needs no discovery;
+        // otherwise race the first available group instead of waiting serially.
+        if let first = candidates.first, preferExactFirst || first.engine == .directMedia {
+            candidates.removeFirst()
+            let resolved = await resolveCandidate(first, index: 0)
+            if await playResolved(resolved, option: first, preferred: preferred,
+                                  position: position, autoplay: autoplay, request: request) { return }
+        }
+        guard requestID == request, !Task.isCancelled else { return }
+        if preferExactFirst {
+            let same = candidates.filter { $0.voiceKey == preferred.voiceKey }
+            if await tryParallelCandidates(same, preferred: preferred, position: position,
+                                           autoplay: autoplay, request: request) { return }
+            candidates.removeAll { $0.voiceKey == preferred.voiceKey }
+        }
+        guard requestID == request, !Task.isCancelled else { return }
+        if await tryParallelCandidates(candidates, preferred: preferred, position: position,
+                                       autoplay: autoplay, request: request) { return }
         guard requestID == request, !Task.isCancelled else { return }
         player.pause()
         player.replaceCurrentItem(with: nil)
