@@ -84,6 +84,34 @@ struct CatalogMatchingTests {
         #expect(!report.contains("private-"))
     }
 
+    @Test func animeGoLoginFormUsesOnlyValidatedSameOriginEndpoint() throws {
+        let html = """
+        <form action="/login" method="POST">
+            <input name="_username" type="text">
+            <input name="_password" type="password">
+            <input value="test-csrf" type="hidden" name="_csrf_token">
+            <input name="_remember_me" type="checkbox">
+        </form>
+        """
+        let form = try AnimeGoLoginForm.parse(html)
+        let request = form.request(username: "test+mail@example.test", password: "p&=+ test")
+        #expect(request.url?.absoluteString == "https://animego.me/login")
+        #expect(request.httpMethod == "POST")
+        let body = try #require(request.httpBody.flatMap { String(data: $0, encoding: .utf8) })
+        #expect(body.contains("_username=test%2Bmail%40example.test"))
+        #expect(body.contains("_password=p%26%3D%2B%20test"))
+        #expect(body.contains("_csrf_token=test-csrf"))
+        #expect(body.contains("_remember_me=on"))
+        for action in ["https://example.test/login", "https://animego.me.evil.test/login", "http://animego.me/login", "/unrelated"] {
+            let modified = html.replacingOccurrences(of: "action=\"/login\"", with: "action=\"\(action)\"")
+            #expect(throws: (any Error).self) { try AnimeGoLoginForm.parse(modified) }
+        }
+        #expect(throws: (any Error).self) { try AnimeGoLoginForm.parse("<html><title>Access denied</title></html>") }
+        #expect(throws: (any Error).self) {
+            try AnimeGoLoginForm.parse(html.replacingOccurrences(of: "name=\"_csrf_token\"", with: "name=\"other\""))
+        }
+    }
+
     @Test func animeGoSearchPreservesStatusAndDoesNotRetryDenial() async throws {
         for status in [403, 429, 451, 500, 503] {
             var requests = 0
