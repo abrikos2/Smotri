@@ -470,6 +470,39 @@ struct CatalogMatchingTests {
         #expect(uniqueDubbingOptions(options, excluding: ["AniLiberty", "AniStar"]).map(\.label) == ["Другая студия · Плеер CVH"])
     }
 
+    @Test func skipButtonUsesValidEpisodeMarkersAndRemainingProgress() throws {
+        let opening = PlaybackSegment(start: 30, stop: 120)
+        let ending = PlaybackSegment(start: 1300, stop: 1390)
+        #expect(activePlaybackSkip(opening: opening, ending: ending, position: 29, duration: 1440) == nil)
+        let active = try #require(activePlaybackSkip(opening: opening, ending: ending, position: 75, duration: 1440))
+        #expect(active.label == "Пропустить опенинг")
+        #expect(active.remaining(at: 75) == 45)
+        #expect(active.fraction(at: 75) == 0.5)
+        #expect(activePlaybackSkip(opening: opening, ending: ending, position: 120, duration: 1440) == nil)
+        #expect(activePlaybackSkip(opening: opening, ending: ending, position: 1320, duration: 1440)?.label == "Пропустить эндинг")
+        #expect(activePlaybackSkip(opening: opening, ending: ending, position: 1320, duration: 1350) == nil)
+        #expect(activePlaybackSkip(opening: PlaybackSegment(start: -1, stop: 90), ending: nil, position: 2, duration: 1440) == nil)
+    }
+
+    @Test func automaticSkipCountsPlaybackTimeAndFiresOncePerSegment() throws {
+        let opening = ActivePlaybackSkip(label: "opening", start: 10, end: 100)
+        var timer = PlaybackSkipCountdown()
+        #expect(!timer.update(segment: opening, position: 10, advancing: true, delay: 3))
+        #expect(!timer.update(segment: opening, position: 11, advancing: true, delay: 3))
+        #expect(!timer.update(segment: opening, position: 11, advancing: false, delay: 3))
+        #expect(timer.elapsed == 1)
+        #expect(!timer.update(segment: opening, position: 12, advancing: true, delay: 3))
+        #expect(timer.update(segment: opening, position: 13, advancing: true, delay: 3))
+        #expect(!timer.update(segment: opening, position: 14, advancing: true, delay: 3))
+        #expect(!timer.update(segment: nil, position: 100, advancing: true, delay: 3))
+        #expect(timer.elapsed == 0)
+        #expect(timer.update(segment: opening, position: 10, advancing: true, delay: 0))
+        timer.reset()
+        #expect(!timer.update(segment: opening, position: 10, advancing: true, delay: 3))
+        #expect(!timer.update(segment: opening, position: 60, advancing: true, delay: 3))
+        #expect(timer.elapsed == 0)
+    }
+
     @Test func decodesOpeningAndEndingTimes() throws {
         let json = #"{"id":"episode-1","ordinal":1,"opening":{"start":10,"stop":90},"ending":{"start":1200,"stop":1290}}"#
         let episode = try JSONDecoder().decode(Episode.self, from: Data(json.utf8))
