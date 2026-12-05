@@ -10,6 +10,42 @@ struct CatalogMatchingTests {
                 poster: nil, description: nil, episodes: nil)
     }
 
+    @Test func animeGoSearchPreservesStatusAndDoesNotRetryDenial() async throws {
+        for status in [403, 429, 451, 500, 503] {
+            var requests = 0
+            do {
+                _ = try await AnimeGoSearch.search("Монолог фармацевта 3", fetch: { request in
+                    requests += 1
+                    let url = try #require(request.url)
+                    let response = try #require(HTTPURLResponse(url: url, statusCode: status,
+                                                                httpVersion: nil, headerFields: nil))
+                    return (Data(), response)
+                })
+                Issue.record("Expected HTTP failure")
+            } catch {
+                #expect((error as NSError).domain == "AnimeGo.SearchHTTP")
+                #expect((error as NSError).code == status)
+                #expect(CatalogNetwork.isExplicitDenial(error) == [403, 429, 451].contains(status))
+            }
+            #expect(requests == 1)
+        }
+    }
+
+    @Test func animeGoSearchDoesNotTreatChallengeAsEmptyResults() async throws {
+        do {
+            _ = try await AnimeGoSearch.search("Монолог фармацевта 3", fetch: { request in
+                let url = try #require(request.url)
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 200,
+                                                            httpVersion: nil, headerFields: nil))
+                return (Data("<html><title>Just a moment...</title></html>".utf8), response)
+            })
+            Issue.record("Expected challenge response error")
+        } catch {
+            #expect((error as NSError).domain == "AnimeGo.SearchAccessChallenge")
+            #expect(CatalogNetwork.isExplicitDenial(error))
+        }
+    }
+
     @Test func animeGoRefreshesRealCatalogPageOnceAfterServerError() async throws {
         let page = try #require(URL(string: "https://animego.me/anime/sample-42"))
         var requests: [URLRequest] = []
