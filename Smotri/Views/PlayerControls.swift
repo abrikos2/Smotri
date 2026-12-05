@@ -155,6 +155,88 @@ struct PlayerToolbar<Content: View>: View {
     }
 }
 
+/// Shared persisted settings for the unified native player.
+enum PlaybackSkipSettings {
+    static let automaticKey = "player.autoSkipSegments"
+    static let delayKey = "player.autoSkipDelay"
+    static let defaultDelay = 5.0
+}
+
+struct ActivePlaybackSkip: Equatable {
+    let label: String
+    let start: Double
+    let end: Double
+    func remaining(at position: Double) -> Double { max(0, end - position) }
+    func fraction(at position: Double) -> Double { min(1, max(0, remaining(at: position) / (end - start))) }
+}
+
+func activePlaybackSkip(opening: PlaybackSegment?, ending: PlaybackSegment?, position: Double, duration: Double) -> ActivePlaybackSkip? {
+    guard position.isFinite, duration.isFinite, duration > 0 else { return nil }
+    for (label, segment) in [("Пропустить опенинг", opening), ("Пропустить эндинг", ending)] {
+        guard let start = segment?.start, let stop = segment?.stop,
+              start.isFinite, stop.isFinite, start >= 0, stop > start,
+              stop <= duration + 1 else { continue }
+        let end = min(stop, duration)
+        if position >= start, position < end {
+            return ActivePlaybackSkip(label: label, start: start, end: end)
+        }
+    }
+    return nil
+}
+
+/// Accumulate only while playback advances, not on pause or buffering.
+struct PlaybackSkipCountdown {
+    private(set) var segment: ActivePlaybackSkip?
+    private(set) var elapsed: Double = 0
+    private var lastPosition: Double?
+    private var issued = false
+
+    mutating func reset() { self = Self() }
+
+    mutating func update(segment next: ActivePlaybackSkip?, position: Double,
+                         advancing: Bool, delay: Double) -> Bool {
+        guard let next else { reset(); return false }
+        if segment != next {
+            reset()
+            segment = next
+        }
+        let delta = lastPosition.map { position - $0 } ?? 0
+        lastPosition = position
+        if delta < -0.5 || delta > 3 { elapsed = 0; issued = false }
+        else if advancing, delta > 0 { elapsed += delta }
+        guard advancing, !issued, elapsed >= max(0, delay) else { return false }
+        issued = true
+        return true
+    }
+}
+
+struct PlaybackSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(PlaybackSkipSettings.automaticKey) private var automatic = false
+    @AppStorage(PlaybackSkipSettings.delayKey) private var delay = PlaybackSkipSettings.defaultDelay
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Настройки").font(.title2.bold())
+            Text("Воспроизведение").font(.headline)
+            Toggle("Автоматически пропускать опенинг и эндинг", isOn: $automatic)
+            HStack {
+                Text("Задержка автопропуска")
+                Spacer()
+                Stepper("\(Int(delay)) сек.", value: $delay, in: 0...30, step: 1)
+                    .fixedSize()
+            }.disabled(!automatic)
+            Text("Автопропуск срабатывает после указанного времени воспроизведения внутри фрагмента. При отключении кнопка показывает оставшееся время опенинга или эндинга.")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Автоматический пропуск доступен только при наличии таймкодов текущего источника. Для таймкодов другого источника доступен ручной пропуск.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(24)
+        .frame(width: 440)
+    }
+}
+
 /// One playback screen for native streams.
 struct UnifiedPlayerScreen<Toolbar: View>: View {
     let player: AVPlayer
@@ -162,6 +244,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var error: String? = nil
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
+    var skipTimingsVerified = true
     var episodes: [CatalogEpisode] = []
     var selectedEpisodeID: String? = nil
     var title: String = ""
@@ -190,6 +273,10 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var showsDiagnostics = false
     @State private var pipController: AVPictureInPictureController?
     @State private var pipPossible = false
+    @AppStorage(PlaybackSkipSettings.automaticKey) private var automaticSkip = false
+    @AppStorage(PlaybackSkipSettings.delayKey) private var skipDelay = PlaybackSkipSettings.defaultDelay
+    @State private var skipCountdown = PlaybackSkipCountdown()
+    @State private var skipItemID: ObjectIdentifier?
 
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
 
@@ -292,10 +379,6 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             Button { showsEpisodes.toggle(); revealToolbar() } label: {
                                 LibrixIcon(name: "playlist-play")
                             }.help("Эпизоды")
-                            if let skip = activeSkip {
-                                Button { seek(skip.end) } label: { Text(skip.label).font(.system(size: 12, weight: .bold)) }
-                                    .help("Пропустить фрагмент")
-                            }
                             Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -385,6 +468,13 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 .onHover { hoveringToolbar = $0; revealToolbar() }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            if let skip = activeSkip, !loading, player.currentItem != nil, error == nil, !showsEpisodes {
+                skipButton(skip)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, SmotriTheme.playerInset)
+                    .padding(.bottom, showToolbar ? 152 : 32)
+                    .animation(.easeInOut(duration: 0.18), value: showToolbar)
+            }
             if showsEpisodes {
                 ZStack(alignment: .leading) {
                     Color.black.opacity(0.46)
@@ -432,19 +522,65 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 duration = total.isFinite ? max(total, 0) : 0
                 if !editing { position = seconds.isFinite ? min(max(seconds, 0), max(duration, 1)) : 0 }
                 playing = player.rate != 0
+                updateAutomaticSkip()
                 pipPossible = pipController?.isPictureInPicturePossible == true || pipController?.isPictureInPictureActive == true
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
 
-    private var activeSkip: (label: String, end: Double)? {
-        for segment in [opening, ending] {
-            if let start = segment?.start, let end = segment?.stop, start.isFinite, end.isFinite, end > start, position >= start, position < end {
-                return ("+\(Int(min(end - position, 3600)))", end)
+    private var activeSkip: ActivePlaybackSkip? {
+        activePlaybackSkip(opening: opening, ending: ending, position: position, duration: duration)
+    }
+
+    private func skipButton(_ skip: ActivePlaybackSkip) -> some View {
+        let auto = automaticSkip && skipTimingsVerified
+        let delay = max(0, skipDelay)
+        let remaining = auto ? max(0, delay - skipCountdown.elapsed) : skip.remaining(at: position)
+        let fraction = auto ? (delay > 0 ? remaining / delay : 0) : skip.fraction(at: position)
+        return Button {
+            seek(skip.end)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "forward.end.fill")
+                Text(skip.label)
+                Text("\(Int(ceil(remaining))) с").monospacedDigit().foregroundStyle(.white.opacity(0.8))
             }
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Color.black.opacity(0.8)
+                        SmotriTheme.accent.opacity(0.55)
+                            .frame(width: proxy.size.width * min(1, max(0, fraction)))
+                            .animation(.linear(duration: 0.2), value: fraction)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.22)) }
         }
-        return nil
+        .buttonStyle(.plain)
+        .help(skipTimingsVerified ? skip.label : "Таймкод из объединённой серии; может отличаться для этой озвучки")
+    }
+
+    private func updateAutomaticSkip() {
+        let item = player.currentItem.map(ObjectIdentifier.init)
+        if item != skipItemID {
+            skipItemID = item
+            skipCountdown.reset()
+        }
+        guard automaticSkip, skipTimingsVerified, !loading, !editing, error == nil,
+              player.currentItem?.status == .readyToPlay else {
+            skipCountdown.reset()
+            return
+        }
+        let advancing = player.timeControlStatus == .playing
+        if skipCountdown.update(segment: activeSkip, position: position, advancing: advancing, delay: skipDelay),
+           let skip = activeSkip {
+            seek(skip.end)
+        }
     }
 
     private func clock(_ seconds: Double) -> String {
