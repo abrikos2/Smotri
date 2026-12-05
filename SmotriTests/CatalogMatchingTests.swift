@@ -948,6 +948,22 @@ struct PlaybackSessionTests {
         #expect(history.progress(for: 1)?.isCompleted("two") == true)
     }
 
+    @Test func relatedSeasonsExcludeAlreadyRepresentedReleasesWithoutLosingOtherSeasons() throws {
+        let releases = [
+            Release(id: 1, shikimori: .init(id: 101), name: .init(main: "Первый сезон", english: "First Season"), year: 2022, poster: nil, description: nil, episodes: nil),
+            Release(id: 2, shikimori: nil, name: .init(main: "Второй сезон", english: "Second Season"), year: 2024, poster: nil, description: nil, episodes: nil)
+        ]
+        let related: [ShikimoriRelated.Anime] = [
+            .init(id: 101, name: "First Season", russian: "Первый сезон"),
+            .init(id: 102, name: "Second Season", russian: "Второй сезон"),
+            .init(id: 103, name: "Third Season", russian: "Третий сезон"),
+            .init(id: 103, name: "Third Season", russian: "Третий сезон"),
+            .init(id: 104, name: "First Season", russian: "Первый сезон"),
+            .init(id: 105, name: "Current", russian: nil)
+        ]
+        #expect(unrepresentedRelatedSeasons(related, releases: releases, currentID: 105).map(\.id) == [103, 104])
+    }
+
     @Test func oldWatchProgressDecodesWithoutPerEpisodePositions() throws {
         let old = #"{"releaseID":1,"title":"Test","episodeID":"one","episodeNumber":1,"position":120,"duration":1200,"completedEpisodeIDs":[],"updatedAt":0}"#
         let progress = try JSONDecoder().decode(WatchProgress.self, from: Data(old.utf8))
