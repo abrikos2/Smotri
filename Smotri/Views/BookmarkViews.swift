@@ -11,11 +11,13 @@ import Observation
 final class PosterImageCache {
     static let shared = PosterImageCache()
     private let images = NSCache<NSURL, NSImage>()
-    private var pending: [URL: Task<NSImage?, Never>] = [:]
+    private var pending: [URL: Task<Void, Never>] = [:]
     private var failedUntil: [URL: Date] = [:]
     private let session: URLSession
+    private let fetch: (@MainActor (URL) async throws -> (Data, URLResponse))?
 
-    init() {
+    init(fetch: (@MainActor (URL) async throws -> (Data, URLResponse))? = nil) {
+        self.fetch = fetch
         images.countLimit = 256
         images.totalCostLimit = 128 * 1024 * 1024
         let config = URLSessionConfiguration.default
@@ -33,13 +35,18 @@ final class PosterImageCache {
     func load(_ url: URL) async -> NSImage? {
         if let image = image(for: url) { return image }
         guard !settled(url) else { return nil }
-        if let task = pending[url] { return await task.value }
-        let task = Task { @MainActor [self] () -> NSImage? in
+        if let task = pending[url] {
+            await task.value
+            return image(for: url)
+        }
+        let task = Task { @MainActor [self] in
             defer { pending[url] = nil }
             do {
                 guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
                       url.user == nil, url.password == nil else { throw URLError(.badURL) }
-                let (data, response) = try await session.data(from: url)
+                let (data, response): (Data, URLResponse)
+                if let fetch { (data, response) = try await fetch(url) }
+                else { (data, response) = try await session.data(from: url) }
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                       let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -48,17 +55,16 @@ final class PosterImageCache {
                         kCGImageSourceThumbnailMaxPixelSize: 1024,
                         kCGImageSourceShouldCacheImmediately: true
                       ] as CFDictionary) else { throw URLError(.cannotDecodeContentData) }
-                let image = NSImage(cgImage: bitmap, size: NSSize(width: bitmap.width, height: bitmap.height))
+                let image = NSImage(cgImage: bitmap, size: NSSize(width: CGFloat(bitmap.width), height: CGFloat(bitmap.height)))
                 images.setObject(image, forKey: url as NSURL, cost: bitmap.bytesPerRow * bitmap.height)
-                return image
             } catch {
                 failedUntil = failedUntil.filter { $0.value > Date() }
                 failedUntil[url] = Date().addingTimeInterval(30)
-                return nil
             }
         }
         pending[url] = task
-        return await task.value
+        await task.value
+        return image(for: url)
     }
 }
 
@@ -84,7 +90,7 @@ struct PosterGate<Content: View>: View {
 
     var body: some View {
         Group {
-            if keys.isEmpty || completed == keys {
+            if keys.isEmpty || completed == keys || keys.allSatisfy({ PosterImageCache.shared.settled($0) }) {
                 content().environment(\.preparedPosters, prepared)
             } else {
                 ProgressView("Загрузка изображений…")
