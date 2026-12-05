@@ -10,6 +10,30 @@ struct CatalogMatchingTests {
                 poster: nil, description: nil, episodes: nil)
     }
 
+    @Test func animeGoEpisodeParserKeepsNumberAndIdentifierOnSameElement() {
+        let html = """
+        <button data-episode='105' title="Episode > one" data-episode-number='1'>1</button>
+        <button data-episode-number="2" data-episode="106">2</button>
+        <button data-episode-number="3">3</button><button data-episode="999">other</button>
+        <button data-episode-number="4" data-episode="107">4</button>
+        <button data-episode-number="4" data-episode="108">conflict</button>
+        <!-- <button data-episode-number="5" data-episode="109">5</button> -->
+        """
+        #expect(AnimeGoAPI.parseEpisodeIDs(html) == [1: "105", 2: "106"])
+    }
+
+    @Test func animeGoVoiceParserHandlesQuotedGreaterThanAndApostrophe() throws {
+        let html = """
+        <button data-action="click->player#select" data-translation-title="Studio's Voice"
+            data-player='https://aniboom.one/example' data-provider-title='AniBoom'>Watch</button>
+        <!-- <button data-translation-title="Fake" data-player="https://aniboom.one/fake" data-provider-title="AniBoom"></button> -->
+        """
+        let voices = AnimeGoAPI.parseVoices(html)
+        #expect(voices.count == 1)
+        #expect(voices.first?.name == "Studio's Voice")
+        #expect(voices.first?.embedURL.path == "/example")
+    }
+
     @Test func animeGoSearchPreservesStatusAndDoesNotRetryDenial() async throws {
         for status in [403, 429, 451, 500, 503] {
             var requests = 0
