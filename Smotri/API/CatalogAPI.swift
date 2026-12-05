@@ -67,7 +67,7 @@ enum CatalogPlaybackAPI {
             if YummyVideo.isMedia(voice.embedURL) {
                 location = .direct(voice.embedURL)
             } else if voice.supportsNative {
-                location = .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL))
+                location = .deferred(PlaybackReference(resolver: .animeGo, url: voice.embedURL, catalogPage: pageURL))
             } else if normalizedPlayerName(voice.playerName) == "Kodik", KodikPlaybackAPI.supports(voice.embedURL),
                       let pageURL, isAnimeGoProviderPage(pageURL) {
                 location = .deferred(PlaybackReference(resolver: .kodik, url: voice.embedURL, catalogPage: pageURL))
@@ -109,7 +109,7 @@ enum CatalogPlaybackAPI {
             switch reference.resolver {
             case .animeGo:
                 let voice = AnimeGoVoice(name: option.label, embedURL: reference.url, source: option.source)
-                return .direct(try await AnimeGoAPI.stream(for: voice))
+                return .direct(try await AnimeGoAPI.stream(for: voice, catalogPage: reference.catalogPage))
             case .kodik:
                 return .direct(try await KodikPlaybackAPI.stream(for: reference))
             }
@@ -381,7 +381,7 @@ enum CatalogNetwork {
     static func isExplicitDenial(_ error: Error) -> Bool {
         let code = error as NSError
         if ["AniLiberty.RegionUnavailable", "AniLiberty.CopyrightUnavailable", "CVH.RegionUnavailable"].contains(code.domain) { return true }
-        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP", "CVH.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
+        return ["AniLiberty.HTTP", "CatalogNetwork.HTTP", "AnimeGo.HTTP", "AnimeGo.CatalogPageHTTP", "Kodik.HTTP", "CVH.HTTP", "AniBoom.HTTP"].contains(code.domain) && [401, 403, 429, 451].contains(code.code)
     }
 
     static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
