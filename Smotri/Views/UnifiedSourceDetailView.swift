@@ -1213,8 +1213,9 @@ private struct UnifiedPlaybackView: View {
     let onClose: () -> Void
     var body: some View {
         UnifiedPlayerScreen(player: session.player, loading: session.loading, error: session.playbackDiagnosticReport,
-                            opening: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.opening : nil,
-                            ending: session.selectedOption?.providerID == .aniLiberty ? session.selectedEpisode?.ending : nil,
+                            opening: session.selectedEpisode?.opening,
+                            ending: session.selectedEpisode?.ending,
+                            skipTimingsVerified: session.selectedOption?.providerID == .aniLiberty,
                             episodes: session.episodes, selectedEpisodeID: session.selectedEpisode?.id,
                             title: session.presentation.title,
                             posterURL: session.presentation.posterURL,
