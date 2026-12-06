@@ -4,6 +4,29 @@ import Testing
 
 @MainActor
 struct PosterCacheTests {
+    @Test func removesOnlyPostersUnusedForThirtyDays() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let oldURL = try #require(URL(string: "https://example.test/old.png"))
+        let newURL = try #require(URL(string: "https://example.test/new.png"))
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jAj0AAAAASUVORK5CYII="))
+        let cache = PosterCache(directory: directory) { url in
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (png, response)
+        }
+        #expect(await cache.data(for: PosterReference(url: oldURL, aniLibertyURL: oldURL, shikimoriID: 1)) == png)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let oldFile = try #require(files.first { $0.pathExtension == "img" })
+        let now = Date()
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-31 * 86_400)], ofItemAtPath: oldFile.path)
+        #expect(await cache.data(for: PosterReference(url: newURL, aniLibertyURL: newURL, shikimoriID: 2)) == png)
+        await cache.trimUnused(now: now)
+
+        #expect(!FileManager.default.fileExists(atPath: oldFile.path))
+        #expect(await cache.data(for: PosterReference(url: nil, shikimoriID: 1)) == nil)
+        #expect(await cache.data(for: PosterReference(url: nil, shikimoriID: 2)) == png)
+    }
+
     @Test func keepsAniLibertyPosterAcrossCacheInstancesAndClearsItOnRequest() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

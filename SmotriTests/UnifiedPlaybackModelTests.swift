@@ -5,6 +5,16 @@ import Testing
 
 @MainActor
 struct UnifiedPlaybackModelTests {
+    @Test func episodeAlertsDoNotRepeatAfterAnOlderProviderResponse() {
+        var saved = EpisodeAlerts.Snapshot(latest: 8, finished: false)
+        #expect(saved.record(.init(latest: 7, finished: true)) == nil)
+        #expect(!saved.finished)
+        #expect(saved.record(.init(latest: 8, finished: false)) == nil)
+        #expect(saved.record(.init(latest: 9, finished: false)) == 9)
+        #expect(saved.record(.init(latest: 9, finished: true)) == nil)
+        #expect(saved.finished)
+    }
+
     @Test func groupsStudioAcrossProvidersWithoutLosingQualityOrFallback() throws {
         let url = try #require(URL(string: "https://example.test/video.m3u8"))
         let options = [

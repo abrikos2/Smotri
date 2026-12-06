@@ -115,6 +115,10 @@ enum ShikimoriClient {
             guard let match = uniqueMatch(candidates, where: { $0.matches(title) }) else { return nil }
             id = match.id
         }
+        return try await schedule(id: id)
+    }
+
+    static func schedule(id: Int) async throws -> ReleaseSchedule {
         let data = try await request("/api/animes/\(id)")
         let schedule = try JSONDecoder().decode(ReleaseSchedule.self, from: data)
         guard schedule.id == id else { throw URLError(.badServerResponse) }

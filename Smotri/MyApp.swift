@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 
 @main struct SmotriApp: App {
+    @NSApplicationDelegateAdaptor(EpisodeNotificationDelegate.self) private var notifications
     init() {
         if let source = NSImage(named: "SmotriIcon") {
             let size = NSSize(width: 1024, height: 1024)

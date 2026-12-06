@@ -549,7 +549,11 @@ struct MediaQualityChoice: Identifiable, Equatable, Sendable {
 @Observable
 final class PlaybackSession {
     let source: CatalogPlaybackSource
-    let player = AVPlayer()
+    let player: AVPlayer = {
+        let player = AVPlayer()
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        return player
+    }()
     private let history: WatchHistory
     private let provider: any PlaybackProviding
     private var requestID = UUID()
@@ -1593,6 +1597,7 @@ struct UnifiedSourceDetailView: View {
     let onBack: () -> Void
     let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
+    let returnsToHistory: Bool
     private let scheduleID: Int?
     var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
@@ -1600,7 +1605,7 @@ struct UnifiedSourceDetailView: View {
     @State private var relatedError: String?
     @State private var confirmHistoryReset = false
 
-    init(source: CatalogPlaybackSource, autoStart: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
+    init(source: CatalogPlaybackSource, autoStart: Bool = false, returnsToHistory: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
          animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
          onBack: @escaping () -> Void) {
         _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty), autoStart: autoStart))
@@ -1608,6 +1613,7 @@ struct UnifiedSourceDetailView: View {
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
+        self.returnsToHistory = returnsToHistory
         scheduleID = source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID
         self.onBack = onBack
     }
@@ -1676,7 +1682,7 @@ struct UnifiedSourceDetailView: View {
         } message: {
             Text("Отметки и позиции всех серий этого тайтла в Smotri будут удалены. Озвучка, избранное и история на сервере не изменятся.")
         }
-        .background(EscapeKeyHandler(action: goBack))
+        .background(EscapeKeyHandler(action: escape))
         .background(BackSwipeHandler(enabled: true, action: goBack))
         .task {
             guard case .aniLiberty(let release) = session.source, onRelatedRelease != nil else { return }
@@ -1716,10 +1722,16 @@ struct UnifiedSourceDetailView: View {
         .onDisappear { session.stop() }
     }
 
-    private func goBack() {
+    private func escape() {
         if let window = NSApplication.shared.keyWindow, window.styleMask.contains(.fullScreen) {
             window.toggleFullScreen(nil)
-        } else if session.showingPlayer {
+        } else {
+            goBack()
+        }
+    }
+
+    private func goBack() {
+        if session.showingPlayer {
             closePlayback()
         } else {
             onBack()
@@ -1727,7 +1739,7 @@ struct UnifiedSourceDetailView: View {
     }
 
     private func closePlayback() {
-        let returnToOrigin = autoStart && session.episodes.isEmpty
+        let returnToOrigin = returnsToHistory || (autoStart && session.episodes.isEmpty)
         session.closePlayer()
         if returnToOrigin { onBack() }
     }

@@ -271,6 +271,9 @@ struct PlaybackSettingsSheet: View {
     @State private var clearedCache = false
     @State private var clearingCache = false
     @State private var cacheError = false
+    @AppStorage(EpisodeAlerts.preferenceKey) private var episodeNotifications = false
+    @State private var notificationStatus: String?
+    @State private var notifying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -312,10 +315,48 @@ struct PlaybackSettingsSheet: View {
             }
             Text("Smotri заново загрузит постеры, каталог и данные плееров. История, избранное и аккаунты сохранятся.")
                 .font(.caption).foregroundStyle(.secondary)
+            Text("Постеры удаляются автоматически, если приложение не открывало их 30 дней.")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            Text("Уведомления").font(.headline)
+            Toggle("Системные уведомления о новых сериях", isOn: Binding(
+                get: { episodeNotifications },
+                set: { enabled in
+                    if enabled {
+                        notificationAction {
+                            episodeNotifications = try await EpisodeAlerts.shared.requestAuthorization()
+                            if !episodeNotifications { notificationStatus = "Разрешите уведомления Smotri в настройках macOS." }
+                        }
+                    } else {
+                        episodeNotifications = false
+                    }
+                }
+            ))
+            Button("Отправить тестовое уведомление") {
+                notificationAction {
+                    try await EpisodeAlerts.shared.sendTest()
+                    notificationStatus = "Тестовое уведомление отправлено."
+                }
+            }
+            .disabled(notifying)
+            if let notificationStatus {
+                Text(notificationStatus).font(.caption).foregroundStyle(.secondary)
+            }
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
         .padding(24)
         .frame(width: 440)
+    }
+
+    private func notificationAction(_ action: @escaping () async throws -> Void) {
+        guard !notifying else { return }
+        notifying = true
+        notificationStatus = nil
+        Task {
+            defer { notifying = false }
+            do { try await action() }
+            catch { notificationStatus = "Не удалось показать уведомление. Проверьте разрешение Smotri в настройках macOS." }
+        }
     }
 }
 
@@ -369,6 +410,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @AppStorage(PlaybackSkipSettings.delayKey) private var skipDelay = PlaybackSkipSettings.defaultDelay
     @State private var skipCountdown = PlaybackSkipCountdown()
     @State private var skipItemID: ObjectIdentifier?
+    @State private var cancelledSkips: Set<String> = []
     @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
     @State private var endedItemID: ObjectIdentifier?
 
@@ -376,16 +418,18 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         let opening: PlaybackSegment?
         let ending: PlaybackSegment?
         let enabled: Bool
+        let timingsVerified: Bool
         let delay: Double
         let playbackUnavailable: Bool
     }
 
     private var automaticSkipContext: AutomaticSkipContext {
-        AutomaticSkipContext(opening: opening, ending: ending, enabled: automaticSkip,
+        AutomaticSkipContext(opening: opening, ending: ending, enabled: automaticSkip, timingsVerified: skipTimingsVerified,
                              delay: skipDelay, playbackUnavailable: loading || error != nil)
     }
 
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
+    private var selectedEpisodeNumber: Double? { index.map { episodes[$0].number } }
     private var controlsPinned: Bool {
         keepsToolbarVisible || showsEpisodes || speedMenu || showsDiagnostics || loading || error != nil || player.currentItem == nil
     }
@@ -596,7 +640,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 if !visible { hoveredRegions.removeAll() }
             }
             if let skip = activeSkip, !loading, player.currentItem != nil, error == nil, !showsEpisodes {
-                skipButton(skip)
+                skipControls(skip)
                     .padding(.trailing, SmotriTheme.playerInset)
                     .padding(.bottom, controlsVisible ? 180 : 32)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -636,6 +680,10 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         .onKeyPress(.rightArrow) { seekBy(5) }
         .onKeyPress("f") { toggleFullscreen(); return .handled }
         .onChange(of: controlsPinned) { _, _ in revealToolbar() }
+        .onChange(of: selectedEpisodeNumber) { _, _ in
+            cancelledSkips.removeAll()
+            skipCountdown.reset()
+        }
         .onReceive(player.publisher(for: \.rate).receive(on: RunLoop.main)) { _ in updatePlaying() }
         .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { _ in updatePlaying() }
         .onAppear {
@@ -686,14 +734,51 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
+        .task {
+            var otherAudio: ForegroundAudioMonitor?
+            while !Task.isCancelled {
+                if player.timeControlStatus == .paused {
+                    otherAudio = nil
+                } else if let monitor = otherAudio {
+                    if monitor.startedPlaying() { player.pause() }
+                } else {
+                    otherAudio = ForegroundAudioMonitor()
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
     }
 
     private var activeSkip: ActivePlaybackSkip? {
         activePlaybackSkip(opening: opening, ending: ending, position: position, duration: duration)
     }
 
+    private func automaticSkipEnabled(for skip: ActivePlaybackSkip) -> Bool {
+        automaticSkip && skipTimingsVerified && !cancelledSkips.contains(skip.label)
+    }
+
+    private func skipControls(_ skip: ActivePlaybackSkip) -> some View {
+        HStack(spacing: 6) {
+            skipButton(skip)
+            if automaticSkipEnabled(for: skip) {
+                Button {
+                    cancelledSkips.insert(skip.label)
+                    skipCountdown.reset()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 34, height: 34)
+                        .background(.black.opacity(0.5), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Отменить этот автопропуск")
+                .help("Отменить этот автопропуск")
+            }
+        }
+    }
+
     private func skipButton(_ skip: ActivePlaybackSkip) -> some View {
-        let auto = automaticSkip
+        let auto = automaticSkipEnabled(for: skip)
         let delay = max(0, skipDelay)
         let remaining = auto ? max(0, delay - skipCountdown.elapsed) : skip.remaining(at: position)
         let fraction = auto ? (delay > 0 ? remaining / delay : 0) : skip.fraction(at: position)
@@ -726,14 +811,13 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             skipItemID = item
             skipCountdown.reset()
         }
-        guard automaticSkip, !loading, !editing, pendingSeek == nil, error == nil,
+        guard let skip = activeSkip, automaticSkipEnabled(for: skip), !loading, !editing, pendingSeek == nil, error == nil,
               player.currentItem?.status == .readyToPlay else {
             skipCountdown.reset()
             return
         }
         let advancing = player.timeControlStatus == .playing
-        if skipCountdown.update(segment: activeSkip, position: position, advancing: advancing, delay: skipDelay),
-           let skip = activeSkip {
+        if skipCountdown.update(segment: skip, position: position, advancing: advancing, delay: skipDelay) {
             seek(skip.end, exact: true)
         }
     }

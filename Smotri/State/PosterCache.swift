@@ -38,6 +38,7 @@ actor PosterCache {
     private var inFlight: [URL: Task<Data?, Never>] = [:]
     private var generation = 0
     private let maxImageBytes = 8 * 1024 * 1024
+    private let maxIdleAge: TimeInterval = 30 * 24 * 60 * 60
     private var indexURL: URL { directory.appending(path: "index.json") }
 
     init(directory: URL, fetch: @escaping @Sendable (URL) async throws -> (Data, URLResponse) = { url in
@@ -99,7 +100,7 @@ actor PosterCache {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: directory.appending(path: file), options: .atomic)
-            trim()
+            trimUnused()
         } catch {
             // A cache write failure must not prevent the image from being displayed.
         }
@@ -116,8 +117,11 @@ actor PosterCache {
 
     private func cachedFile(_ name: String) -> Data? {
         let url = directory.appending(path: name)
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        let now = Date()
+        guard let lastUse = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+              lastUse > now.addingTimeInterval(-maxIdleAge),
+              let data = try? Data(contentsOf: url) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
         return data
     }
 
@@ -143,7 +147,7 @@ actor PosterCache {
         try? data.write(to: indexURL, options: .atomic)
     }
 
-    private func trim() {
+    func trimUnused(now: Date = Date()) {
         let fields: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(at: directory,
             includingPropertiesForKeys: Array(fields), options: [.skipsHiddenFiles]) else { return }
@@ -152,9 +156,10 @@ actor PosterCache {
         }.sorted { $0.2 > $1.2 }
         var bytes = 0
         var removed = Set<String>()
+        let cutoff = now.addingTimeInterval(-maxIdleAge)
         for (index, file) in files.enumerated() {
             bytes += file.1
-            if index >= 400 || bytes > 96 * 1024 * 1024 {
+            if file.2 <= cutoff || index >= 400 || bytes > 96 * 1024 * 1024 {
                 if (try? FileManager.default.removeItem(at: file.0)) != nil {
                     removed.insert(file.0.lastPathComponent)
                 }

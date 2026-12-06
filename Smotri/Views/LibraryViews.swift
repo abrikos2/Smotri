@@ -231,16 +231,19 @@ struct HistoryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            CachedPoster(poster: poster) { image in
-                image.resizable().scaledToFill()
-            } placeholder: {
-                Rectangle().fill(.white.opacity(0.08))
-                    .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
-            }
-            .frame(height: 200)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Rectangle()
+                .fill(.clear)
+                .frame(height: 200)
+                .overlay {
+                    CachedPoster(poster: poster) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Rectangle().fill(.white.opacity(0.08))
+                            .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
             Text(item.title).font(.headline).lineLimit(2, reservesSpace: true)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             Text("\(episodeDisplayTitle(item.episodeNumber)) · просмотрено \(item.completedEpisodeIDs.count)")
@@ -264,6 +267,7 @@ struct BookmarksPage: View {
     @State private var sortByTitle = false
     @State private var hideWatched = false
     @State private var refreshing = false
+    @State private var alerts = EpisodeAlerts.shared
 
     private var entries: [BookmarkTitle] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -381,7 +385,7 @@ struct BookmarksPage: View {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
                         ForEach(entries) { item in
                             Button { open(item) } label: {
-                                FavoritePosterCard(item: item)
+                                FavoritePosterCard(item: item, newEpisode: alerts.unread.first { $0.id == item.id }?.episode)
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -419,12 +423,14 @@ struct BookmarksPage: View {
         defer { refreshing = false }
         await store.importYummyLists()
         await store.importAniLibertyFavorites(account: account)
+        await alerts.check(store.items)
     }
 }
 
 /// Poster-only grid, with the title revealed on hover as in FavoritesRelease.vue.
 private struct FavoritePosterCard: View {
     let item: BookmarkTitle
+    let newEpisode: Double?
     @State private var hovering = false
 
     private var poster: PosterReference {
@@ -467,6 +473,17 @@ private struct FavoritePosterCard: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(Color(white: 0.12).opacity(0.94))
                     .transition(.opacity)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let newEpisode {
+                    Text("Новая серия")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(SmotriTheme.accent, in: Capsule())
+                        .padding(6)
+                        .accessibilityLabel("Новая серия. " + episodeDisplayTitle(newEpisode))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 4))

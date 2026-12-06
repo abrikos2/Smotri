@@ -42,6 +42,8 @@ struct AniLibertyView: View {
     @State private var account = AniLibertyAccount.shared
     @State private var animeGoAccount = AnimeGoAccount.shared
     @State private var sourceAccountSheet: SourceAccountSheet?
+    @State private var alerts = EpisodeAlerts.shared
+    @State private var showingAlerts = false
     @State private var animeGoError = false
     @State private var history = WatchHistory.shared
     @State private var historyError: String?
@@ -66,7 +68,7 @@ struct AniLibertyView: View {
 
     var body: some View {
         if case let .yummy(title, parent) = route {
-            UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, onRelatedYummy: { next in
+            UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, returnsToHistory: autoStart && page == .history, onRelatedYummy: { next in
                 autoStart = false
                 route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
             }, animeGo: uniqueMatch(animeGo, where: { matchesExternalTitles($0, title) }),
@@ -74,7 +76,7 @@ struct AniLibertyView: View {
                onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
             .id("yummy:\(title.id)")
         } else if case let .animeGo(title) = route {
-            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart,
+            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart, returnsToHistory: autoStart && page == .history,
                                     yummy: uniqueMatch(yummyItems, where: { matchesExternalTitles(title, $0) }),
                                     liberty: uniqueMatch(nativeSearchItems, where: { matches($0, title) }),
                                     onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
@@ -83,6 +85,7 @@ struct AniLibertyView: View {
             ReleaseDetailView(release: selected, animeGo: uniqueMatch(animeGo, where: { matches(selected, $0) }),
                               yummyTitle: uniqueMatch(yummyItems, where: { matchesYummy(selected, $0) }),
                               autoStart: autoStart,
+                              returnsToHistory: autoStart && page == .history,
                               onLibraryPage: navigateFromPlayer,
                               onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
                 autoStart = false
@@ -101,6 +104,14 @@ struct AniLibertyView: View {
                                 else { Task { await load() } }
                             } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
+                            Button { showingAlerts.toggle() } label: {
+                                Image(systemName: alerts.unread.isEmpty ? "bell" : "bell.badge.fill")
+                                    .foregroundStyle(.white)
+                            }
+                            .accessibilityLabel("Уведомления о новых сериях")
+                            .accessibilityValue(String(alerts.unread.count))
+                            .help("Уведомления о новых сериях")
+                            .popover(isPresented: $showingAlerts) { episodeAlertsPopover }
                             Menu {
                                 Button("AniLiberty") { sourceAccountSheet = .aniLiberty }
                                 Button("AnimeGO") { sourceAccountSheet = .animeGo }
@@ -109,8 +120,10 @@ struct AniLibertyView: View {
                                 Button { sourceAccountSheet = .playbackSettings } label: {
                                     Label("Настройки", systemImage: "gearshape")
                                 }
-                            } label: { LibrixIcon(name: "account", size: 24).foregroundStyle(.white) }
+                            } label: { LibrixIcon(name: "account", size: 24).opacity(0) }
                             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .overlay { LibrixIcon(name: "account", size: 24).foregroundStyle(.white).allowsHitTesting(false) }
+                            .accessibilityLabel("Аккаунты и настройки источников")
                             .help("Аккаунты и настройки источников")
                         }
                         .font(.system(size: 20))
@@ -173,6 +186,47 @@ struct AniLibertyView: View {
                 await history.syncFromAniLiberty()
             }
         }
+    }
+
+    private var episodeAlertsPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Новые серии").font(.headline)
+            if alerts.unread.isEmpty {
+                Text("Нет новых серий в избранном").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(alerts.unread) { alert in
+                            Button {
+                                guard let bookmark = BookmarkStore.shared.items.first(where: { $0.id == alert.id }) else { return }
+                                showingAlerts = false
+                                Task { await openBookmark(bookmark) }
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(alert.title).fontWeight(.semibold)
+                                    Text(episodeDisplayTitle(alert.episode)).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 240)
+            }
+            Divider()
+            HStack {
+                Button("Проверить") { Task { await alerts.check(BookmarkStore.shared.items) } }
+                    .disabled(alerts.checking)
+                Spacer()
+                Button("Настройки") {
+                    showingAlerts = false
+                    sourceAccountSheet = .playbackSettings
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 310)
     }
 
     private func clearCache() async throws {
@@ -355,6 +409,7 @@ struct AniLibertyView: View {
             default:
                 throw URLError(.resourceUnavailable)
             }
+            alerts.markRead(item.id)
             historyError = nil
         } catch {
             historyError = "Не удалось открыть тайтл: \(error.localizedDescription)"

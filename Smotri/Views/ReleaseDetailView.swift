@@ -125,16 +125,18 @@ struct ReleaseDetailView: View {
     let onYummy: (YummyTitle) -> Void
     let onBack: () -> Void
     let autoStart: Bool
+    let returnsToHistory: Bool
     let onLibraryPage: ((LibraryPage) -> Void)?
     @State private var current: Release
     @State private var seasonStack: [Release] = []
 
     init(release: Release, animeGo: AnimeGoTitle?, yummyTitle: YummyTitle?,
-         autoStart: Bool = false, onLibraryPage: ((LibraryPage) -> Void)? = nil, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
+         autoStart: Bool = false, returnsToHistory: Bool = false, onLibraryPage: ((LibraryPage) -> Void)? = nil, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
         self.release = release
         self.animeGo = animeGo
         self.yummyTitle = yummyTitle
         self.autoStart = autoStart
+        self.returnsToHistory = returnsToHistory
         self.onLibraryPage = onLibraryPage
         self.onYummy = onYummy
         self.onBack = onBack
@@ -144,6 +146,7 @@ struct ReleaseDetailView: View {
     var body: some View {
         UnifiedSourceDetailView(source: .aniLiberty(current),
                                 autoStart: autoStart && seasonStack.isEmpty,
+                                returnsToHistory: returnsToHistory && seasonStack.isEmpty,
                                 onRelatedYummy: onYummy,
                                 animeGo: current.id == release.id ? animeGo : nil,
                                 yummy: current.id == release.id ? yummyTitle : nil,
