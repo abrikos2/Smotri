@@ -1755,14 +1755,15 @@ private struct RelatedReleaseCards: View {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(releases) { item in
                             Button { onRelatedRelease?(item) } label: {
-                                card(title: item.name.main, poster: item.posterURL, loading: false)
+                                card(title: item.name.main, poster: PosterReference(CatalogTitleMetadata(item)), loading: false)
                             }.buttonStyle(.plain)
                         }
                         ForEach(fallbackSeasons, id: \.id) { item in
                             Button {
                                 openTask = Task { await open(item) }
                             } label: {
-                                card(title: item.title, poster: item.posterURL, loading: loadingID == item.id)
+                                card(title: item.title, poster: PosterReference(url: item.posterURL, shikimoriID: item.id),
+                                     loading: loadingID == item.id)
                             }
                             .buttonStyle(.plain)
                             .disabled(loadingID != nil)
@@ -1788,9 +1789,9 @@ private struct RelatedReleaseCards: View {
         .onDisappear { openTask?.cancel() }
     }
 
-    private func card(title: String, poster: URL?, loading: Bool) -> some View {
+    private func card(title: String, poster: PosterReference, loading: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            AsyncImage(url: poster) { image in
+            CachedPoster(poster: poster) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Rectangle().fill(.white.opacity(0.08))
@@ -1850,7 +1851,7 @@ private struct UnifiedPlaybackView: View {
                             upcomingEpisodes: session.upcomingEpisodes,
                             completedEpisodeIDs: session.completedEpisodeIDs, episodeProgress: session.episodeProgress,
                             title: session.presentation.title,
-                            posterURL: session.presentation.posterURL,
+                            poster: session.presentation.poster,
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
                             onRetry: { Task { await session.retryUnavailable() } },

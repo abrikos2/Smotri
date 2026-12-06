@@ -47,7 +47,7 @@ struct FeaturedReleaseView: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(releases) { release in
-                            AsyncImage(url: release.posterURL) { image in
+                            CachedPoster(poster: PosterReference(CatalogTitleMetadata(release))) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: {
                                 Rectangle().fill(SmotriTheme.surface)
@@ -201,7 +201,7 @@ struct HistoryPage: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .top)], spacing: 22) {
                         ForEach(WatchHistoryTitle.group(history.entries)) { item in
                             Button { open(item) } label: {
-                                HistoryCard(item: item.latest)
+                                HistoryCard(title: item)
                             }
                             .buttonStyle(.plain)
                         }
@@ -216,13 +216,22 @@ struct HistoryPage: View {
 }
 
 struct HistoryCard: View {
-    let item: WatchProgress
+    let title: WatchHistoryTitle
+    private var item: WatchProgress { title.latest }
+
+    private var poster: PosterReference {
+        func url(_ item: WatchProgress) -> URL? {
+            item.poster.flatMap { URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL }
+        }
+        let aniLiberty = title.records.first { $0.releaseID > 0 && $0.poster != nil }
+        return PosterReference(url: url(item), aniLibertyURL: aniLiberty.flatMap(url), title: item.title,
+                               year: item.titleYear ?? aniLiberty?.titleYear,
+                               shikimoriID: item.shikimoriID ?? aniLiberty?.shikimoriID)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            AsyncImage(url: item.poster.flatMap {
-                URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
-            }) { image in
+            CachedPoster(poster: poster) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Rectangle().fill(.white.opacity(0.08))
@@ -418,12 +427,18 @@ private struct FavoritePosterCard: View {
     let item: BookmarkTitle
     @State private var hovering = false
 
+    private var poster: PosterReference {
+        let url = item.poster.flatMap(URL.init(string:))
+        let shikimoriID = item.id.hasPrefix("shiki:") ? Int(item.id.dropFirst("shiki:".count)) : nil
+        return PosterReference(url: url, aniLibertyURL: item.source == "AniLiberty" ? url : nil, shikimoriID: shikimoriID)
+    }
+
     var body: some View {
         Color(white: 0.20)
             .aspectRatio(0.7, contentMode: .fit)
             .overlay {
                 GeometryReader { geometry in
-                    AsyncImage(url: item.poster.flatMap(URL.init(string:))) { image in
+                    CachedPoster(poster: poster) { image in
                         image.resizable().scaledToFill()
                     } placeholder: {
                         Color(white: 0.20)
@@ -490,7 +505,7 @@ struct FavoritesView: View {
                         ForEach(items) { item in
                             Button { open(item) } label: {
                                 VStack(alignment: .leading) {
-                                    AsyncImage(url: item.posterURL) { image in
+                                    CachedPoster(poster: PosterReference(CatalogTitleMetadata(item))) { image in
                                         image.resizable().scaledToFill()
                                     } placeholder: {
                                         Rectangle().fill(.white.opacity(0.08))

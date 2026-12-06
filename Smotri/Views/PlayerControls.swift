@@ -263,12 +263,14 @@ struct PlaybackSkipCountdown {
 }
 
 struct PlaybackSettingsSheet: View {
-    let onClearCache: () -> Void
+    let onClearCache: () async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automatic = false
     @AppStorage(PlaybackSkipSettings.delayKey) private var delay = PlaybackSkipSettings.defaultDelay
     @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
     @State private var clearedCache = false
+    @State private var clearingCache = false
+    @State private var cacheError = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -289,14 +291,26 @@ struct PlaybackSettingsSheet: View {
             Divider()
             HStack {
                 Button("Сбросить кэш") {
-                    onClearCache()
-                    clearedCache = true
+                    clearingCache = true
+                    clearedCache = false
+                    cacheError = false
+                    Task {
+                        defer { clearingCache = false }
+                        do {
+                            try await onClearCache()
+                            clearedCache = true
+                        } catch { cacheError = true }
+                    }
                 }
+                .disabled(clearingCache)
                 if clearedCache {
                     Label("Кэш сброшен", systemImage: "checkmark").foregroundStyle(.secondary)
                 }
             }
-            Text("При следующем открытии Smotri заново загрузит данные каталога и плееров. История, избранное и аккаунты сохранятся.")
+            if cacheError {
+                Text("Не удалось сбросить кэш. Попробуйте ещё раз.").font(.caption).foregroundStyle(.orange)
+            }
+            Text("Smotri заново загрузит постеры, каталог и данные плееров. История, избранное и аккаунты сохранятся.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
         }
@@ -320,7 +334,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var completedEpisodeIDs: Set<String> = []
     var episodeProgress: [String: Double] = [:]
     var title: String = ""
-    var posterURL: URL? = nil
+    var poster = PosterReference(url: nil)
     var notice: String? = nil
     var errorSummary: String? = nil
     var onRetry: (() -> Void)? = nil
@@ -469,7 +483,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             }.help("К списку релизов")
                         }
                         Button(action: onBack) {
-                            AsyncImage(url: posterURL) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
+                            CachedPoster(poster: poster) { image in image.resizable().scaledToFill() } placeholder: { Image(systemName: "chevron.left") }
                                 .frame(width: 24, height: 24).clipShape(Circle())
                         }.help("К релизу")
                         if let onLibraryPage {

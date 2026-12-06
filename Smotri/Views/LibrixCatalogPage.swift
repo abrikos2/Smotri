@@ -70,7 +70,7 @@ struct LibrixCatalogPage: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(state.items) { release in
                             CatalogTitleRow(title: release.name.main, subtitle: release.name.english, year: release.year,
-                                            posterURL: release.posterURL, description: release.description, sources: "AniLiberty",
+                                            poster: PosterReference(CatalogTitleMetadata(release)), description: release.description, sources: "AniLiberty",
                                             genres: release.genreNames, type: release.type?.description ?? release.type?.value,
                                             bookmark: BookmarkTitle(id: release.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(release.id)",
                                                                     source: "AniLiberty", sourceID: String(release.id), title: release.name.main,

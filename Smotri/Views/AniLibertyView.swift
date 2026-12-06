@@ -150,6 +150,7 @@ struct AniLibertyView: View {
                 }
             }
             .background(SmotriTheme.background)
+            .environment(\.posterCacheRevision, cacheRevision)
             .background(BackSwipeHandler(enabled: page != .releases && !pageStack.isEmpty && !searchFocused) {
                 if let previous = pageStack.popLast() { page = previous }
             })
@@ -174,7 +175,8 @@ struct AniLibertyView: View {
         }
     }
 
-    private func clearCache() {
+    private func clearCache() async throws {
+        try await PosterCache.shared.clear()
         CatalogPlaybackProvider.clearCache()
         AnimeGoSearch.clearDescriptionCache()
         AnimeGoAccount.shared.clearResponseCache()
@@ -274,7 +276,8 @@ struct AniLibertyView: View {
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
                         HStack(spacing: 16) {
-                            AsyncImage(url: result.primary.presentation.posterURL) { image in
+                            CachedPoster(poster: PosterReference(result.primary.metadata,
+                                preferredAniLibertyURL: result.members.first { $0.provider == .aniLiberty }?.metadata.posterURL)) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Circle().fill(Color(white: 0.25)) }
                             .frame(width: 40, height: 40).clipShape(Circle())
