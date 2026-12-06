@@ -47,7 +47,7 @@ struct UniversalTitleHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .center, spacing: 32) {
-                AsyncImage(url: content.posterURL) { image in
+                CachedPoster(poster: content.poster) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Rectangle().fill(SmotriTheme.surface)
@@ -96,7 +96,7 @@ struct CatalogTitleRow: View {
     let title: String
     let subtitle: String?
     let year: Int?
-    let posterURL: URL?
+    let poster: PosterReference
     let description: String?
     let sources: String
     var genres: [String] = []
@@ -105,7 +105,7 @@ struct CatalogTitleRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            AsyncImage(url: posterURL) { image in
+            CachedPoster(poster: poster) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Rectangle().fill(.white.opacity(0.08))

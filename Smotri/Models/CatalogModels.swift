@@ -346,14 +346,15 @@ struct TitlePresentation {
     let title: String
     let subtitle: String?
     let year: Int?
-    let posterURL: URL?
+    let poster: PosterReference
+    var posterURL: URL? { poster.url }
     let description: String?
 
     init(_ metadata: CatalogTitleMetadata, descriptionOverride: String? = nil) {
         title = metadata.title
         subtitle = metadata.originalTitle
         year = metadata.year
-        posterURL = metadata.posterURL
+        poster = PosterReference(metadata)
         description = descriptionOverride ?? metadata.description
     }
     init(_ release: Release) { self.init(CatalogTitleMetadata(release)) }
@@ -573,6 +574,29 @@ struct PlaybackVoiceGroup: Identifiable {
         }
         return order.compactMap { chosen[$0] }
     }
+}
+
+func nativePlayerMenuGroups(for groups: [PlaybackVoiceGroup], selected: PlaybackVoiceGroup,
+                            failedIDs: Set<String>, verifiedIDs: Set<String>) -> [PlaybackVoiceGroup] {
+    func nativeOptions(_ group: PlaybackVoiceGroup) -> [PlaybackOption] {
+        group.sourceMenuOptions(failedIDs: failedIDs, verifiedIDs: verifiedIDs).filter(\.isNative)
+    }
+    func playerKey(_ option: PlaybackOption) -> String {
+        option.providerID.rawValue + "|" + matchKey(option.playerName)
+    }
+    let current = nativeOptions(selected)
+    var listed = Set(current.filter { !failedIDs.contains($0.id) }.map(playerKey))
+    var result = [PlaybackVoiceGroup(id: selected.id, name: selected.name, variants: current)]
+    for group in groups where group.id != selected.id {
+        let alternatives = nativeOptions(group).filter {
+            !failedIDs.contains($0.id) && !listed.contains(playerKey($0))
+        }
+        if !alternatives.isEmpty {
+            result.append(PlaybackVoiceGroup(id: group.id, name: group.name, variants: alternatives))
+            listed.formUnion(alternatives.map(playerKey))
+        }
+    }
+    return result
 }
 
 func orderedPlaybackOptions(_ options: [PlaybackOption]) -> [PlaybackOption] {

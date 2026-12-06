@@ -15,6 +15,18 @@ final class CatalogBrowserState {
     var filterError: String?
     var generation = UUID()
     var loadedKey: CatalogTaskKey?
+
+    func clearCache() {
+        generation = UUID()
+        loadedKey = nil
+        items = []
+        genres = []
+        currentPage = 0
+        totalPages = 1
+        loading = false
+        error = nil
+        filterError = nil
+    }
 }
 
 struct LibrixCatalogPage: View {
@@ -58,7 +70,7 @@ struct LibrixCatalogPage: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(state.items) { release in
                             CatalogTitleRow(title: release.name.main, subtitle: release.name.english, year: release.year,
-                                            posterURL: release.posterURL, description: release.description, sources: "AniLiberty",
+                                            poster: PosterReference(CatalogTitleMetadata(release)), description: release.description, sources: "AniLiberty",
                                             genres: release.genreNames, type: release.type?.description ?? release.type?.value,
                                             bookmark: BookmarkTitle(id: release.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(release.id)",
                                                                     source: "AniLiberty", sourceID: String(release.id), title: release.name.main,
@@ -95,9 +107,13 @@ struct LibrixCatalogPage: View {
                     proxy.scrollTo(restore, anchor: .center)
                 }
             }
-            .task {
+            .task(id: reload) {
                 guard state.genres.isEmpty else { return }
-                do { state.genres = try await AniAPI.fetch("/anime/genres") }
+                do {
+                    let genres: [Release.Genre] = try await AniAPI.fetch("/anime/genres")
+                    try Task.checkCancellation()
+                    state.genres = genres
+                }
                 catch { if !Task.isCancelled { state.filterError = "Не удалось получить справочник жанров." } }
             }
         }

@@ -159,6 +159,8 @@ final class WatchHistory {
     func save(_ progress: WatchProgress) {
         var merged = progress
         let previous = self.progress(for: progress.releaseID)
+        merged.titleYear = progress.titleYear ?? previous?.titleYear
+        merged.shikimoriID = progress.shikimoriID ?? previous?.shikimoriID
         var positions = previous?.episodePositions ?? [:]
         if let previous {
             positions[previous.episodeID] = previous.position(for: previous.episodeID)

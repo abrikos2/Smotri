@@ -45,6 +45,7 @@ struct AniLibertyView: View {
     @State private var animeGoError = false
     @State private var history = WatchHistory.shared
     @State private var historyError: String?
+    @State private var historyOpenRequest = UUID()
     @State private var search = ""
     @FocusState private var searchFocused: Bool
     @State private var searchResults: [GroupedSearchSuggestion] = []
@@ -52,6 +53,8 @@ struct AniLibertyView: View {
     @State private var searching = false
     @State private var searchWarnings: [String] = []
     @State private var catalogReload = 0
+    @State private var cacheRevision = 0
+    @State private var releaseRequest = UUID()
     @State private var catalogState = CatalogBrowserState()
     @State private var pageStack: [LibraryPage] = []
     @State private var selectedCatalogID: Int?
@@ -147,10 +150,13 @@ struct AniLibertyView: View {
                 }
             }
             .background(SmotriTheme.background)
+            .environment(\.posterCacheRevision, cacheRevision)
             .background(BackSwipeHandler(enabled: page != .releases && !pageStack.isEmpty && !searchFocused) {
                 if let previous = pageStack.popLast() { page = previous }
             })
-            .task(id: search + "\u{0}" + String(animeGoAccount.revision)) { await updateSearch() }
+            .task(id: search + "\u{0}" + String(animeGoAccount.revision) + ":" + String(cacheRevision)) {
+                await updateSearch()
+            }
             .sheet(item: $sourceAccountSheet) { source in
                 switch source {
                 case .aniLiberty:
@@ -160,13 +166,33 @@ struct AniLibertyView: View {
                 case .yummyAnime:
                     YummySettingsView(service: yummy)
                 case .playbackSettings:
-                    PlaybackSettingsSheet()
+                    PlaybackSettingsSheet(onClearCache: clearCache)
                 }
             }
             .task(id: account.token) {
                 await history.syncFromAniLiberty()
             }
         }
+    }
+
+    private func clearCache() async throws {
+        try await PosterCache.shared.clear()
+        CatalogPlaybackProvider.clearCache()
+        AnimeGoSearch.clearDescriptionCache()
+        AnimeGoAccount.shared.clearResponseCache()
+        URLCache.shared.removeAllCachedResponses()
+        catalogState.clearCache()
+        catalogReload += 1
+        cacheRevision += 1
+        releaseRequest = UUID()
+        releases = []
+        loading = false
+        error = nil
+        searchResults = []
+        searchWarnings = []
+        nativeSearchItems = []
+        animeGo = []
+        yummyItems = []
     }
 
     private func navigateFromPlayer(_ destination: LibraryPage) {
@@ -210,7 +236,7 @@ struct AniLibertyView: View {
         }
         .scrollIndicators(.hidden)
         .background(SmotriTheme.background)
-        .task(id: yummy.revision) { await load() }
+        .task(id: [yummy.revision, cacheRevision]) { await load() }
     }
 
     private var searchField: some View {
@@ -250,7 +276,8 @@ struct AniLibertyView: View {
                 ForEach(searchResults) { result in
                     Button { openSuggestion(result) } label: {
                         HStack(spacing: 16) {
-                            AsyncImage(url: result.primary.presentation.posterURL) { image in
+                            CachedPoster(poster: PosterReference(result.primary.metadata,
+                                preferredAniLibertyURL: result.members.first { $0.provider == .aniLiberty }?.metadata.posterURL)) { image in
                                 image.resizable().scaledToFill()
                             } placeholder: { Circle().fill(Color(white: 0.25)) }
                             .frame(width: 40, height: 40).clipShape(Circle())
@@ -334,47 +361,58 @@ struct AniLibertyView: View {
         }
     }
 
-    private func openHistory(_ item: WatchProgress) async {
-        do {
-            if item.source == "YummyAnime", let sourceID = item.sourceID {
-                let titles = try await yummy.search(item.title)
-                guard let match = titles.first(where: { String($0.id) == sourceID }) else {
-                    throw URLError(.resourceUnavailable)
-                }
+    private func openHistory(_ title: WatchHistoryTitle) async {
+        let request = UUID()
+        historyOpenRequest = request
+        var failure: Error?
+        for item in title.records {
+            do {
+                let destination = try await historyRoute(for: item)
+                guard historyOpenRequest == request, page == .history, route == nil else { return }
                 historyError = nil
                 autoStart = true
-                route = .yummy(match, returnTo: nil)
+                route = destination
                 return
+            } catch {
+                guard historyOpenRequest == request, page == .history, route == nil else { return }
+                failure = error
             }
-            if item.releaseID < 0 {
-                let titles = try await AnimeGoSearch.search(item.title)
-                guard let match = titles.first(where: { $0.path.split(separator: "-").last.flatMap { Int($0) } == -item.releaseID }) else {
-                    throw URLError(.resourceUnavailable)
-                }
-                historyError = nil
-                autoStart = true
-                route = .animeGo(match)
-                return
-            }
-            let release: Release = try await AniAPI.fetch("/anime/releases/\(item.releaseID)")
-            historyError = nil
-            autoStart = true
-            route = .release(release)
-        } catch {
-            historyError = "Не удалось открыть сохранённый релиз: \(error.localizedDescription)"
         }
+        if let failure { historyError = "Не удалось открыть сохранённый релиз: \(failure.localizedDescription)" }
+    }
+
+    private func historyRoute(for item: WatchProgress) async throws -> DetailRoute {
+        if item.source == "YummyAnime", let sourceID = item.sourceID {
+            let titles = try await yummy.search(item.title)
+            guard let match = titles.first(where: { String($0.id) == sourceID }) else {
+                throw URLError(.resourceUnavailable)
+            }
+            return .yummy(match, returnTo: nil)
+        }
+        if item.releaseID < 0 {
+            let titles = try await AnimeGoSearch.search(item.title)
+            guard let match = titles.first(where: {
+                $0.path.split(separator: "-").last.flatMap { Int($0) }.map { -$0 } == item.releaseID
+            }) else { throw URLError(.resourceUnavailable) }
+            return .animeGo(match)
+        }
+        let release: Release = try await AniAPI.fetch("/anime/releases/\(item.releaseID)", fresh: true)
+        if let error = release.availabilityError { throw error }
+        return .release(release)
     }
 
     private func load() async {
+        let request = UUID()
+        releaseRequest = request
         loading = true
         error = nil
+        defer { if releaseRequest == request { loading = false } }
         let result = await loadLiberty("")
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, releaseRequest == request else { return }
         switch result {
         case .success(let values): releases = values
         case .failure(let failure): error = failure.localizedDescription
         }
-        loading = false
     }
 
     private func loadYummy(_ query: String) async -> Result<[YummyTitle], Error> {
