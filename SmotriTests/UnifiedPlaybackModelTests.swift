@@ -49,6 +49,44 @@ struct UnifiedPlaybackModelTests {
         #expect(option.quality == nil)
     }
 
+    @Test func playerMenuShowsAniLibertyEvenWhenAnotherStudioIsSelected() throws {
+        let url = try #require(URL(string: "https://example.test/video.m3u8"))
+        let yummyStudio = PlaybackOption(id: "yummy", source: "YummyAnime", label: "Другой голос · Kodik",
+                                          location: .direct(url), upstreamPlayer: "Kodik")
+        let yummyLiberty = PlaybackOption(id: "yummy-liberty", source: "YummyAnime", label: "AniLiberty · CVH",
+                                           location: .direct(url))
+        let native = PlaybackOption(id: "liberty", source: "AniLiberty", label: "1080p", location: .direct(url))
+        let groups = playbackVoiceGroups([yummyStudio, yummyLiberty, native])
+        let selected = try #require(groups.first { $0.variants.contains(yummyStudio) })
+        let menu = nativePlayerMenuGroups(for: groups, selected: selected, failedIDs: [], verifiedIDs: [])
+        #expect(menu.map { $0.variants.map(\.id) } == [["yummy"], ["liberty", "yummy-liberty"]])
+        let yummyOnly = playbackVoiceGroups([yummyStudio, yummyLiberty])
+        #expect(nativePlayerMenuGroups(for: yummyOnly, selected: selected, failedIDs: [], verifiedIDs: [])
+            .flatMap(\.variants).allSatisfy { $0.providerID == .yummy })
+    }
+
+    @Test func groupsLegacyHistoryRecordsBySeasonWithoutDiscardingSourceProgress() {
+        func record(_ id: Int, _ title: String, _ date: Double, source: String? = nil,
+                    year: Int? = nil, shikimori: Int? = nil) -> WatchProgress {
+            WatchProgress(releaseID: id, title: title, episodeID: "episode-\(id)", episodeNumber: 1,
+                          position: date, duration: 100, completedEpisodeIDs: [],
+                          updatedAt: Date(timeIntervalSince1970: date), source: source,
+                          titleYear: year, shikimoriID: shikimori)
+        }
+        let first = record(9265, "Восхождение в тени!", 1)
+        let second = record(9534, "Восхождение в тени! 2", 3)
+        let yummy = record(Int.min + 10619, "Восхождение в тени! 2", 2, source: "YummyAnime")
+        #expect(WatchHistoryTitle.group([first, second, yummy]).map { $0.records.map(\.id) }
+            == [[second.id, yummy.id], [first.id]])
+        #expect(WatchHistoryTitle.group([second, yummy]).first?.records.last?.position == 2)
+
+        let olderEdition = record(7777, second.title, 4)
+        #expect(WatchHistoryTitle.group([second, olderEdition, yummy]).count == 3)
+        let dated = record(second.id, second.title, 3, year: 2023, shikimori: 1)
+        let remake = record(yummy.id, yummy.title, 3, source: "YummyAnime", year: 2025, shikimori: 2)
+        #expect(WatchHistoryTitle.group([dated, remake]).count == 2)
+    }
+
     @Test func episodeLabelsIgnoreProviderNames() throws {
         let first = try JSONDecoder().decode(Episode.self, from: Data(#"{"id":"e","ordinal":12,"name":"Название с сайта"}"#.utf8))
         let second = try JSONDecoder().decode(Episode.self, from: Data(#"{"id":"special","ordinal":12.5,"name":"Special"}"#.utf8))

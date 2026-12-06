@@ -263,10 +263,12 @@ struct PlaybackSkipCountdown {
 }
 
 struct PlaybackSettingsSheet: View {
+    let onClearCache: () -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automatic = false
     @AppStorage(PlaybackSkipSettings.delayKey) private var delay = PlaybackSkipSettings.defaultDelay
     @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
+    @State private var clearedCache = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -283,6 +285,18 @@ struct PlaybackSettingsSheet: View {
             Text("Автопропуск срабатывает после указанного времени воспроизведения внутри фрагмента. При отключении индикатор на кнопке показывает оставшуюся часть опенинга или эндинга.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Автоматический пропуск доступен только при наличии таймкодов текущего источника. Для таймкодов другого источника доступен ручной пропуск.")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            HStack {
+                Button("Сбросить кэш") {
+                    onClearCache()
+                    clearedCache = true
+                }
+                if clearedCache {
+                    Label("Кэш сброшен", systemImage: "checkmark").foregroundStyle(.secondary)
+                }
+            }
+            Text("При следующем открытии Smotri заново загрузит данные каталога и плееров. История, избранное и аккаунты сохранятся.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
         }

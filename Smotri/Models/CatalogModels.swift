@@ -575,6 +575,29 @@ struct PlaybackVoiceGroup: Identifiable {
     }
 }
 
+func nativePlayerMenuGroups(for groups: [PlaybackVoiceGroup], selected: PlaybackVoiceGroup,
+                            failedIDs: Set<String>, verifiedIDs: Set<String>) -> [PlaybackVoiceGroup] {
+    func nativeOptions(_ group: PlaybackVoiceGroup) -> [PlaybackOption] {
+        group.sourceMenuOptions(failedIDs: failedIDs, verifiedIDs: verifiedIDs).filter(\.isNative)
+    }
+    func playerKey(_ option: PlaybackOption) -> String {
+        option.providerID.rawValue + "|" + matchKey(option.playerName)
+    }
+    let current = nativeOptions(selected)
+    var listed = Set(current.filter { !failedIDs.contains($0.id) }.map(playerKey))
+    var result = [PlaybackVoiceGroup(id: selected.id, name: selected.name, variants: current)]
+    for group in groups where group.id != selected.id {
+        let alternatives = nativeOptions(group).filter {
+            !failedIDs.contains($0.id) && !listed.contains(playerKey($0))
+        }
+        if !alternatives.isEmpty {
+            result.append(PlaybackVoiceGroup(id: group.id, name: group.name, variants: alternatives))
+            listed.formUnion(alternatives.map(playerKey))
+        }
+    }
+    return result
+}
+
 func orderedPlaybackOptions(_ options: [PlaybackOption]) -> [PlaybackOption] {
     var ids = Set<String>()
     let unique = options.filter { ids.insert($0.id).inserted }

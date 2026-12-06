@@ -176,7 +176,7 @@ struct LibrarySidebar: View {
 struct HistoryPage: View {
     let history: WatchHistory
     let openError: String?
-    let open: (WatchProgress) -> Void
+    let open: (WatchHistoryTitle) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -198,10 +198,10 @@ struct HistoryPage: View {
                                        description: Text("Здесь появятся просмотренные тайтлы."))
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18)], spacing: 22) {
-                        ForEach(history.entries) { item in
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .top)], spacing: 22) {
+                        ForEach(WatchHistoryTitle.group(history.entries)) { item in
                             Button { open(item) } label: {
-                                HistoryCard(item: item)
+                                HistoryCard(item: item.latest)
                             }
                             .buttonStyle(.plain)
                         }
@@ -232,8 +232,8 @@ struct HistoryCard: View {
             .frame(maxWidth: .infinity)
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            Text(item.title).font(.headline).lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(item.title).font(.headline).lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             Text("\(episodeDisplayTitle(item.episodeNumber)) · просмотрено \(item.completedEpisodeIDs.count)")
                 .font(.caption).foregroundStyle(.secondary)
             if item.duration > 0 {

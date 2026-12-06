@@ -23,6 +23,8 @@ struct WatchProgress: Codable, Identifiable {
     var updatedAt: Date
     var source: String? = nil
     var sourceID: String? = nil
+    var titleYear: Int? = nil
+    var shikimoriID: Int? = nil
 
     // Optional for compatibility with the existing watchProgress.v1 records.
     var episodePositions: [String: EpisodeWatchPosition]? = nil
@@ -42,5 +44,43 @@ struct WatchProgress: Codable, Identifiable {
         guard !isCompleted(episodeID), let saved = position(for: episodeID),
               saved.position.isFinite, saved.position > 0 else { return 0 }
         return saved.position
+    }
+}
+
+struct WatchHistoryTitle: Identifiable {
+    let records: [WatchProgress]
+    var latest: WatchProgress { records[0] }
+    var id: Int { latest.id }
+
+    static func group(_ progress: [WatchProgress]) -> [Self] {
+        let ranked = progress.sorted { $0.updatedAt > $1.updatedAt }
+        func provider(_ record: WatchProgress) -> String {
+            record.source ?? (record.releaseID > 0 ? "AniLiberty" : "AnimeGo")
+        }
+        func matches(_ a: WatchProgress, _ b: WatchProgress) -> Bool {
+            guard provider(a) != provider(b),
+                  a.titleYear == nil || b.titleYear == nil || a.titleYear == b.titleYear else { return false }
+            if let first = a.shikimoriID, let second = b.shikimoriID { return first == second }
+            let title = matchKey(a.title)
+            return title.count >= 5 && title == matchKey(b.title)
+        }
+        func uniqueMatch(_ a: WatchProgress, _ b: WatchProgress) -> Bool {
+            matches(a, b)
+                && ranked.filter { provider($0) == provider(b) && matches(a, $0) }.count == 1
+                && ranked.filter { provider($0) == provider(a) && matches(b, $0) }.count == 1
+        }
+        var grouped: [Self] = []
+        var used = Set<Int>()
+        for latest in ranked where used.insert(latest.id).inserted {
+            var records = [latest]
+            for candidate in ranked where !used.contains(candidate.id) {
+                if records.allSatisfy({ uniqueMatch($0, candidate) }) {
+                    used.insert(candidate.id)
+                    records.append(candidate)
+                }
+            }
+            grouped.append(Self(records: records))
+        }
+        return grouped
     }
 }

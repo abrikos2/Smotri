@@ -95,6 +95,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         let libertyHint: Int?
         let accountRevision: Int
         let animeGoAccountRevision: Int
+        let cacheRevision: Int
     }
     private struct EpisodeKey: Hashable {
         let title: CacheKey
@@ -109,6 +110,14 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private static var titles = PlaybackMetadataCache<CacheKey, Snapshot>(capacity: 24)
     private static var animeGoVoices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
     private static var cvhVoices = PlaybackMetadataCache<EpisodeKey, [PlaybackOption]>(capacity: 96)
+    private static var cacheRevision = 0
+
+    static func clearCache() {
+        cacheRevision += 1
+        titles.remove { _ in true }
+        animeGoVoices.remove { _ in true }
+        cvhVoices.remove { _ in true }
+    }
 
     private static func removeVoiceCache(for key: CacheKey) {
         animeGoVoices.remove { $0.title == key }
@@ -123,7 +132,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         CacheKey(provider: source.metadata.provider.rawValue, id: source.metadata.providerID,
                  animeGoHint: hintedAnimeGo?.path, yummyHint: hintedYummy?.id,
                  libertyHint: hintedLiberty?.id, accountRevision: YummyAnime.shared.revision,
-                 animeGoAccountRevision: AnimeGoAccount.shared.revision)
+                 animeGoAccountRevision: AnimeGoAccount.shared.revision, cacheRevision: Self.cacheRevision)
     }
 
     func invalidateCache() {
@@ -447,7 +456,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 } else {
                     variants = try await CatalogPlaybackAPI.options(for: matched, source: animeGo.source)
                     try Task.checkCancellation()
-                    if cacheAllowed && !hadExplicitDenial {
+                    if cacheAllowed && !hadExplicitDenial && key == cacheKey(source) {
                         Self.animeGoVoices.insert(variants, for: episodeKey, ttl: 90)
                     }
                 }
@@ -469,7 +478,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
                 } else {
                     extra = try await CVHPlaybackAPI.additionalVoices(episode.options, episode: episode.number, siblings: siblings)
                     try Task.checkCancellation()
-                    if cacheAllowed && !hadExplicitDenial {
+                    if cacheAllowed && !hadExplicitDenial && key == cacheKey(source) {
                         Self.cvhVoices.insert(extra, for: episodeKey, ttl: 90)
                     }
                 }
@@ -1567,7 +1576,8 @@ final class PlaybackSession {
                                    episodeID: episodeID, episodeNumber: episode.number,
                                    position: seconds, duration: duration.isFinite ? duration : 0,
                                    voice: savedName(option), completedEpisodeIDs: completed, updatedAt: Date(),
-                                   source: yummyID == nil ? nil : "YummyAnime", sourceID: yummyID))
+                                   source: yummyID == nil ? nil : "YummyAnime", sourceID: yummyID,
+                                   titleYear: presentation.year, shikimoriID: shikimoriID))
         if case .aniLiberty = source, episode.id.hasPrefix("aniliberty:") {
             history.uploadToAniLiberty(episodeID: episodeID, time: seconds, watched: completed.contains(episodeID))
         }
@@ -1856,10 +1866,14 @@ private struct UnifiedPlaybackView: View {
                 .accessibilityLabel("Озвучка")
                 .popover(isPresented: $showingVoices, arrowEdge: .top) { voicePopover }
 
-                if displayedQuality != nil || showingQualities {
+                if session.selectedVoiceGroup != nil || showingQualities {
                     Button { showingQualities.toggle() } label: {
-                        Text(displayedQuality.map { $0 >= 720 ? "HD" : "SD" } ?? "")
-                            .font(.system(size: 11, weight: .black))
+                        if let displayedQuality {
+                            Text(displayedQuality >= 720 ? "HD" : "SD")
+                                .font(.system(size: 11, weight: .black))
+                        } else {
+                            Image(systemName: "play.rectangle").font(.system(size: 17))
+                        }
                     }
                     .help(session.selectedMediaQuality?.label ?? "Плеер и качество")
                     .accessibilityLabel("Плеер и качество")
@@ -1940,9 +1954,6 @@ private struct UnifiedPlaybackView: View {
                 ))
             }
             Divider()
-            if displayedQuality == nil, session.selectedVoiceGroup != nil {
-                DisclosureGroup("Плеер и качество") { qualityOptions }
-            }
             Button("Обновить список") { Task { await session.retryUnavailable() } }
                 .disabled(session.loading || session.discoveringVoices)
             Button("Скопировать диагностику") {
@@ -1956,39 +1967,48 @@ private struct UnifiedPlaybackView: View {
 
     private var qualityOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let group = session.selectedVoiceGroup {
-                Text(group.name).font(.headline)
+            if let selected = session.selectedVoiceGroup {
+                Text("Плеер и качество").font(.headline)
                 if session.discoveringQualities {
                     ProgressView("Загрузка качеств…").controlSize(.small)
                 }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(group.sourceMenuOptions(failedIDs: session.failedOptionIDs,
-                                                        verifiedIDs: session.verifiedOptionIDs).filter(\.isNative)) { option in
-                            let isSelected = session.selectedOption?.id == option.id
-                            let player = option.playerName == option.providerID.rawValue
-                                ? option.playerName : option.providerID.rawValue + " · " + option.playerName
-                            choiceRow(player + " · " + option.qualityLabel,
-                                      selected: isSelected && session.selectedMediaQuality == nil) {
-                                Task {
-                                    if isSelected { await session.selectMediaQuality(nil) }
-                                    else { await session.select(option, exact: true) }
-                                }
-                            }
-                            .disabled(session.loading || session.failedOptionIDs.contains(option.id))
-                            if isSelected {
-                                ForEach(session.mediaQualities) { quality in
-                                    choiceRow(player + " · " + quality.label,
-                                              selected: session.selectedMediaQuality?.id == quality.id) {
-                                        Task { await session.selectMediaQuality(quality) }
-                                    }
-                                    .disabled(session.loading)
-                                }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(nativePlayerMenuGroups(for: session.voiceGroups, selected: selected,
+                                                       failedIDs: session.failedOptionIDs,
+                                                       verifiedIDs: session.verifiedOptionIDs)) { group in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(group.name).font(.subheadline).foregroundStyle(.secondary)
+                                ForEach(group.variants) { playerRows(for: $0) }
                             }
                         }
                     }
                 }
                 .frame(maxHeight: 260)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playerRows(for option: PlaybackOption) -> some View {
+        let isSelected = session.selectedOption?.id == option.id
+        let player = option.playerName == option.providerID.rawValue
+            ? option.playerName : option.providerID.rawValue + " · " + option.playerName
+        choiceRow(player + " · " + option.qualityLabel,
+                  selected: isSelected && session.selectedMediaQuality == nil) {
+            Task {
+                if isSelected { await session.selectMediaQuality(nil) }
+                else { await session.select(option, exact: true) }
+            }
+        }
+        .disabled(session.loading || session.failedOptionIDs.contains(option.id))
+        if isSelected {
+            ForEach(session.mediaQualities) { quality in
+                choiceRow(player + " · " + quality.label,
+                          selected: session.selectedMediaQuality?.id == quality.id) {
+                    Task { await session.selectMediaQuality(quality) }
+                }
+                .disabled(session.loading)
             }
         }
     }

@@ -598,6 +598,10 @@ final class AnimeGoAccount {
         return try await session.data(for: request)
     }
 
+    func clearResponseCache() {
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+
     /// Check the public login form without sending an account identifier or password.
     static func fetchLoginForm(session: URLSession) async throws -> AnimeGoLoginForm {
         let url = URL(string: "https://animego.me/login")!
@@ -845,12 +849,20 @@ enum AniAPI {
 enum AnimeGoSearch {
     /// Fetch only public title metadata, independently of the playback endpoints.
     @MainActor private static var descriptions = PlaybackMetadataCache<String, String>(capacity: 96)
+    @MainActor private static var descriptionCacheRevision = 0
+
+    @MainActor
+    static func clearDescriptionCache() {
+        descriptionCacheRevision += 1
+        descriptions.remove { _ in true }
+    }
 
     @MainActor
     static func description(for title: AnimeGoTitle,
                             fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String? {
         guard let url = title.pageURL, isAnimeGoProviderPage(url) else { throw URLError(.badURL) }
         let cacheKey = "\(AnimeGoAccount.shared.revision):" + url.path
+        let cacheRevision = descriptionCacheRevision
         if fetch == nil, let cached = descriptions.value(for: cacheKey) { return cached }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
@@ -865,7 +877,9 @@ enum AnimeGoSearch {
         guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
               let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
         guard let result = parseDescription(html) else { return nil }
-        if fetch == nil { descriptions.insert(result, for: cacheKey, ttl: 3600) }
+        if fetch == nil, cacheRevision == descriptionCacheRevision {
+            descriptions.insert(result, for: cacheKey, ttl: 3600)
+        }
         return result
     }
 
