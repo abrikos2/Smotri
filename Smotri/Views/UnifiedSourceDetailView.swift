@@ -1597,7 +1597,7 @@ struct UnifiedSourceDetailView: View {
     let onBack: () -> Void
     let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
-    let returnsToHistory: Bool
+    @State private var returnsToHistory: Bool
     private let scheduleID: Int?
     var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
@@ -1613,7 +1613,7 @@ struct UnifiedSourceDetailView: View {
         self.onRelatedRelease = onRelatedRelease
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
-        self.returnsToHistory = returnsToHistory
+        _returnsToHistory = State(initialValue: returnsToHistory)
         scheduleID = source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID
         self.onBack = onBack
     }
@@ -1624,7 +1624,7 @@ struct UnifiedSourceDetailView: View {
                 UnifiedPlaybackView(session: session, onLibraryPage: { page in
                     session.closePlayer()
                     if let onLibraryPage { onLibraryPage(page) } else { onBack() }
-                }, onClose: closePlayback)
+                }, onShowRelease: showRelease)
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -1743,6 +1743,11 @@ struct UnifiedSourceDetailView: View {
         session.closePlayer()
         if returnToOrigin { onBack() }
     }
+
+    private func showRelease() {
+        returnsToHistory = false
+        session.closePlayer()
+    }
 }
 
 private struct RelatedReleaseCards: View {
@@ -1839,7 +1844,7 @@ private struct RelatedReleaseCards: View {
 private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
-    let onClose: () -> Void
+    let onShowRelease: () -> Void
     @State private var showingVoices = false
     @State private var showingQualities = false
     @State private var measuredResolution: (item: ObjectIdentifier, height: Int)?
@@ -1870,7 +1875,7 @@ private struct UnifiedPlaybackView: View {
                             playbackWebsite: session.playbackWebsite,
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
-                            onBack: onClose) {
+                            onBack: onShowRelease) {
             HStack(spacing: SmotriTheme.playerControlSpacing) {
                 Button { showingVoices.toggle() } label: {
                     Image(systemName: "waveform").font(.system(size: 20))
