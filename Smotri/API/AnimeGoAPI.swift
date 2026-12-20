@@ -5,6 +5,8 @@ struct AnimeGoVoice: Identifiable, Equatable {
     let embedURL: URL
     var source: String = "AnimeGo"
     var playerName: String = "AniBoom"
+    var remoteEpisode: Int?
+    var remoteTranslation: Int?
     var supportsNative: Bool {
         normalizedPlayerName(playerName) == "AniBoom" &&
         ["aniboom.one", "aniboom.tv"].contains(embedURL.host?.lowercased() ?? "")
@@ -41,6 +43,7 @@ enum AnimeGoAPI {
     }
 
     static func voices(animeID: String, episode: Int, catalogPage: URL? = nil) async throws -> [AnimeGoVoice] {
+        var episodeID: Int?
         let path: String
         if episode == 1 {
             path = "/player/\(animeID)"
@@ -48,10 +51,16 @@ enum AnimeGoAPI {
             let page = max(0, (episode - 1) / 100)
             let html = try await playerHTML("/player/\(animeID)/episodes?page=\(page)", catalogPage: catalogPage)
             guard let id = parseEpisodeIDs(html)[episode] else { return [] }
+            episodeID = Int(id)
             path = "/player/videos/\(id)"
         }
         let html = try await playerHTML(path, catalogPage: catalogPage)
-        return parseVoices(html)
+        let selected = episodeID ?? parseEpisodeIDs(html)[episode].flatMap(Int.init)
+        return parseVoices(html).map { voice in
+            var value = voice
+            value.remoteEpisode = selected
+            return value
+        }
     }
 
     /// Episode number and ID must be advertised on the same element.
@@ -105,7 +114,7 @@ enum AnimeGoAPI {
                   url.user == nil, url.password == nil, url.port == nil || url.port == 443,
                   !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            let voice = AnimeGoVoice(name: name, embedURL: url, playerName: provider)
+            let voice = AnimeGoVoice(name: name, embedURL: url, playerName: provider, remoteTranslation: attrs["data-translation-id"].flatMap(Int.init))
             return seen.insert(voice.id).inserted ? voice : nil
         }
     }

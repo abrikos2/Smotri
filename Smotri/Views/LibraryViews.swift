@@ -25,123 +25,206 @@ struct LibraryNavigationBar: View {
     }
 }
 
-struct FeaturedReleaseView: View {
-    let releases: [Release]
-    let featured: Release
-    var viewport: CGSize = CGSize(width: 1000, height: 680)
-    var rememberedID: Binding<Int?> = .constant(nil)
-    let openDetail: (Release) -> Void
-    let open: (Release) -> Void
-    @State private var selectedID: Int?
-    @State private var scrollID: Int?
+enum FeedRow: Hashable, CaseIterable { case updates, recent, recommendations }
 
-    private var selected: Release { releases.first { $0.id == (selectedID ?? rememberedID.wrappedValue) } ?? featured }
-    private var selectedIndex: Int { releases.firstIndex { $0.id == selected.id } ?? 0 }
-    private var posterSize: CGSize { SmotriTheme.carouselPoster(viewport) }
+struct FeedSelection: Equatable {
+    let row: FeedRow
+    let id: String
+
+    static func adjacentRow(from row: FeedRow, step: Int, column: Int,
+                            visible: [FeedRow: [String]]) -> Self? {
+        let rows = FeedRow.allCases.filter { visible[$0]?.isEmpty == false }
+        guard let index = rows.firstIndex(of: row), rows.indices.contains(index + step) else { return nil }
+        let target = rows[index + step]
+        guard let ids = visible[target], !ids.isEmpty else { return nil }
+        return Self(row: target, id: ids[min(max(column, 0), ids.count - 1)])
+    }
+}
+
+struct VisibleFeedRows: PreferenceKey {
+    static let defaultValue: [FeedRow: [String]] = [:]
+    static func reduce(value: inout [FeedRow: [String]], nextValue: () -> [FeedRow: [String]]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var visibleFeedRows: [FeedRow: [String]] = [:]
+}
+
+struct FeaturedReleaseView: View {
+    let releases: [FeedTitle]
+    let viewport: CGSize
+    let row: FeedRow
+    @Binding var selection: FeedSelection?
+    let openDetail: (FeedTitle) -> Void
+    let open: (FeedTitle) -> Void
+    @State private var scrollID: String?
+    @State private var hoveredID: String?
+    @FocusState private var keyboardFocus: Bool
+    @Environment(\.visibleFeedRows) private var visibleRows
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var activeID: String? { selection?.row == row ? selection?.id : nil }
+    private var selectedIndex: Int? { releases.firstIndex { $0.id == activeID } }
+    private var selected: FeedTitle? { selectedIndex.map { releases[$0] } }
+    private var currentIndex: Int { selectedIndex ?? firstIndex }
+    private var posterSize: CGSize {
+        let width = min(190, max(138, viewport.width * 0.125))
+        return CGSize(width: width, height: width * 1.48)
+    }
+    private var firstIndex: Int { releases.firstIndex { $0.id == scrollID } ?? 0 }
+    private var visibleCount: Int { max(1, Int(viewport.width * 0.90 / posterSize.width)) }
+    private var animation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 0) {
-                Button { move(-1) } label: { Image(systemName: "arrow.left").font(.system(size: 22)) }
-                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex == 0)
+                arrow(-1)
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
-                        ForEach(releases) { release in
-                            CachedPoster(poster: PosterReference(CatalogTitleMetadata(release))) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Rectangle().fill(SmotriTheme.surface)
-                            }
-                            .frame(width: posterSize.width, height: posterSize.height)
-                            .clipped()
-                            .overlay { Color.black.opacity(selected.id == release.id ? 0 : 0.75) }
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                            .contentShape(Rectangle())
-                            .gesture(TapGesture(count: 2).onEnded { open(release) }
-                                .exclusively(before: TapGesture().onEnded { select(release.id) }))
-                            .accessibilityLabel(release.name.main)
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction { select(release.id) }
-                            .id(release.id)
+                        ForEach(releases) { item in
+                            poster(item).id(item.id)
                         }
                     }
                     .scrollTargetLayout()
+                    .padding(.vertical, 12)
                 }
-                .frame(height: posterSize.height)
+                .frame(height: posterSize.height + 24)
                 .scrollIndicators(.hidden)
                 .scrollPosition(id: $scrollID, anchor: .leading)
-                .onAppear { select(selected.id, animated: false) }
                 .onChange(of: releases.map(\.id)) { _, ids in
-                    guard let first = ids.first else { return }
-                    select(ids.contains(selectedID ?? -1) ? selectedID ?? first : first, animated: false)
+                    if let activeID, !ids.contains(activeID) { selection = nil }
+                    if let scrollID, !ids.contains(scrollID) { self.scrollID = ids.first }
                 }
-                .onChange(of: scrollID) { _, id in
-                    // A manual horizontal scroll must never leave the active poster offscreen.
-                    if let id, let first = releases.firstIndex(where: { $0.id == id }) {
-                        let visibleCount = max(1, Int((viewport.width * 0.90) / posterSize.width))
-                        if selectedIndex < first || selectedIndex >= first + visibleCount {
-                            selectedID = id
-                            rememberedID.wrappedValue = id
-                        }
-                    }
-                }
-                Button { move(1) } label: { Image(systemName: "arrow.right").font(.system(size: 22)) }
-                    .buttonStyle(LibrixIconButtonStyle()).disabled(selectedIndex + 1 >= releases.count)
+                arrow(1)
             }
             .padding(.horizontal, -min(44, SmotriTheme.sideInset(viewport.width)))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(selected.name.main).font(.system(size: 46, weight: .black)).lineLimit(1)
-                if let english = selected.name.english, !english.isEmpty {
-                    Text(english).font(.system(size: 16))
+            if let selected {
+                FeaturedInformation(item: selected)
+                    .id(selected.id)
+                    .transition(.opacity)
+                HStack(spacing: 6) {
+                    Button { open(selected) } label: {
+                        Text(selected.history == nil ? "СМОТРЕТЬ" : "ПРОДОЛЖИТЬ").tracking(1)
+                    }.buttonStyle(LibrixButtonStyle())
+                    Button { openDetail(selected) } label: { Text("РЕЛИЗ").tracking(1) }.buttonStyle(LibrixButtonStyle())
+                    Button { withAnimation(animation) { selection = nil } } label: { Image(systemName: "chevron.up") }
+                        .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Свернуть описание")
+                        .accessibilityLabel("Свернуть описание")
+                    Spacer()
+                    verticalArrow(-1)
+                    verticalArrow(1)
                 }
-                if !selected.genreNames.isEmpty {
-                    Text(selected.genreNames.joined(separator: " | ")).font(.system(size: 14))
-                }
-                HStack(spacing: 4) {
-                    BookmarkMenu(title: BookmarkTitle(id: selected.shikimori?.id.map { "shiki:\($0)" } ?? "liberty:\(selected.id)", source: "AniLiberty", sourceID: String(selected.id), title: selected.name.main, poster: selected.posterURL?.absoluteString, category: .planned))
-                    if let number = selected.latestEpisodeNumber {
-                        Text(episodeDisplayTitle(number)).font(.system(size: 14, weight: .black))
-                            .padding(.horizontal, 12).frame(height: 36)
-                            .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
-                    }
-                }
-                .padding(.vertical, 8)
-                if let description = selected.description, !description.isEmpty {
-                    Text(description).font(.system(size: 16)).foregroundStyle(SmotriTheme.muted)
-                        .lineSpacing(5)
-                        .lineLimit(3).frame(maxHeight: 75, alignment: .topLeading)
-                }
-            }
-            HStack(spacing: 4) {
-                Button { open(selected) } label: { Text("СМОТРЕТЬ").tracking(1) }.buttonStyle(LibrixButtonStyle())
-                Button { openDetail(selected) } label: { Text("РЕЛИЗ").tracking(1) }.buttonStyle(LibrixButtonStyle())
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .focusable()
-        .focusEffectDisabled()
+        .preference(key: VisibleFeedRows.self, value: [row: releases.dropFirst(firstIndex).prefix(visibleCount).map(\.id)])
+        .focusable().focused($keyboardFocus).focusEffectDisabled()
+        .onChange(of: selection?.row) { _, target in
+            if target == row { keyboardFocus = true }
+        }
+        .onAppear {
+            if activeID != nil || (row == .updates && selection == nil) { keyboardFocus = true }
+        }
+        .onKeyPress(.upArrow) { moveVertically(-1); return .handled }
+        .onKeyPress(.downArrow) { moveVertically(1); return .handled }
         .onKeyPress(.leftArrow) { move(-1); return .handled }
         .onKeyPress(.rightArrow) { move(1); return .handled }
-        .onKeyPress(.return) { open(selected); return .handled }
-        .onKeyPress(.space) { open(selected); return .handled }
+        .onKeyPress(.return) { activate() }
+        .onKeyPress(.space) { activate() }
+        .onKeyPress(.escape) {
+            guard activeID != nil else { return .ignored }
+            withAnimation(animation) { selection = nil }
+            return .handled
+        }
+    }
+
+    private func poster(_ item: FeedTitle) -> some View {
+        let active = activeID == item.id
+        let lifted = active || (activeID == nil && hoveredID == item.id)
+        return CachedPoster(poster: item.poster) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            SmotriTheme.surface.overlay { Text(item.title).font(.caption).lineLimit(4).padding(10) }
+        }
+        .frame(width: posterSize.width, height: posterSize.height)
+        .clipped()
+        .overlay { Color.black.opacity(activeID != nil && !lifted ? 0.52 : 0) }
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .contentShape(Rectangle())
+        .shadow(color: .black.opacity(lifted ? 0.55 : 0), radius: lifted ? 7 : 0, y: 3)
+        .scaleEffect(reduceMotion ? 1 : active ? 1.075 : lifted ? 1.045 : 1,
+                     anchor: item.id == scrollID || item.id == releases.first?.id ? .leading : item.id == releases.last?.id ? .trailing : .center)
+        .zIndex(active ? 2 : lifted ? 1 : 0)
+        .animation(animation, value: lifted)
+        .onHover { inside in
+            if inside { hoveredID = item.id } else if hoveredID == item.id { hoveredID = nil }
+        }
+        .gesture(TapGesture(count: 2).onEnded { open(item) }
+            .exclusively(before: TapGesture().onEnded { select(item) }))
+        .help(item.title)
+        .accessibilityLabel(item.title)
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { select(item) }
+    }
+
+    private func verticalTarget(_ step: Int) -> FeedSelection? {
+        FeedSelection.adjacentRow(from: row, step: step, column: currentIndex - firstIndex, visible: visibleRows)
+    }
+
+    private func moveVertically(_ step: Int) {
+        guard let next = verticalTarget(step) else { return }
+        withAnimation(animation) { selection = next }
+    }
+
+    private func verticalArrow(_ step: Int) -> some View {
+        let label = step < 0 ? "Перейти на ряд выше" : "Перейти на ряд ниже"
+        return Button { moveVertically(step) } label: {
+            Image(systemName: step < 0 ? "arrow.up" : "arrow.down").font(.system(size: 18))
+        }
+        .buttonStyle(LibrixIconButtonStyle(size: 36))
+        .disabled(verticalTarget(step) == nil)
+        .focusable(false)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func arrow(_ step: Int) -> some View {
+        Button { move(step) } label: {
+            Image(systemName: step < 0 ? "arrow.left" : "arrow.right").font(.system(size: 22))
+        }
+        .buttonStyle(LibrixIconButtonStyle())
+        .focusable(false)
+        .disabled(!releases.indices.contains(currentIndex + step))
+        .accessibilityLabel(step < 0 ? "Предыдущий тайтл" : "Следующий тайтл")
+    }
+
+    private func activate() -> KeyPress.Result {
+        if let selected { open(selected) }
+        else if releases.indices.contains(firstIndex) { select(releases[firstIndex]) }
+        else { return .ignored }
+        return .handled
     }
 
     private func move(_ step: Int) {
-        let next = selectedIndex + step
+        let next = currentIndex + step
         guard releases.indices.contains(next) else { return }
-        select(releases[next].id)
+        select(releases[next])
     }
 
-    private func select(_ id: Int, animated: Bool = true) {
-        guard let index = releases.firstIndex(where: { $0.id == id }) else { return }
-        selectedID = id
-        rememberedID.wrappedValue = id
-        let capacity = max(1, Int((viewport.width * 0.90) / posterSize.width))
-        let first = max(0, min(index - capacity / 2, releases.count - capacity))
-        if animated {
-            withAnimation(.easeInOut(duration: 0.25)) { scrollID = releases[first].id }
-        } else {
-            scrollID = releases[first].id
+    private func select(_ item: FeedTitle) {
+        guard let index = releases.firstIndex(where: { $0.id == item.id }) else { return }
+        keyboardFocus = true
+        let target = FeedSelection(row: row, id: item.id)
+        withAnimation(animation) {
+            selection = selection == target ? nil : target
+            if index < firstIndex {
+                scrollID = item.id
+            } else if index >= firstIndex + visibleCount {
+                scrollID = releases[index - visibleCount + 1].id
+            }
         }
     }
 }
@@ -176,42 +259,110 @@ struct LibrarySidebar: View {
 struct HistoryPage: View {
     let history: WatchHistory
     let openError: String?
+    var inset: CGFloat = 36
     let open: (WatchHistoryTitle) -> Void
+    @State private var hidden: WatchHistoryTitle?
+    @State private var query = ""
+    @State private var unfinished = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("История просмотров").font(.largeTitle.bold())
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titles = history.visibleTitles.filter {
+            (!unfinished || !$0.latest.isCompleted($0.latest.episodeID)) &&
+            (term.isEmpty || $0.records.contains { $0.title.localizedCaseInsensitiveContains(term) })
+        }
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Text("История просмотров").font(.system(size: 20, weight: .medium))
+                Text(titles.count.formatted()).foregroundStyle(SmotriTheme.muted)
                 Spacer()
-                Button {
-                    Task { await history.syncFromAniLiberty() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
+                if history.syncing { ProgressView().controlSize(.small) }
+
+            }
+            HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(SmotriTheme.muted)
+                    TextField("Поиск по истории", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                    }
                 }
-                .disabled(AniLibertyAccount.shared.token == nil)
+                .padding(.horizontal, 12).frame(height: 36)
+                .background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 8))
+                Picker("Фильтр", selection: $unfinished) {
+                    Text("Все").tag(false)
+                    Text("В процессе").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
-            if let error = openError ?? history.syncError {
-                Text(error).font(.caption).foregroundStyle(.secondary)
+            if let error = openError ?? history.historyError {
+                Text(error).font(.caption).foregroundStyle(SmotriTheme.muted)
             }
-            if history.entries.isEmpty {
-                ContentUnavailableView("История пуста", systemImage: "clock.arrow.circlepath",
-                                       description: Text("Здесь появятся просмотренные тайтлы."))
+            if titles.isEmpty {
+                ContentUnavailableView(term.isEmpty && !unfinished ? "История пуста" : "Нет совпадений",
+                                       systemImage: "clock.arrow.circlepath",
+                                       description: Text(term.isEmpty && !unfinished ? "Здесь появятся просмотренные тайтлы." : "Измените запрос или фильтр."))
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .top)], spacing: 22) {
-                        ForEach(WatchHistoryTitle.group(history.entries)) { item in
-                            Button { open(item) } label: {
-                                HistoryCard(title: item)
-                            }
-                            .buttonStyle(.plain)
+                        ForEach(titles) { item in
+                            HistoryTile(item: item, open: { open(item) }, hide: {
+                                history.hide(item)
+                                hidden = item
+                            })
                         }
                     }
+                    .padding(.bottom, 60)
+                }.scrollIndicators(.hidden)
+            }
+        }
+        .padding(.horizontal, inset).padding(.top, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SmotriTheme.background)
+        .overlay(alignment: .bottom) {
+            if let hidden {
+                HStack(spacing: 16) {
+                    Text("«" + hidden.latest.title + "» скрыто из истории").lineLimit(1)
+                    Button("Отменить") { history.restore(hidden); self.hidden = nil }
+                        .keyboardShortcut("z", modifiers: .command)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(20)
+                .task(id: hidden.id) {
+                    try? await Task.sleep(for: .seconds(7))
+                    if !Task.isCancelled { self.hidden = nil }
                 }
             }
         }
-        .padding(28)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(SmotriTheme.background)
+    }
+}
+
+private struct HistoryTile: View {
+    let item: WatchHistoryTitle
+    let open: () -> Void
+    let hide: () -> Void
+    @State private var hovered = false
+
+    @ViewBuilder private var actions: some View {
+        Button(action: open) { Label("Смотреть", systemImage: "play") }
+        Divider()
+        Button(action: hide) { Label("Скрыть из истории", systemImage: "eye.slash") }
+    }
+
+    var body: some View {
+        Button(action: open) { HistoryCard(title: item) }
+            .buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                Menu { actions } label: {
+                    Image(systemName: "ellipsis").font(.headline).frame(width: 30, height: 30)
+                        .background(.black.opacity(0.75), in: Circle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Действия с тайтлом «" + item.latest.title + "»")
+                .padding(7).opacity(hovered ? 1 : 0)
+            }
+            .onHover { hovered = $0 }
+            .contextMenu { actions }
+            .accessibilityAction(named: "Скрыть из истории", hide)
     }
 }
 
@@ -233,7 +384,7 @@ struct HistoryCard: View {
         VStack(alignment: .leading, spacing: 7) {
             Rectangle()
                 .fill(.clear)
-                .frame(height: 200)
+                .aspectRatio(2.0 / 3.0, contentMode: .fit)
                 .overlay {
                     CachedPoster(poster: poster) { image in
                         image.resizable().scaledToFill()
@@ -246,11 +397,10 @@ struct HistoryCard: View {
                 .contentShape(Rectangle())
             Text(item.title).font(.headline).lineLimit(2, reservesSpace: true)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-            Text("\(episodeDisplayTitle(item.episodeNumber)) · просмотрено \(item.completedEpisodeIDs.count)")
-                .font(.caption).foregroundStyle(.secondary)
-            if item.duration > 0 {
-                ProgressView(value: min(max(item.position / item.duration, 0), 1))
-            }
+            Text(episodeDisplayTitle(item.episodeNumber) + " · " + (item.source ?? (item.releaseID > 0 ? "AniLiberty" : "AnimeGo")))
+                .font(.caption).foregroundStyle(SmotriTheme.muted).lineLimit(1)
+            ProgressView(value: item.position(for: item.episodeID)?.fraction ?? 0)
+                .tint(SmotriTheme.accent).controlSize(.small)
         }
     }
 }
@@ -310,7 +460,7 @@ struct BookmarksPage: View {
             HStack(spacing: 8) {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Поиск по избранным релизам ...", text: $query)
+                    TextField("Поиск по избранному", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 16))
                     if !query.isEmpty {
@@ -561,3 +711,81 @@ struct FavoritesView: View {
     }
 }
 
+
+private struct FeaturedInformation: View {
+    let item: FeedTitle
+    @State private var resolved: SearchSuggestion?
+    @State private var summary: String?
+    @State private var latest: EpisodeAlerts.Snapshot?
+    @State private var fetching = false
+
+    var body: some View {
+        let source = resolved ?? item.source
+        let details = source?.metadata
+        let genres = source?.genres.isEmpty == false ? source?.genres : item.history?.latest.genreNames
+        VStack(alignment: .leading, spacing: 5) {
+            Text(item.title).font(.system(size: 46, weight: .black)).lineLimit(2).minimumScaleFactor(0.7)
+            if let original = details?.originalTitle, !original.isEmpty {
+                Text(original).font(.system(size: 16)).lineLimit(1)
+            }
+            if let genres, !genres.isEmpty {
+                Text(genres.joined(separator: " | ")).font(.system(size: 14)).lineLimit(1)
+            }
+            HStack(spacing: 10) {
+                if let source { BookmarkMenu(title: source.bookmark) }
+                if let episode = item.episode ?? latest?.latest {
+                    Text(episodeDisplayTitle(episode)).font(.system(size: 14, weight: .black))
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
+                }
+                if let latest, let number = item.episode, latest.latest > number {
+                    Text("Доступна серия " + latest.latest.formatted() + " · " + (latest.service ?? ""))
+                        .fontWeight(.medium).lineLimit(1)
+                }
+                if let details {
+                    Text(details.provider.rawValue).foregroundStyle(SmotriTheme.muted)
+                    if let year = details.year { Text(String(year)).foregroundStyle(SmotriTheme.muted) }
+                }
+                if let progress = item.history?.latest, progress.duration > 0 {
+                    ProgressView(value: min(1, max(0, progress.position / progress.duration)))
+                        .frame(width: 108).controlSize(.small)
+                }
+                if fetching { ProgressView().controlSize(.small) }
+            }.padding(.vertical, 7)
+            if let description = summary ?? details?.description, !description.isEmpty {
+                Text(description).font(.system(size: 16)).foregroundStyle(SmotriTheme.muted)
+                    .lineSpacing(5).lineLimit(3).frame(maxHeight: 75, alignment: .topLeading)
+            }
+        }
+        .task {
+            if case .liberty = item.source, item.episode != nil { return }
+            fetching = true
+            defer { fetching = false }
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+                if let history = item.history {
+                    for record in history.records {
+                        try Task.checkCancellation()
+                        if let value = try? await record.resolvedSource() { resolved = value; break }
+                    }
+                }
+                try Task.checkCancellation()
+                guard let selection = resolved ?? item.source else { return }
+                let value = await selection.enrichedSource()
+                resolved = value
+                switch value {
+                case .animeGo(let go):
+                    summary = try? await AnimeGoSearch.description(for: go)
+                case .yummy(let yummy):
+                    if let full = try? await YummyAnime.shared.detail(for: yummy) { resolved = .yummy(full) }
+                case .liberty: break
+                }
+                try Task.checkCancellation()
+                if item.history != nil || item.episode == nil {
+                    let episodes = try await CatalogPlaybackProvider().episodes(for: value.playbackSource)
+                    latest = EpisodeAlerts.latestAvailable(in: episodes)
+                }
+            } catch { /* The saved title remains playable without optional metadata. */ }
+        }
+    }
+}

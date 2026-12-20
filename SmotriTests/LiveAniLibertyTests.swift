@@ -103,7 +103,7 @@ final class LiveAniLibertyTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["SMOTRI_KODIK_LIVE_CHECK"] == "1" else {
             throw XCTSkip("Kodik network check runs separately in GitHub Actions.")
         }
-        let title = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
+        let title = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pererodit-sya-v-drugom-mire-ya-rebrom-geroya-3360",
                                  title: "Богиня", english: nil, year: nil, posterURL: nil)
         let episode = CatalogEpisode(id: "animego:3360:episode:1", number: 1, options: [])
         let options: [PlaybackOption]
@@ -260,7 +260,7 @@ final class LiveAniLibertyTests: XCTestCase {
             }
             return "exact title ID 3803 found"
         }
-        let control = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pereroditsya-v-drugom-mire-ya-rebrom-geroya-3360",
+        let control = AnimeGoTitle(path: "/anime/boginya-kem-khochesh-pererodit-sya-v-drugom-mire-ya-rebrom-geroya-3360",
                                    title: "Богиня", english: nil, year: nil, posterURL: nil)
         let tabakoshka = AnimeGoTitle(path: "/anime/tabakoshka-3442",
                                       title: "Табакошка", english: nil, year: nil, posterURL: nil)

@@ -110,6 +110,8 @@ struct PlaybackOption: Identifiable, Equatable {
     let studio: String
     let quality: Int?
     let playerName: String
+    var remoteEpisode: Int?
+    var remoteTranslation: Int?
     var skipMarkers: PlaybackSkipMarkers? = nil
 
     // The adapter provides structured fields; inference exists only for old

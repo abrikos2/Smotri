@@ -162,7 +162,7 @@ final class YummyAnime {
         }
     }
 
-    private func authenticatedRequest<T: Decodable>(path: String, method: String = "GET", body: Data? = nil) async throws -> T {
+    func authenticatedRequest<T: Decodable>(path: String, method: String = "GET", body: Data? = nil) async throws -> T {
         guard let key = loadKey(),
               let token = UserDefaults.standard.string(forKey: userAccount) else {
             throw URLError(.userAuthenticationRequired)
@@ -225,5 +225,34 @@ enum YummyError: LocalizedError {
         case .http(401): "YummyAnime не принял логин или пароль."
         case .http(let code): "YummyAnime: HTTP \(code)"
         }
+    }
+}
+
+extension YummyAnime {
+    func updates() async throws -> [FeedTitle] {
+        struct Item: Decodable {
+            let title: YummyTitle
+            let episode: String?
+            enum CodingKeys: String, CodingKey { case episode = "ep_title" }
+            init(from decoder: Decoder) throws {
+                title = try YummyTitle(from: decoder)
+                episode = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .episode)
+            }
+        }
+        struct Response: Decodable {
+            struct Feed: Decodable { let new_videos: [Item] }
+            let response: Feed
+        }
+        guard let key = loadKey() else { return [] }
+        var request = URLRequest(url: URL(string: "https://api.yani.tv/feed")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        let (data, response) = try await CatalogNetwork.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let rows = try JSONDecoder().decode(Response.self, from: data).response.new_videos
+        return FeedTitle.interleaved([rows.compactMap { row in
+            guard let number = row.episode.flatMap(Int.init), number > 0 else { return nil }
+            return FeedTitle(.yummy(row.title), episode: Double(number))
+        }])
     }
 }

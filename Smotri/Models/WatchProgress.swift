@@ -29,6 +29,9 @@ struct WatchProgress: Codable, Identifiable {
     // Optional for compatibility with the existing watchProgress.v1 records.
     var episodePositions: [String: EpisodeWatchPosition]? = nil
 
+    var remotePath: String? = nil
+    var genreNames: [String]? = nil
+
     var id: Int { releaseID }
 
     func position(for episodeID: String) -> EpisodeWatchPosition? {

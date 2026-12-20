@@ -42,6 +42,9 @@ struct YummyTitle: Decodable, Identifiable {
 /// Keep identity tied to the selected numeric catalogue ID, and use only
 /// metadata fields from the detail response, not a guessed title or URL.
 struct YummyTitleDetail: Decodable {
+    let alias: String?
+    let description: String?
+    let poster: YummyTitle.Poster?
     let id: Int
     let title: String?
     let originalTitle: String?
@@ -51,7 +54,7 @@ struct YummyTitleDetail: Decodable {
     let remoteIDs: YummyTitle.RemoteIDs?
 
     enum CodingKeys: String, CodingKey {
-        case id = "anime_id", title, year, japanese
+        case id = "anime_id", alias = "anime_url", description, poster, title, year, japanese
         case originalTitle = "original_title", otherTitles = "other_titles", remoteIDs = "remote_ids"
     }
 }
@@ -72,10 +75,10 @@ extension YummyTitle {
             + (detail.otherTitles ?? []) + (otherTitles ?? [])
         var seen = Set<String>()
         let aliases = additional.filter { !$0.isEmpty && seen.insert(matchKey($0)).inserted }
-        return YummyTitle(id: id, alias: alias, title: title,
+        return YummyTitle(id: id, alias: alias.isEmpty ? (detail.alias ?? alias) : alias, title: title,
                           originalTitle: detail.originalTitle ?? originalTitle,
                           otherTitles: aliases, japanese: detail.japanese ?? japanese,
-                          year: detail.year ?? year, description: description, poster: poster,
+                          year: detail.year ?? year, description: description ?? detail.description, poster: poster ?? detail.poster,
                           remoteIDs: detail.remoteIDs?.shikimoriID != nil ? detail.remoteIDs : remoteIDs)
     }
 }

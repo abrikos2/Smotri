@@ -60,7 +60,13 @@ struct AniLibertyView: View {
     @State private var catalogState = CatalogBrowserState()
     @State private var pageStack: [LibraryPage] = []
     @State private var selectedCatalogID: Int?
-    @State private var selectedReleaseID: Int?
+    @State private var feedSelection: FeedSelection?
+    @State private var visibleRows: [FeedRow: [String]] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var animeUpdates: [FeedTitle] = []
+    @State private var yummyUpdates: [FeedTitle] = []
+    @State private var feedFilter: PlaybackProviderID?
+    @State private var feedWarnings: [String] = []
     @State private var route: DetailRoute?
     @State private var autoStart = false
     @State private var loading = false
@@ -101,6 +107,7 @@ struct AniLibertyView: View {
                         HStack(spacing: 0) {
                             Button {
                                 if page == .catalog { catalogReload += 1 }
+                                else if page == .history { Task { await history.syncAll() } }
                                 else { Task { await load() } }
                             } label: { LibrixIcon(name: "refresh", size: 24).foregroundStyle(.white) }.help("Обновить")
                             Button { navigate(.history) } label: { Image(systemName: "clock.arrow.circlepath") }.help("История просмотров")
@@ -146,7 +153,7 @@ struct AniLibertyView: View {
                             Task { await openBookmark(item) }
                         }
                     case .history:
-                        HistoryPage(history: history, openError: historyError) { item in
+                        HistoryPage(history: history, openError: historyError, inset: SmotriTheme.sideInset(geometry.size.width)) { item in
                             Task { await openHistory(item) }
                         }
                     }
@@ -182,8 +189,8 @@ struct AniLibertyView: View {
                     PlaybackSettingsSheet(onClearCache: clearCache)
                 }
             }
-            .task(id: account.token) {
-                await history.syncFromAniLiberty()
+            .task(id: [account.token ?? "", String(yummy.revision), String(animeGoAccount.revision)]) {
+                await history.syncAll()
             }
         }
     }
@@ -204,7 +211,7 @@ struct AniLibertyView: View {
                             } label: {
                                 VStack(alignment: .leading) {
                                     Text(alert.title).fontWeight(.semibold)
-                                    Text(episodeDisplayTitle(alert.episode)).foregroundStyle(.secondary)
+                                    Text([episodeDisplayTitle(alert.episode), alert.service].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -240,6 +247,10 @@ struct AniLibertyView: View {
         cacheRevision += 1
         releaseRequest = UUID()
         releases = []
+        animeUpdates = []
+        yummyUpdates = []
+        feedWarnings = []
+        feedSelection = nil
         loading = false
         error = nil
         searchResults = []
@@ -261,36 +272,95 @@ struct AniLibertyView: View {
         pageStack.append(page)
         if pageStack.count > 30 { pageStack.removeFirst() }
         page = destination
+        feedSelection = nil
         searchFocused = false
         search = ""
     }
 
+    private var feed: [FeedTitle] {
+        let liberty = releases.map { FeedTitle(.liberty($0)) }
+        switch feedFilter {
+        case .aniLiberty: return liberty
+        case .animeGo: return animeUpdates
+        case .yummy: return yummyUpdates
+        default: return FeedTitle.interleaved([liberty, animeUpdates, yummyUpdates])
+        }
+    }
+
+    private func showFeedTitle(_ item: FeedTitle, play: Bool) {
+        if let source = item.source {
+            let request = UUID()
+            historyOpenRequest = request
+            let origin = page
+            Task {
+                let ready = await source.enrichedSource()
+                guard historyOpenRequest == request, page == origin, route == nil else { return }
+                autoStart = play
+                route = ready.route
+            }
+        } else if let history = item.history {
+            Task { await openHistory(history, play: play) }
+        }
+    }
+
     private func releaseWheel(viewport: CGSize) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if loading && releases.isEmpty {
-                    ProgressView("Загрузка релизов…")
-                        .frame(maxWidth: .infinity, alignment: .center)
-                } else if let error, releases.isEmpty {
-                    ContentUnavailableView("Не удалось загрузить релизы", systemImage: "wifi.exclamationmark",
-                                           description: Text(error))
-                    Button("Повторить") { Task { await load() } }
-                } else if let featured = releases.first {
-                    FeaturedReleaseView(releases: releases, featured: featured, viewport: viewport, rememberedID: $selectedReleaseID, openDetail: {
-                        autoStart = false; route = .release($0)
-                    }) {
-                        autoStart = true
-                        route = .release($0)
+        let current = feed
+        let titles = history.visibleTitles
+        let continuing = titles.filter { $0.latest.position > 0 }.map { FeedTitle(history: $0) }
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Новые релизы").font(.system(size: 20, weight: .medium))
+                        Spacer()
+                        if loading { ProgressView().controlSize(.small) }
+                        Picker("Источник", selection: $feedFilter) {
+                            Text("Все").tag(nil as PlaybackProviderID?)
+                            ForEach([PlaybackProviderID.aniLiberty, .animeGo, .yummy], id: \.rawValue) { provider in
+                                Text(provider.rawValue).tag(Optional(provider))
+                            }
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
+                    .id(FeedRow.updates)
+                    .onChange(of: feedFilter) { _, _ in feedSelection = nil }
+                    if !current.isEmpty {
+                        FeaturedReleaseView(releases: current, viewport: viewport, row: .updates, selection: $feedSelection,
+                                            openDetail: { showFeedTitle($0, play: false) }, open: { showFeedTitle($0, play: true) })
+                    } else if !loading {
+                        ContentUnavailableView("Нет обновлений", systemImage: "rectangle.stack",
+                            description: Text(feedFilter == .yummy && !yummy.hasKey ? "Добавьте ключ YummyAnime в настройках." : error ?? "Попробуйте обновить список."))
+                    }
+                    if !feedWarnings.isEmpty {
+                        Text("Не удалось обновить " + feedWarnings.joined(separator: ", ")).foregroundStyle(SmotriTheme.muted)
+                    }
+                    if !continuing.isEmpty {
+                        Text("Недавно просмотренные").font(.system(size: 20, weight: .medium)).padding(.top, 12).id(FeedRow.recent)
+                        FeaturedReleaseView(releases: continuing, viewport: viewport, row: .recent, selection: $feedSelection,
+                                            openDetail: { showFeedTitle($0, play: false) }, open: { showFeedTitle($0, play: true) })
+                        if let historyError { Text(historyError).foregroundStyle(SmotriTheme.muted) }
+                    }
+                    RecommendationShelf(history: titles, viewport: viewport, selection: $feedSelection,
+                                        play: { autoStart = true; route = .release($0) }) { autoStart = false; route = .release($0) }
+                        .id(titles.map(\.id))
+                        .padding(.vertical, 12)
+                        .id(FeedRow.recommendations)
+                }
+                .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
+                .padding(.vertical, 15)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .scrollIndicators(.hidden)
+            .background(SmotriTheme.background)
+            .environment(\.visibleFeedRows, visibleRows)
+            .onPreferenceChange(VisibleFeedRows.self) { visibleRows = $0 }
+            .onChange(of: feedSelection?.row) { _, selection in
+                guard let selection else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    reader.scrollTo(selection, anchor: .top)
                 }
             }
-            .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
-            .padding(.vertical, 15)
-            .frame(maxWidth: .infinity, minHeight: max(0, viewport.height - SmotriTheme.toolbarHeight - 22 - 30), alignment: .leading)
+            .task(id: [yummy.revision, cacheRevision]) { await load() }
         }
-        .scrollIndicators(.hidden)
-        .background(SmotriTheme.background)
-        .task(id: [yummy.revision, cacheRevision]) { await load() }
     }
 
     private var searchField: some View {
@@ -394,21 +464,7 @@ struct AniLibertyView: View {
     private func openBookmark(_ item: BookmarkTitle) async {
         autoStart = false
         do {
-            switch item.source {
-            case "AniLiberty":
-                let release: Release = try await AniAPI.fetch("/anime/releases/\(item.sourceID)")
-                route = .release(release)
-            case "AnimeGo":
-                let results = try await AnimeGoSearch.search(item.title)
-                guard let match = results.first(where: { $0.path == item.sourceID }) else { throw URLError(.resourceUnavailable) }
-                route = .animeGo(match)
-            case "YummyAnime":
-                let results = try await yummy.search(item.title)
-                guard let match = results.first(where: { String($0.id) == item.sourceID }) else { throw URLError(.resourceUnavailable) }
-                route = .yummy(match, returnTo: nil)
-            default:
-                throw URLError(.resourceUnavailable)
-            }
+            route = try await item.resolvedSource().route
             alerts.markRead(item.id)
             historyError = nil
         } catch {
@@ -416,44 +472,25 @@ struct AniLibertyView: View {
         }
     }
 
-    private func openHistory(_ title: WatchHistoryTitle) async {
+    private func openHistory(_ title: WatchHistoryTitle, play: Bool = true) async {
+        let origin = page
         let request = UUID()
         historyOpenRequest = request
         var failure: Error?
         for item in title.records {
             do {
-                let destination = try await historyRoute(for: item)
-                guard historyOpenRequest == request, page == .history, route == nil else { return }
+                let destination = try await item.resolvedSource().route
+                guard historyOpenRequest == request, page == origin, route == nil else { return }
                 historyError = nil
-                autoStart = true
+                autoStart = play
                 route = destination
                 return
             } catch {
-                guard historyOpenRequest == request, page == .history, route == nil else { return }
+                guard historyOpenRequest == request, page == origin, route == nil else { return }
                 failure = error
             }
         }
         if let failure { historyError = "Не удалось открыть сохранённый релиз: \(failure.localizedDescription)" }
-    }
-
-    private func historyRoute(for item: WatchProgress) async throws -> DetailRoute {
-        if item.source == "YummyAnime", let sourceID = item.sourceID {
-            let titles = try await yummy.search(item.title)
-            guard let match = titles.first(where: { String($0.id) == sourceID }) else {
-                throw URLError(.resourceUnavailable)
-            }
-            return .yummy(match, returnTo: nil)
-        }
-        if item.releaseID < 0 {
-            let titles = try await AnimeGoSearch.search(item.title)
-            guard let match = titles.first(where: {
-                $0.path.split(separator: "-").last.flatMap { Int($0) }.map { -$0 } == item.releaseID
-            }) else { throw URLError(.resourceUnavailable) }
-            return .animeGo(match)
-        }
-        let release: Release = try await AniAPI.fetch("/anime/releases/\(item.releaseID)", fresh: true)
-        if let error = release.availabilityError { throw error }
-        return .release(release)
     }
 
     private func load() async {
@@ -462,12 +499,20 @@ struct AniLibertyView: View {
         loading = true
         error = nil
         defer { if releaseRequest == request { loading = false } }
+        async let go = try? AnimeGoSearch.updates()
+        async let videos = try? yummy.updates()
         let result = await loadLiberty("")
         guard !Task.isCancelled, releaseRequest == request else { return }
         switch result {
         case .success(let values): releases = values
         case .failure(let failure): error = failure.localizedDescription
         }
+        let (g, y) = await (go, videos)
+        guard !Task.isCancelled, releaseRequest == request else { return }
+        feedWarnings = []
+        if error != nil { feedWarnings.append("AniLiberty") }
+        if let g { animeUpdates = g } else { feedWarnings.append("AnimeGo") }
+        if let y { yummyUpdates = y } else { feedWarnings.append("YummyAnime") }
     }
 
     private func loadYummy(_ query: String) async -> Result<[YummyTitle], Error> {

@@ -8,6 +8,7 @@ struct EpisodeAlert: Codable, Identifiable {
     let title: String
     let episode: Double
     let date: Date
+    var service: String? = nil
 }
 
 @MainActor
@@ -19,11 +20,13 @@ final class EpisodeAlerts {
     struct Snapshot: Codable, Equatable {
         var latest: Double
         var finished: Bool
+        var service: String? = nil
 
         mutating func record(_ current: Self) -> Double? {
             finished = current.finished && current.latest >= latest
             guard current.latest > latest else { return nil }
             latest = current.latest
+            service = current.service
             return latest
         }
     }
@@ -67,10 +70,10 @@ final class EpisodeAlerts {
                 if var previous = snapshots[bookmark.id] {
                     if let episode = previous.record(current) {
                         unread.removeAll { $0.id == bookmark.id }
-                        unread.insert(EpisodeAlert(id: bookmark.id, title: bookmark.title, episode: episode, date: Date()), at: 0)
+                        unread.insert(EpisodeAlert(id: bookmark.id, title: bookmark.title, episode: episode, date: Date(), service: current.service), at: 0)
                         if defaults.bool(forKey: Self.preferenceKey) {
                             try? await send(id: bookmark.id, title: bookmark.title,
-                                            body: "Вышла новая серия · " + episodeDisplayTitle(episode))
+                                            body: [episodeDisplayTitle(episode), current.service].compactMap { $0 }.joined(separator: " · "))
                         }
                     }
                     snapshots[bookmark.id] = previous
@@ -108,30 +111,27 @@ final class EpisodeAlerts {
     }
 
     private func latestEpisode(for bookmark: BookmarkTitle) async throws -> Snapshot? {
-        if bookmark.id.hasPrefix("shiki:"),
-           let id = Int(bookmark.id.dropFirst("shiki:".count)) {
-            let schedule = try await ShikimoriClient.schedule(id: id)
-            guard let aired = schedule.episodesAired ?? (schedule.status == .anons ? 0 : nil) else { return nil }
-            let finished = schedule.status == .released && aired > 0 && aired >= (schedule.episodes ?? aired)
-            return Snapshot(latest: Double(aired), finished: finished)
+        let source = try await bookmark.resolvedSource()
+        try Task.checkCancellation()
+        // Reuse the player's season and ID matching. Only count episodes actually
+        // offered by a provider. Shikimori supplies completion status separately.
+        let catalog = CatalogPlaybackProvider()
+        let episodes = try await catalog.episodes(for: source.playbackSource)
+        try Task.checkCancellation()
+        guard let latest = Self.latestAvailable(in: episodes) else { return nil }
+        var result = latest
+        if let id = source.shikimoriID, let schedule = try? await ShikimoriClient.schedule(id: id),
+           schedule.status == .released, let total = schedule.episodes, total > 0 {
+            result.finished = result.latest >= Double(total)
         }
-        switch bookmark.source {
-        case "AniLiberty":
-            guard let id = Int(bookmark.sourceID), id > 0 else { return nil }
-            let release: Release = try await AniAPI.fetch("/anime/releases/\(id)", fresh: true)
-            let latest = release.latestEpisodeNumber ?? 0
-            return Snapshot(latest: latest, finished: false)
-        case "YummyAnime":
-            guard let id = bookmark.yummyID ?? Int(bookmark.sourceID), id > 0 else { return nil }
-            let videos = try await YummyAnime.shared.videos(animeID: id)
-            return Snapshot(latest: Double(videos.compactMap(\.episode).max() ?? 0), finished: false)
-        case "AnimeGo":
-            let title = AnimeGoTitle(path: bookmark.sourceID, title: bookmark.title, english: nil, year: nil, posterURL: nil)
-            let episodes = try await CatalogPlaybackAPI.animeGoEpisodes(for: title)
-            return Snapshot(latest: episodes.map(\.number).max() ?? 0, finished: false)
-        default:
-            return nil
-        }
+        return result
+    }
+
+    static func latestAvailable(in episodes: [CatalogEpisode]) -> Snapshot? {
+        guard let episode = episodes.filter({ !$0.playbackSites.isEmpty && $0.number > 0 && $0.number.isFinite })
+            .max(by: { $0.number < $1.number }) else { return nil }
+        return Snapshot(latest: episode.number, finished: false,
+                        service: episode.playbackSites.map(\.rawValue).joined(separator: ", "))
     }
 
     private func persist() {

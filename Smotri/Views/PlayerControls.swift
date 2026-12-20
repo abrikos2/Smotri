@@ -73,14 +73,18 @@ final class EscapeMonitorView: NSView {
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 
-private struct PlayerMouseActivity: NSViewRepresentable {
+private struct PlayerWindowActivity: NSViewRepresentable {
     let hideCursor: Bool
     let action: () -> Void
+    let onLeaveWindow: () -> Void
+    let onReturn: () -> Void
 
     func makeNSView(context: Context) -> PlayerMouseMonitor { PlayerMouseMonitor() }
 
     func updateNSView(_ view: PlayerMouseMonitor, context: Context) {
         view.action = action
+        view.onLeaveWindow = onLeaveWindow
+        view.onReturn = onReturn
         view.hideCursor = hideCursor
     }
 
@@ -91,12 +95,17 @@ private struct PlayerMouseActivity: NSViewRepresentable {
 
 private final class PlayerMouseMonitor: NSView {
     var action: (() -> Void)?
+    var onLeaveWindow: (() -> Void)?
+    var onReturn: (() -> Void)?
     var hideCursor = false {
         didSet { updateCursor() }
     }
     private var cursorIsHidden = false
     private var monitor: Any?
     private var tracking: NSTrackingArea?
+    private var wasAway = false
+    private var changingFullScreen = false
+    private var windowActivityTask: Task<Void, Never>?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -105,8 +114,30 @@ private final class PlayerMouseMonitor: NSView {
         detach()
         guard let window else { return }
         window.acceptsMouseMovedEvents = true
+        wasAway = isAway(from: window)
+        changingFullScreen = false
         NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowActivityChanged), name: name, object: window)
+        }
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(willChangeFullScreen), name: name, object: window)
+        }
+        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(didChangeFullScreen), name: name, object: window)
+        }
+        // AVKit may prohibit entering PiP once the window is fully occluded.
+        NotificationCenter.default.addObserver(self, selector: #selector(willLeaveWindow),
+            name: NSWindow.willMiniaturizeNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(willLeaveWindow),
+            name: NSApplication.willResignActiveNotification, object: NSApp)
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowActivityChanged), name: name, object: NSApp)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(windowActivityChanged),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             guard let self, event.window === self.window,
                   self.bounds.contains(self.convert(event.locationInWindow, from: nil)) else { return event }
@@ -128,7 +159,47 @@ private final class PlayerMouseMonitor: NSView {
 
     override func mouseExited(with event: NSEvent) { setCursorHidden(false) }
 
-    @objc private func windowResignedKey() { setCursorHidden(false) }
+    @objc private func willLeaveWindow() {
+        guard !changingFullScreen, !wasAway else { return }
+        windowActivityTask?.cancel()
+        wasAway = true
+        onLeaveWindow?()
+    }
+
+    @objc private func windowResignedKey() {
+        setCursorHidden(false)
+        windowActivityChanged()
+    }
+
+    @objc private func windowActivityChanged() {
+        guard !changingFullScreen else { return }
+        windowActivityTask?.cancel()
+        windowActivityTask = Task { @MainActor [weak self] in
+            // Window focus and Space notifications can arrive during the same transition.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, let window else { return }
+            let away = isAway(from: window)
+            guard away != wasAway else { return }
+            wasAway = away
+            if away { onLeaveWindow?() } else { onReturn?() }
+        }
+    }
+
+    @objc private func willChangeFullScreen() {
+        changingFullScreen = true
+        windowActivityTask?.cancel()
+    }
+
+    @objc private func didChangeFullScreen() {
+        changingFullScreen = false
+        windowActivityChanged()
+    }
+
+    private func isAway(from window: NSWindow) -> Bool {
+        if window.isMiniaturized || !window.isOnActiveSpace || !NSApp.isActive { return true }
+        guard let keyWindow = NSApp.keyWindow else { return false }
+        return keyWindow !== window && keyWindow.sheetParent !== window && keyWindow.parent !== window
+    }
 
     private func updateCursor() {
         guard hideCursor, let window, window.isKeyWindow,
@@ -147,8 +218,11 @@ private final class PlayerMouseMonitor: NSView {
     }
 
     func detach() {
+        windowActivityTask?.cancel()
+        windowActivityTask = nil
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         setCursorHidden(false)
     }
 
@@ -214,6 +288,10 @@ enum PlaybackSkipSettings {
     static let defaultDelay = 5.0
 }
 
+private enum PictureInPictureSettings {
+    static let automaticKey = "player.autoPictureInPicture"
+}
+
 struct ActivePlaybackSkip: Equatable {
     let label: String
     let start: Double
@@ -268,6 +346,7 @@ struct PlaybackSettingsSheet: View {
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automatic = false
     @AppStorage(PlaybackSkipSettings.delayKey) private var delay = PlaybackSkipSettings.defaultDelay
     @AppStorage(PlaybackSkipSettings.autoNextKey) private var autoNext = true
+    @AppStorage(PictureInPictureSettings.automaticKey) private var automaticPictureInPicture = true
     @State private var clearedCache = false
     @State private var clearingCache = false
     @State private var cacheError = false
@@ -280,6 +359,9 @@ struct PlaybackSettingsSheet: View {
             Text("Настройки").font(.title2.bold())
             Text("Воспроизведение").font(.headline)
             Toggle("Автоматически включать следующую серию", isOn: $autoNext)
+            Toggle("Картинка в картинке при уходе из плеера", isOn: $automaticPictureInPicture)
+                .disabled(!AVPictureInPictureController.isPictureInPictureSupported())
+                .help("При переключении окна или рабочего стола во время просмотра")
             Toggle("Автоматически пропускать опенинг и эндинг", isOn: $automatic)
             HStack {
                 Text("Задержка автопропуска")
@@ -398,14 +480,18 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     @State private var playing = false
     @State private var volume = 1.0
     @State private var lastAudibleVolume = 1.0
-    @State private var speed: Float = 1
+    @AppStorage("player.playbackSpeed") private var speed: Double = 1
     @State private var feedbackIcon: String?
     @State private var feedbackTask: Task<Void, Never>?
     @State private var speedMenu = false
     @State private var showsDiagnostics = false
     @State private var displayedNotice: String?
     @State private var pipController: AVPictureInPictureController?
+    @State private var systemPlayback = SystemPlayback()
+    // Preserve the publisher across SwiftUI's 200 ms progress redraws.
+    @State private var mediaTimer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     @State private var pipPossible = false
+    @AppStorage(PictureInPictureSettings.automaticKey) private var automaticPictureInPicture = true
     @AppStorage(PlaybackSkipSettings.automaticKey) private var automaticSkip = false
     @AppStorage(PlaybackSkipSettings.delayKey) private var skipDelay = PlaybackSkipSettings.defaultDelay
     @State private var skipCountdown = PlaybackSkipCountdown()
@@ -580,7 +666,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             VStack(spacing: 0) {
                                 ForEach(SmotriTheme.playerSpeeds, id: \.self) { rate in
                                     Button {
-                                        speed = rate
+                                        speed = Double(rate)
+                                        player.defaultRate = rate
                                         if player.rate != 0 { player.rate = rate }
                                         speedMenu = false
                                         revealToolbar()
@@ -588,11 +675,11 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                         HStack {
                                             Text("\(rate.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))))x")
                                             Spacer()
-                                            if rate == speed { Image(systemName: "checkmark") }
+                                            if Double(rate) == speed { Image(systemName: "checkmark") }
                                         }
                                         .font(.system(size: 13))
                                         .padding(.horizontal, 16).frame(height: 40)
-                                        .background(rate == speed ? Color.white.opacity(0.12) : .clear)
+                                        .background(Double(rate) == speed ? Color.white.opacity(0.12) : .clear)
                                         .contentShape(Rectangle())
                                     }.buttonStyle(.plain)
                                 }
@@ -673,12 +760,18 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
-        .background(PlayerMouseActivity(hideCursor: !controlsVisible) { revealToolbar() })
+        .background(PlayerWindowActivity(hideCursor: !controlsVisible, action: revealToolbar,
+                                         onLeaveWindow: startAutomaticPictureInPicture, onReturn: {
+            pipController?.stopPictureInPicture()
+        }))
         .focusable().focusEffectDisabled()
         .onKeyPress(.space) { togglePlayback(); return .handled }
         .onKeyPress(.leftArrow) { seekBy(-5) }
         .onKeyPress(.rightArrow) { seekBy(5) }
         .onKeyPress("f") { toggleFullscreen(); return .handled }
+        .onKeyPress("j") { seekBy(-10) }
+        .onKeyPress("k") { togglePlayback(); return .handled }
+        .onKeyPress("l") { seekBy(10) }
         .onChange(of: controlsPinned) { _, _ in revealToolbar() }
         .onChange(of: selectedEpisodeNumber) { _, _ in
             cancelledSkips.removeAll()
@@ -687,6 +780,9 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         .onReceive(player.publisher(for: \.rate).receive(on: RunLoop.main)) { _ in updatePlaying() }
         .onReceive(player.publisher(for: \.timeControlStatus).receive(on: RunLoop.main)) { _ in updatePlaying() }
         .onAppear {
+            if !SmotriTheme.playerSpeeds.contains(Float(speed)) { speed = 1 }
+            player.defaultRate = Float(speed)
+            systemPlayback.start(poster: poster)
             fullScreen = NSApplication.shared.keyWindow?.styleMask.contains(.fullScreen) ?? false
             volume = Double(player.volume)
             if volume > 0 { lastAudibleVolume = volume }
@@ -696,9 +792,10 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         .onDisappear {
             hideTask?.cancel()
             feedbackTask?.cancel()
+            systemPlayback.stop()
             if pipController?.isPictureInPictureActive == true { pipController?.stopPictureInPicture() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { notification in
             guard autoNext, !loading, error == nil,
                   let item = notification.object as? AVPlayerItem, item === player.currentItem,
                   endedItemID != ObjectIdentifier(item),
@@ -714,6 +811,24 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             try? await Task.sleep(for: .seconds(6))
             guard !Task.isCancelled else { return }
             withAnimation(controlsAnimation) { displayedNotice = nil }
+        }
+        .onReceive(mediaTimer) { _ in
+            guard !loading, error == nil, player.currentItem?.status == .readyToPlay else {
+                systemPlayback.suspend()
+                return
+            }
+            systemPlayback.update(title: title, episode: selectedEpisodeNumber, duration: duration, position: position,
+                                  rate: player.rate, next: adjacentEpisode(1) != nil, previous: adjacentEpisode(-1) != nil) { action in
+                switch action {
+                case .play: if player.timeControlStatus == .paused { togglePlayback() }
+                case .pause: player.pause()
+                case .toggle: togglePlayback()
+                case .next: step(1)
+                case .previous: step(-1)
+                case .seek(let value): if value.isFinite { seek(value) }
+                case .skip(let value): _ = seekBy(value)
+                }
+            }
         }
         .task(id: automaticSkipContext) {
             // The player can appear before the stream and its timecodes are ready.
@@ -735,8 +850,21 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             }
         }
         .task {
+            var monitorState = StallMonitor()
+            var lastItem: ObjectIdentifier?
             var otherAudio: ForegroundAudioMonitor?
             while !Task.isCancelled {
+                let item = player.currentItem
+                let identity = item.map(ObjectIdentifier.init)
+                if lastItem != identity { monitorState = StallMonitor(); lastItem = identity }
+                let seconds = player.currentTime().seconds
+                let active = item?.status == .readyToPlay && !editing && pendingSeek == nil
+                    && player.timeControlStatus != .paused && duration > seconds + 1
+                if monitorState.recover(position: seconds, now: ProcessInfo.processInfo.systemUptime, active: active) {
+                    let rate = player.rate
+                    player.pause()
+                    player.playImmediately(atRate: rate > 0 ? rate : Float(speed))
+                }
                 if player.timeControlStatus == .paused {
                     otherAudio = nil
                 } else if let monitor = otherAudio {
@@ -751,6 +879,13 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
 
     private var activeSkip: ActivePlaybackSkip? {
         activePlaybackSkip(opening: opening, ending: ending, position: position, duration: duration)
+    }
+
+    private func startAutomaticPictureInPicture() {
+        guard automaticPictureInPicture, !loading, error == nil,
+              player.currentItem?.status == .readyToPlay, player.timeControlStatus != .paused,
+              let pipController, pipController.isPictureInPicturePossible, !pipController.isPictureInPictureActive else { return }
+        pipController.startPictureInPicture()
     }
 
     private func automaticSkipEnabled(for skip: ActivePlaybackSkip) -> Bool {
@@ -868,7 +1003,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 return
             }
         } else {
-            player.playImmediately(atRate: speed)
+            player.playImmediately(atRate: Float(speed))
             playing = true
             showFeedback("play.fill")
         }
@@ -990,7 +1125,7 @@ struct PlayerSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PlayerLayerView, context: Context) {
-        view.playerLayer.player = player
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
     }
 }
 

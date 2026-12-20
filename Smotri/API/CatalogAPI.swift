@@ -124,9 +124,12 @@ enum CatalogPlaybackAPI {
                 location = .website(.init(provider: .animeGo, pageURL: pageURL, episode: Double(episode),
                                           studio: voice.name, player: voice.playerName, embedURL: voice.embedURL))
             }
-            return PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
+            var option = PlaybackOption(id: "animego:\(animeID):episode:\(episode):\(voice.id)",
                                   source: voice.source, label: voice.name, location: location,
                                   upstreamPlayer: voice.playerName, provider: .animeGo, studio: voice.name)
+            option.remoteEpisode = voice.remoteEpisode
+            option.remoteTranslation = voice.remoteTranslation
+            return option
         }
     }
 
@@ -1064,7 +1067,7 @@ enum AnimeGoSearch {
             let english = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bfw-lighter\b[^"']*["'][^>]*>\s*([^<]+)"#, in: block) ?? capture(#"(?is)style\s*=\s*["'][^"']*--lines-to-show\s*:\s*1\s*;?[^"']*["'][^>]*>\s*([^<]+)"#, in: block)
             let year = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bani-grid__item-genres__link\b[^"']*["'][^>]*>\s*(?:<[^>]+>\s*)*(\d{4})\s*<"#, in: block).flatMap(Int.init)
             return AnimeGoTitle(path: path, title: decode(title),
-                                english: english.map(decode), year: year,
+                                english: english.map { decode($0) }, year: year,
                                 posterURL: image.flatMap(URL.init(string:)))
         }
     }

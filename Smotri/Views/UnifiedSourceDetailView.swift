@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AVKit
 import Observation
+import Combine
 
 @MainActor
 protocol PlaybackProviding {
@@ -82,6 +83,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
+    var recommendationGenres: [String]? {
+        for value in sources {
+            if case .aniLiberty(let release) = value.source, !release.genreNames.isEmpty { return release.genreNames }
+        }
+        return nil
+    }
     private var sources: [(source: CatalogPlaybackSource, episodes: [CatalogEpisode])] = []
     private let loadEpisodes: @MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode]
     private let searchAnimeGo: @MainActor (String) async throws -> [AnimeGoTitle]
@@ -1242,11 +1249,12 @@ final class PlaybackSession {
             case .kodik: budget = .seconds(15)
             default: budget = .seconds(7)
             }
+            let timeoutDomain = option.engine == .cvh ? "CVH.Resolve.Timeout" : NSURLErrorDomain
             let media = try await withThrowingTaskGroup(of: ResolvedNativeMedia.self) { group in
                 group.addTask { @MainActor in try await self.provider.resolveNativeMedia(option) }
                 group.addTask {
                     try await Task.sleep(for: budget)
-                    throw NSError(domain: option.engine == .cvh ? "CVH.Resolve.Timeout" : NSURLErrorDomain,
+                    throw NSError(domain: timeoutDomain,
                                   code: URLError.timedOut.rawValue)
                 }
                 defer { group.cancelAll() }
@@ -1562,29 +1570,40 @@ final class PlaybackSession {
         voiceResults = []
     }
 
+    @ObservationIgnored private var lastSave: (item: ObjectIdentifier, second: Int, duration: Int)?
+
     func saveProgress() {
         guard let id = historyID, let episode = selectedEpisode, let option = selectedOption,
               !loading, player.currentItem?.status == .readyToPlay else { return }
         let seconds = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? 0
-        guard seconds.isFinite, seconds >= 0 else { return }
+        guard let item = player.currentItem, seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return }
+        let stamp = (ObjectIdentifier(item), Int(seconds), duration.isFinite && duration > 0 && duration < Double(Int.max) ? Int(duration) : 0)
+        if let lastSave, lastSave == stamp { return }
+        lastSave = stamp
         lastKnownPosition = seconds
         let episodeID = historyEpisodeID(episode)
         var completed = history.progress(for: id)?.completedEpisodeIDs ?? []
         let watched = duration.isFinite && duration > 0 && seconds / duration >= 0.9
         if watched && !completed.contains(episodeID) { completed.append(episodeID) }
         let yummyID: String?
-        if case .yummy(let title) = source { yummyID = String(title.id) } else { yummyID = nil }
+        let path: String?
+        switch source {
+        case .yummy(let title): yummyID = String(title.id); path = title.alias
+        case .animeGo(let title): yummyID = nil; path = title.path
+        case .aniLiberty: yummyID = nil; path = nil
+        }
+        var genres = (provider as? CatalogPlaybackProvider)?.recommendationGenres
+        if case .aniLiberty(let release) = source, !release.genreNames.isEmpty { genres = release.genreNames }
         history.save(WatchProgress(releaseID: id, title: presentation.title,
                                    poster: presentation.posterURL?.absoluteString,
                                    episodeID: episodeID, episodeNumber: episode.number,
                                    position: seconds, duration: duration.isFinite ? duration : 0,
                                    voice: savedName(option), completedEpisodeIDs: completed, updatedAt: Date(),
                                    source: yummyID == nil ? nil : "YummyAnime", sourceID: yummyID,
-                                   titleYear: presentation.year, shikimoriID: shikimoriID))
-        if case .aniLiberty = source, episode.id.hasPrefix("aniliberty:") {
-            history.uploadToAniLiberty(episodeID: episodeID, time: seconds, watched: completed.contains(episodeID))
-        }
+                                   titleYear: presentation.year, shikimoriID: shikimoriID, remotePath: path, genreNames: genres))
+        history.upload(option: option.historyOption(in: episode.options), seconds: seconds,
+                       duration: duration, watched: completed.contains(episodeID))
     }
 
     private func savedName(_ option: PlaybackOption) -> String? { option.historyVoice }
@@ -1667,6 +1686,9 @@ struct UnifiedSourceDetailView: View {
                                     Task { await session.open(episode) }
                                 }
                             }
+                            if case .aniLiberty(let release) = session.source, let onRelatedRelease {
+                                RecommendationShelf(release: release, open: onRelatedRelease)
+                            }
                         }
                         .padding(28)
                         .frame(maxWidth: 1200, alignment: .leading)
@@ -1718,6 +1740,12 @@ struct UnifiedSourceDetailView: View {
                 guard !Task.isCancelled else { break }
                 session.saveProgress()
             }
+        }
+        .onReceive(session.player.publisher(for: \.timeControlStatus).removeDuplicates().receive(on: RunLoop.main)) { status in
+            if status == .paused, session.player.timeControlStatus == .paused { session.saveProgress() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            session.saveProgress()
         }
         .onDisappear { session.stop() }
     }
@@ -1919,7 +1947,7 @@ private struct UnifiedPlaybackView: View {
                 await session.recoverFailedItem()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { notification in
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { notification in
             if let item = notification.object as? AVPlayerItem, item === session.player.currentItem {
                 Task { await session.recoverFailedItem(force: true) }
             }

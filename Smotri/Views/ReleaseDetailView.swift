@@ -29,9 +29,9 @@ struct UnifiedEpisodeList: View {
                 Divider()
             }
             HStack {
-                TextField("Поиск эпизода ...", text: $query).textFieldStyle(.plain)
+                TextField("Поиск эпизода", text: $query).textFieldStyle(.plain)
                     .padding(.horizontal, 12).frame(height: 36)
-                    .background(Color(white: 0.24), in: RoundedRectangle(cornerRadius: 4))
+                    .background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 8))
                 if let onResetHistory {
                     Button(action: onResetHistory) {
                         Image(systemName: "arrow.counterclockwise")

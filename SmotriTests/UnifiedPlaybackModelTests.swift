@@ -5,6 +5,37 @@ import Testing
 
 @MainActor
 struct UnifiedPlaybackModelTests {
+    @Test func hidesGroupedHistoryUntilAProviderRecordsNewProgress() throws {
+        let suite = "SmotriTests.historyVisibility.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = WatchHistory(defaults: defaults)
+        let lastPlayed = Date().addingTimeInterval(-60)
+        let liberty = WatchProgress(releaseID: 1, title: "Пример тайтла", episodeID: "one", episodeNumber: 1,
+                                    position: 42, duration: 100, completedEpisodeIDs: [], updatedAt: lastPlayed)
+        let yummy = WatchProgress(releaseID: Int.min + 1, title: liberty.title, episodeID: "one", episodeNumber: 1,
+                                  position: 45, duration: 100, completedEpisodeIDs: [], updatedAt: lastPlayed,
+                                  source: "YummyAnime", sourceID: "1")
+        history.save(liberty)
+        history.save(yummy)
+
+        let grouped = try #require(history.visibleTitles.first)
+        #expect(grouped.records.count == 2)
+        history.hide(grouped)
+        #expect(history.visibleTitles.isEmpty)
+        #expect(history.progress(for: liberty.releaseID)?.position == 42)
+
+        let reopened = WatchHistory(defaults: defaults)
+        reopened.save(liberty, restoreVisibility: false)
+        #expect(reopened.visibleTitles.isEmpty)
+        var resumed = yummy
+        resumed.position = 46
+        resumed.updatedAt = Date()
+        reopened.save(resumed)
+        #expect(reopened.visibleTitles.first?.records.count == 2)
+        #expect(reopened.visibleTitles.first?.latest.position == 46)
+    }
+
     @Test func episodeAlertsDoNotRepeatAfterAnOlderProviderResponse() {
         var saved = EpisodeAlerts.Snapshot(latest: 8, finished: false)
         #expect(saved.record(.init(latest: 7, finished: true)) == nil)
