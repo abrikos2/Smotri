@@ -78,7 +78,11 @@ struct FeaturedReleaseView: View {
         guard expanded.wrappedValue == selection else { return nil }
         return selectedIndex.map { releases[$0] }
     }
-    private var currentIndex: Int { selectedIndex ?? firstIndex }
+    private var visibleSelection: Int? {
+        guard let index = selectedIndex, (firstIndex..<(firstIndex + visibleCount)).contains(index) else { return nil }
+        return index
+    }
+    private var currentIndex: Int { visibleSelection ?? firstIndex }
     private var posterSize: CGSize {
         let width = min(190, max(138, viewport.width * 0.125))
         return CGSize(width: width, height: width * 1.48)
@@ -101,6 +105,8 @@ struct FeaturedReleaseView: View {
                                 .onScrollVisibilityChange(threshold: 0.6) { visible in
                                     if visible, item.id == releases.last?.id { reachedEnd?() }
                                 }
+                                // The stack orders its direct children, outside the identity wrapper.
+                                .zIndex(activeID == item.id ? 2 : hoveredID == item.id ? 1 : 0)
                         }
                     }
                     .scrollTargetLayout()
@@ -111,6 +117,12 @@ struct FeaturedReleaseView: View {
                 .scrollPosition(id: $scrollID, anchor: .leading)
                 .onChange(of: scrollID) { _, value in
                     if let value { offsets.wrappedValue[row] = value }
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .idle, activeID != nil, visibleSelection == nil {
+                        selection = nil
+                        expanded.wrappedValue = nil
+                    }
                 }
                 .onChange(of: visibleCount) { _, _ in revealSelection() }
                 .onChange(of: releases.map(\.id)) { _, ids in
@@ -179,7 +191,7 @@ struct FeaturedReleaseView: View {
 
     private func poster(_ item: FeedTitle) -> some View {
         let active = activeID == item.id
-        let lifted = active || (activeID == nil && hoveredID == item.id)
+        let lifted = active || (visibleSelection == nil && hoveredID == item.id)
         return CachedPoster(poster: item.poster) { image in
             image.resizable().scaledToFill()
         } placeholder: {
@@ -187,13 +199,12 @@ struct FeaturedReleaseView: View {
         }
         .frame(width: posterSize.width, height: posterSize.height)
         .clipped()
-        .overlay { Color.black.opacity(activeID != nil && !lifted ? 0.52 : 0) }
+        .overlay { Color.black.opacity(visibleSelection != nil && !lifted ? 0.52 : 0) }
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .contentShape(Rectangle())
         .shadow(color: .black.opacity(lifted ? 0.55 : 0), radius: lifted ? 7 : 0, y: 3)
         .scaleEffect(reduceMotion ? 1 : active ? 1.075 : lifted ? 1.045 : 1,
                      anchor: item.id == scrollID || item.id == releases.first?.id ? .leading : item.id == releases.last?.id ? .trailing : .center)
-        .zIndex(active ? 2 : lifted ? 1 : 0)
         .animation(animation, value: lifted)
         .onHover { inside in
             if inside { hoveredID = item.id } else if hoveredID == item.id { hoveredID = nil }

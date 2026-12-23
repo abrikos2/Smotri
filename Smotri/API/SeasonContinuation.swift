@@ -27,9 +27,14 @@ struct SeasonContinuation: Identifiable {
     private struct SeriesTitle {
         let base: String
         let position: Position
+        let edition: String
 
         init(_ text: String) {
             var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let suffix = name.firstMatch(of: /(?i)\s*[–—-]\s*(новый дубляж|новая озвучка)$/) {
+                edition = matchKey(String(suffix.1))
+                name = String(name[..<suffix.range.lowerBound])
+            } else { edition = "" }
             var part = 1
             if let suffix = name.firstMatch(of: /(?i)[\s.:,–—\-(]+(?:часть|part|cour)\s*[-.№#]?\s*([1-9][0-9]?)\s*[!.)]?$/) {
                 part = Int(suffix.1) ?? 1
@@ -39,13 +44,42 @@ struct SeasonContinuation: Identifiable {
                 name = String(name[..<suffix.range.lowerBound])
             }
             var season = 1
-            if let suffix = name.firstMatch(of: /(?i)[\s.:,–—(]+(?:(?:сезон|season|тв)\s*[-.№#]?\s*)?([1-9][0-9]?)(?:(?:-й|st|nd|rd|th)?\s+(?:сезон|season))?[!.)]?$/) {
+            if let suffix = name.firstMatch(of: /\s+R([1-9][0-9]?)$/) {
+                season = Int(suffix.1) ?? 1
+                name = String(name[..<suffix.range.lowerBound])
+                if let root = name.split(separator: ":").first, matchKey(String(root)).count >= 5 {
+                    name = String(root)
+                }
+            } else if let suffix = name.firstMatch(of: /(?i)[\s.:,–—(]+(?:(?:сезон|season|тв)\s*[-.№#]?\s*)?([1-9][0-9]?)(?:(?:-й|st|nd|rd|th)?\s+(?:сезон|season))?[!.)]?$/) {
                 season = Int(suffix.1) ?? 1
                 name = String(name[..<suffix.range.lowerBound])
             }
             base = matchKey(name)
             position = Position(season: season, part: part)
         }
+    }
+
+    /// Shelf identity only. Never use a franchise key to merge playback or history.
+    static func recommendationRoot(_ text: String, excludingSequels: Bool = true) -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.contains(/(?i)(?:№|номер|no\.?)\s*\d+$/) { return matchKey(name) }
+        let series = SeriesTitle(name)
+        if excludingSequels {
+            guard series.position == Position(season: 1, part: 1) else { return nil }
+            let numbered = /(?i)(?:^|[\s.:(\[,–—-])(?:сезон|season|тв|часть|part|cour|stage|s)\s*[-.№#]?\s*0?(?:[2-9]|[1-9]\d+)\b/
+            let ordinal = /(?i)\b(?:[2-9]|[1-9]\d+)(?:-й|-я|nd|rd|th)?\s+(?:сезон|season|часть|part|cour|stage)\b/
+            let subtitle = /(?:\s|:)(?:II|III|IV|V|VI|VII|VIII|IX|[2-9])(?:$|[.!:)\]–—-])/
+            let extra = /(?i)(?:^|[\s:(\[])(?:финал|продолжение|ова|ova|after story|the final|второй залп)\b/
+            if name.contains(numbered) || name.contains(ordinal) || name.contains(subtitle) || name.contains(extra) { return nil }
+            let words = searchWords(name)
+            let units = ["сезон", "часть", "стадия", "акт", "season", "part", "cour", "stage", "act"]
+            let later = /(?:втор|трет|четверт|пят|шест|седьм|восьм|девят|десят|последн|финальн)(?:ой|ий|ый|ая|яя)|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|final|ii|iii|iv|v|vi|vii|viii|ix/
+            for (a, b) in zip(words, words.dropFirst()) {
+                if (units.contains(a) && b.wholeMatch(of: later) != nil) ||
+                    (units.contains(b) && a.wholeMatch(of: later) != nil) { return nil }
+            }
+        }
+        return series.base
     }
 
     static func numbered(after current: Release, franchises: [Franchise]) -> [Self] {
@@ -64,7 +98,7 @@ struct SeasonContinuation: Identifiable {
                       next.year ?? 0 >= current.year ?? 0 else { continue }
                 if let original = current.shikimori?.id, original == next.shikimori?.id { continue }
                 let candidate = SeriesTitle(next.name.main)
-                guard candidate.base == title.base else { continue }
+                guard candidate.base == title.base, candidate.edition == title.edition else { continue }
                 choices[candidate.position, default: [:]][next.id] = entry
             }
         }
@@ -132,16 +166,23 @@ struct SeasonContinuation: Identifiable {
             return $0.release.id < $1.release.id
         }
         let next = numbered(after: current, franchises: franchises).first?.id
+        // Different dubs can be listed after every season. Preserve the first
+        // occurrence's chronology while choosing the current edition.
+        let edition = SeriesTitle(current.name.main).edition
+        var preferred: [Int: Release] = [:]
+        for entry in entries {
+            let value = entry.release
+            guard let id = value.shikimori?.id, id > 0 else { continue }
+            if preferred[id] == nil || (preferred[id]?.id != current.id &&
+                (value.id == current.id || SeriesTitle(value.name.main).edition == edition)) {
+                preferred[id] = value
+            }
+        }
         var ids = Set<Int>()
-        var external = Set<Int>()
         return entries.compactMap { entry in
-            let release = entry.release
+            let release = entry.release.shikimori?.id.flatMap { preferred[$0] } ?? entry.release
             let active = release.id == current.id
             guard ids.insert(release.id).inserted else { return nil }
-            if let shiki = release.shikimori?.id {
-                if shiki == current.shikimori?.id && !active { return nil }
-                guard external.insert(shiki).inserted else { return nil }
-            }
             var choice = Self(source: .aniLiberty(release), automatic: false, isCurrent: active)
             choice.automatic = choice.id == next && choice.available && !active
             return choice

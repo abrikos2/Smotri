@@ -430,6 +430,28 @@ final class LiveAniLibertyTests: XCTestCase {
 
 extension LiveAniLibertyTests {
     @MainActor
+    func testRecommendationFirstSeasons() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_FIRST_SEASONS"] == "1" else {
+            throw XCTSkip("Opt-in public recommendation shelves.")
+        }
+        let catalog = RecommendationCatalog()
+        let series = try await RecommendationSeries.fetch()
+        XCTAssertNotNil(series.family(of: "Дни Сакамото"))
+        for genres in [[], ["Экшен", "Комедия", "Романтика"]] {
+            var previous: [SearchSuggestion] = []
+            for page in 1...2 {
+                let batch = await catalog.load(names: genres, page: page, providers: [.aniLiberty, .animeGo])
+                XCTAssertEqual(batch.failed, [])
+                let new = RecommendationCatalog.distinct(batch.titles, after: previous, excluding: nil, series: series)
+                print("SMOTRI_FIRST_SEASONS", page, batch.titles.count, new.count, new.map { $0.metadata.title })
+                XCTAssertFalse(new.isEmpty)
+                XCTAssertTrue(RecommendationCatalog.distinct(new, after: previous + new, excluding: nil, series: series).isEmpty)
+                previous += new
+            }
+        }
+    }
+
+    @MainActor
     func testRecommendationPagesAndNewReleases() async throws {
         guard ProcessInfo.processInfo.environment["SMOTRI_RECOMMENDATIONS"] == "1" else {
             throw XCTSkip("Opt-in three-provider catalog probe.")

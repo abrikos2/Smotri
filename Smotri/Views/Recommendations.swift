@@ -129,6 +129,67 @@ enum Recommendations {
     }
 }
 
+/// A compact directory for continuations with their own subtitle and no number.
+/// One shared request covers all providers and all pages of both shelves.
+struct RecommendationSeries {
+    struct Family: Decodable {
+        let name: String
+        let english: String?
+        let year: Int?
+        enum CodingKeys: String, CodingKey {
+            case name, english = "name_english", year = "first_year"
+        }
+    }
+
+    private var byName: [String: Family] = [:]
+    init(_ families: [Family] = []) {
+        for family in families {
+            for name in [family.name, family.english].compactMap({ $0 }) {
+                let key = matchKey(name)
+                if key.count >= 5 { byName[key] = family }
+            }
+        }
+    }
+
+    func family(of name: String) -> Family? {
+        var words = searchWords(name)
+        while !words.isEmpty {
+            if let family = byName[words.joined()] { return family }
+            words.removeLast()
+        }
+        return nil
+    }
+
+    func keys(for item: SearchSuggestion, excludingSequels: Bool) -> Set<String>? {
+        let metadata = item.metadata
+        var keys = Set<String>()
+        if let id = metadata.shikimoriID, id > 0 { keys.insert("id:\(id)") }
+        for name in metadata.names where !name.isEmpty {
+            if let family = family(of: name) {
+                if excludingSequels, let start = family.year, let year = metadata.year, year > start { return nil }
+                keys.insert(matchKey(family.name))
+            }
+            if let root = SeasonContinuation.recommendationRoot(name, excludingSequels: excludingSequels) {
+                if root.count >= 3 { keys.insert(root) }
+            } else if excludingSequels { return nil }
+            if let split = name.range(of: ": ") {
+                let base = matchKey(String(name[..<split.lowerBound]))
+                if base.count >= 6 { keys.insert(base) }
+            }
+        }
+        return keys
+    }
+
+    static func fetch() async throws -> Self {
+        let path = "/anime/franchises"
+        var request = try AniAPI.makeRequest(path, query: [.init(name: "include", value: "name,name_english,first_year")])
+        request.timeoutInterval = 3
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try AniAPI.validateResponse(response, path: path)
+        return Self(try JSONDecoder().decode([Family].self, from: data))
+    }
+}
+
 @MainActor
 final class RecommendationCatalog {
     static let shared = RecommendationCatalog()
@@ -148,9 +209,19 @@ final class RecommendationCatalog {
     private var pages = PlaybackMetadataCache<Key, Page>(capacity: 96)
     private var pending: [Key: Task<Page, Error>] = [:]
     private var generation = UUID()
+    private var directory: Task<RecommendationSeries, Never>?
+
+    func series() async -> RecommendationSeries {
+        if let directory { return await directory.value }
+        let task = Task { (try? await RecommendationSeries.fetch()) ?? RecommendationSeries() }
+        directory = task
+        return await task.value
+    }
 
     func clear() {
         generation = UUID()
+        directory?.cancel()
+        directory = nil
         for task in pending.values { task.cancel() }
         pending = [:]
         pages.remove { _ in true }
@@ -219,12 +290,19 @@ final class RecommendationCatalog {
                      failed: providers.filter { received[$0] == nil })
     }
 
-    static func distinct(_ candidates: [SearchSuggestion], after previous: [SearchSuggestion], excluding source: SearchSuggestion?) -> [SearchSuggestion] {
+    static func distinct(_ candidates: [SearchSuggestion], after previous: [SearchSuggestion], excluding source: SearchSuggestion?,
+                         series: RecommendationSeries = .init()) -> [SearchSuggestion] {
         var index = FeedIdentityIndex()
-        if let source { _ = index.insert(source, at: -1) }
-        for (offset, item) in previous.enumerated() { _ = index.insert(item, at: offset) }
+        var shown = Set<String>()
+        for (offset, item) in (previous + [source].compactMap { $0 }).enumerated() {
+            _ = index.insert(item, at: offset)
+            shown.formUnion(series.keys(for: item, excludingSequels: false) ?? [])
+        }
         var result: [SearchSuggestion] = []
-        for title in candidates where index.insert(title, at: previous.count + result.count) == nil {
+        for title in candidates {
+            guard let keys = series.keys(for: title, excludingSequels: true), shown.isDisjoint(with: keys),
+                  index.insert(title, at: previous.count + 1 + result.count) == nil else { continue }
+            shown.formUnion(keys)
             result.append(title)
         }
         return result
@@ -258,7 +336,9 @@ final class RecommendationResults {
 
     func retry() { if !fetching { trigger += 1 } }
 
-    func load(_ input: Request, source: SearchSuggestion?, history: [WatchHistoryTitle]) async {
+    func load(_ input: Request, source: SearchSuggestion?, history: [WatchHistoryTitle],
+              catalog: RecommendationCatalog = .shared, directory: RecommendationSeries? = nil,
+              fetch: @escaping @MainActor (RecommendationCatalog.Key) async throws -> RecommendationCatalog.Page = RecommendationCatalog.fetch) async {
         if input != request {
             request = input
             results = []
@@ -292,17 +372,29 @@ final class RecommendationResults {
                 names = chosen
                 providers = [.aniLiberty, .animeGo] + (YummyAnime.shared.hasKey ? [.yummy] : [])
             }
-            let batch = await RecommendationCatalog.shared.load(names: names, page: page, providers: providers)
-            try Task.checkCancellation()
-            guard generation == token else { return }
+            let series = if let directory { directory } else { await catalog.series() }
+            // A whole page can be sequels. Keep going until a card can
+            // trigger the next load, or the server runs out/repeats a page.
+            var seenPages = Set<[String]>()
+            while !providers.isEmpty {
+                try Task.checkCancellation()
+                guard generation == token else { return }
+                let batch = await catalog.load(names: names, page: page, providers: providers, fetch: fetch)
+                try Task.checkCancellation()
+                guard generation == token else { return }
+                unavailable = batch.failed
+                failed = !unavailable.isEmpty && batch.titles.isEmpty && batch.remaining.isEmpty
+                if failed { break }
+                let new = RecommendationCatalog.distinct(batch.titles, after: results, excluding: source, series: series)
+                page += 1
+                providers = batch.remaining
+                if !new.isEmpty {
+                    results.append(contentsOf: new)
+                    break
+                }
+                if !seenPages.insert(batch.titles.map(\.id)).inserted { providers = [] }
+            }
             consumed = attempt
-            unavailable = batch.failed
-            failed = !unavailable.isEmpty && batch.titles.isEmpty
-            guard !failed else { return }
-            let new = RecommendationCatalog.distinct(batch.titles, after: results, excluding: source)
-            results.append(contentsOf: new)
-            page += 1
-            providers = new.isEmpty ? [] : batch.remaining
         } catch {
             if !Task.isCancelled, generation == token { failed = true }
         }

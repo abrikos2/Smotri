@@ -382,13 +382,16 @@ struct AniLibertyView: View {
                             .frame(width: 40, height: 40).clipShape(Circle())
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(result.primary.presentation.title).font(.system(size: 16)).lineLimit(1).truncationMode(.middle)
-                                if let subtitle = result.primary.presentation.subtitle {
-                                    Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1).truncationMode(.middle)
+                                    .minimumScaleFactor(0.88)
+                                HStack(spacing: 6) {
+                                    if let subtitle = result.primary.presentation.subtitle {
+                                        Text(subtitle).font(.system(size: 14)).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Text(result.providersLabel).font(.system(size: 11)).fixedSize()
                                 }
+                                .foregroundStyle(SmotriTheme.muted)
                             }
-                            Spacer(minLength: 0)
-                            Text(result.providersLabel)
-                                .font(.system(size: 11)).foregroundStyle(SmotriTheme.muted)
                         }
                         .padding(.horizontal, 16).frame(height: 64)
                         .contentShape(Rectangle())

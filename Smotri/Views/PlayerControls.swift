@@ -836,13 +836,16 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("Сезоны и части").font(.headline).padding(.top, 14)
                                     ForEach(seasons) { season in
-                                        Button {
-                                            showsEpisodes = false
-                                            onSeason?(season)
-                                        } label: { seasonRow(season) }
-                                        .buttonStyle(.plain)
-                                        .disabled(loading || season.isCurrent || !season.available)
-                                        .accessibilityAddTraits(season.isCurrent ? .isSelected : [])
+                                        if season.isCurrent || !season.available {
+                                            seasonRow(season).accessibilityAddTraits(season.isCurrent ? .isSelected : [])
+                                        } else {
+                                            Button {
+                                                showsEpisodes = false
+                                                onSeason?(season)
+                                            } label: { seasonRow(season) }
+                                            .buttonStyle(.plain)
+                                            .disabled(loading)
+                                        }
                                     }
                                 }
                             }

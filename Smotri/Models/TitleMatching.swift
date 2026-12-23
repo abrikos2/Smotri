@@ -63,7 +63,7 @@ func titleSearchScore(query: String, names: [String]) -> Int {
     }.max() ?? 0
 }
 
-private func searchWords(_ text: String) -> [String] {
+func searchWords(_ text: String) -> [String] {
     text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
         .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
 }

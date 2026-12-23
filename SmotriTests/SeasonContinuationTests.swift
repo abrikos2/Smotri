@@ -15,6 +15,22 @@ struct SeasonContinuationTests {
         return SeasonContinuation.numbered(after: releases[index], franchises: [.init(franchiseReleases: entries.reversed())])
     }
 
+    @Test func alternateDubsKeepSeasonOrderAndPlayTheMatchingEdition() {
+        let a = release(406, "Код Гиасс: Восставший Лелуш R1")
+        let b = release(407, "Код Гиасс: Восстание Лелуша R2")
+        func dub(_ id: Int, _ original: Release) -> Release {
+            Release(id: id, shikimori: original.shikimori, name: .init(main: original.name.main + " — новый дубляж", english: nil),
+                    year: original.year, poster: nil, description: nil, episodes: nil, type: original.type)
+        }
+        let otherA = dub(9782, a), otherB = dub(10151, b)
+        let all = [a, b, otherA, otherB]
+        let entries = all.enumerated().map { Franchise.Entry(release: $0.element, sortOrder: $0.offset + 1) }
+        let directory = SeasonContinuation.directory(current: otherA, franchises: [.init(franchiseReleases: entries.reversed())])
+        #expect(directory.map(\.title) == [otherA.name.main, otherB.name.main])
+        #expect(directory.map(\.automatic) == [false, true])
+        #expect(sequels(all).first?.title == b.name.main)
+    }
+
     @Test func splitCourBeforeNumberedSequel() {
         let first = release(9886, "Дни Сакамото")
         let part = release(9969, "Дни Сакамото. Часть 2")
