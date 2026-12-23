@@ -9,6 +9,12 @@ private func yummyHTTPSURL(_ value: String?) -> URL? {
 }
 
 struct YummyTitle: Decodable, Identifiable {
+    struct Genre: Decodable { let title: String }
+    struct Status: Decodable { let alias: String? }
+    struct Airing: Decodable { let aired: Int?; let next_date: Double? }
+    var genres: [Genre]? = nil
+    var animeStatus: Status? = nil
+    var airing: Airing? = nil
     struct Poster: Decodable { let medium: String?; let fullsize: String? }
     struct RemoteIDs: Decodable {
         let shikimoriID: Int?
@@ -28,6 +34,7 @@ struct YummyTitle: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id = "anime_id", alias = "anime_url", title, year, description, poster
         case remoteIDs = "remote_ids"
+        case genres, animeStatus = "anime_status", airing = "episodes"
         case originalTitle = "original_title", otherTitles = "other_titles", japanese
     }
     var posterURL: URL? { yummyHTTPSURL(poster?.medium ?? poster?.fullsize) }
@@ -42,6 +49,9 @@ struct YummyTitle: Decodable, Identifiable {
 /// Keep identity tied to the selected numeric catalogue ID, and use only
 /// metadata fields from the detail response, not a guessed title or URL.
 struct YummyTitleDetail: Decodable {
+    var genres: [YummyTitle.Genre]? = nil
+    var animeStatus: YummyTitle.Status? = nil
+    var airing: YummyTitle.Airing? = nil
     let alias: String?
     let description: String?
     let poster: YummyTitle.Poster?
@@ -55,6 +65,7 @@ struct YummyTitleDetail: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case id = "anime_id", alias = "anime_url", description, poster, title, year, japanese
+        case genres, animeStatus = "anime_status", airing = "episodes"
         case originalTitle = "original_title", otherTitles = "other_titles", remoteIDs = "remote_ids"
     }
 }
@@ -75,7 +86,8 @@ extension YummyTitle {
             + (detail.otherTitles ?? []) + (otherTitles ?? [])
         var seen = Set<String>()
         let aliases = additional.filter { !$0.isEmpty && seen.insert(matchKey($0)).inserted }
-        return YummyTitle(id: id, alias: alias.isEmpty ? (detail.alias ?? alias) : alias, title: title,
+        return YummyTitle(genres: detail.genres ?? genres, animeStatus: detail.animeStatus ?? animeStatus, airing: detail.airing ?? airing,
+                          id: id, alias: alias.isEmpty ? (detail.alias ?? alias) : alias, title: title,
                           originalTitle: detail.originalTitle ?? originalTitle,
                           otherTitles: aliases, japanese: detail.japanese ?? japanese,
                           year: detail.year ?? year, description: description ?? detail.description, poster: poster ?? detail.poster,

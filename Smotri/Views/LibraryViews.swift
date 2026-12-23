@@ -50,6 +50,9 @@ struct VisibleFeedRows: PreferenceKey {
 
 extension EnvironmentValues {
     @Entry var visibleFeedRows: [FeedRow: [String]] = [:]
+    @Entry var expandedFeedTitle: Binding<FeedSelection?> = .constant(nil)
+    @Entry var rowOffsets: Binding<[FeedRow: String]> = .constant([:])
+    @Entry var editingSearch = false
 }
 
 struct FeaturedReleaseView: View {
@@ -59,6 +62,10 @@ struct FeaturedReleaseView: View {
     @Binding var selection: FeedSelection?
     let openDetail: (FeedTitle) -> Void
     let open: (FeedTitle) -> Void
+    var reachedEnd: (() -> Void)? = nil
+    @Environment(\.expandedFeedTitle) private var expanded
+    @Environment(\.rowOffsets) private var offsets
+    @Environment(\.editingSearch) private var editingSearch
     @State private var scrollID: String?
     @State private var hoveredID: String?
     @FocusState private var keyboardFocus: Bool
@@ -67,14 +74,20 @@ struct FeaturedReleaseView: View {
 
     private var activeID: String? { selection?.row == row ? selection?.id : nil }
     private var selectedIndex: Int? { releases.firstIndex { $0.id == activeID } }
-    private var selected: FeedTitle? { selectedIndex.map { releases[$0] } }
+    private var selected: FeedTitle? {
+        guard expanded.wrappedValue == selection else { return nil }
+        return selectedIndex.map { releases[$0] }
+    }
     private var currentIndex: Int { selectedIndex ?? firstIndex }
     private var posterSize: CGSize {
         let width = min(190, max(138, viewport.width * 0.125))
         return CGSize(width: width, height: width * 1.48)
     }
     private var firstIndex: Int { releases.firstIndex { $0.id == scrollID } ?? 0 }
-    private var visibleCount: Int { max(1, Int(viewport.width * 0.90 / posterSize.width)) }
+    private var visibleCount: Int {
+        let inset = max(0, SmotriTheme.sideInset(viewport.width) - 44)
+        return max(1, Int((viewport.width - 2 * inset - 88) / posterSize.width))
+    }
     private var animation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.2) }
 
     var body: some View {
@@ -85,6 +98,9 @@ struct FeaturedReleaseView: View {
                     LazyHStack(spacing: 0) {
                         ForEach(releases) { item in
                             poster(item).id(item.id)
+                                .onScrollVisibilityChange(threshold: 0.6) { visible in
+                                    if visible, item.id == releases.last?.id { reachedEnd?() }
+                                }
                         }
                     }
                     .scrollTargetLayout()
@@ -93,8 +109,12 @@ struct FeaturedReleaseView: View {
                 .frame(height: posterSize.height + 24)
                 .scrollIndicators(.hidden)
                 .scrollPosition(id: $scrollID, anchor: .leading)
+                .onChange(of: scrollID) { _, value in
+                    if let value { offsets.wrappedValue[row] = value }
+                }
+                .onChange(of: visibleCount) { _, _ in revealSelection() }
                 .onChange(of: releases.map(\.id)) { _, ids in
-                    if let activeID, !ids.contains(activeID) { selection = nil }
+                    if let activeID, !ids.contains(activeID) { selection = nil; expanded.wrappedValue = nil }
                     if let scrollID, !ids.contains(scrollID) { self.scrollID = ids.first }
                 }
                 arrow(1)
@@ -105,11 +125,13 @@ struct FeaturedReleaseView: View {
                     .id(selected.id)
                     .transition(.opacity)
                 HStack(spacing: 6) {
-                    Button { open(selected) } label: {
-                        Text(selected.history == nil ? "СМОТРЕТЬ" : "ПРОДОЛЖИТЬ").tracking(1)
-                    }.buttonStyle(LibrixButtonStyle())
+                    if !selected.isAnnouncement {
+                        Button { open(selected) } label: {
+                            Text(selected.history == nil ? "СМОТРЕТЬ" : "ПРОДОЛЖИТЬ").tracking(1)
+                        }.buttonStyle(LibrixButtonStyle())
+                    }
                     Button { openDetail(selected) } label: { Text("РЕЛИЗ").tracking(1) }.buttonStyle(LibrixButtonStyle())
-                    Button { withAnimation(animation) { selection = nil } } label: { Image(systemName: "chevron.up") }
+                    Button { withAnimation(animation) { expanded.wrappedValue = nil } } label: { Image(systemName: "chevron.up") }
                         .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Свернуть описание")
                         .accessibilityLabel("Свернуть описание")
                     Spacer()
@@ -123,20 +145,34 @@ struct FeaturedReleaseView: View {
         .preference(key: VisibleFeedRows.self, value: [row: releases.dropFirst(firstIndex).prefix(visibleCount).map(\.id)])
         .focusable().focused($keyboardFocus).focusEffectDisabled()
         .onChange(of: selection?.row) { _, target in
-            if target == row { keyboardFocus = true }
+            if target == row && !editingSearch { keyboardFocus = true }
         }
         .onAppear {
-            if activeID != nil || (row == .updates && selection == nil) { keyboardFocus = true }
+            if let saved = offsets.wrappedValue[row], releases.contains(where: { $0.id == saved }) { scrollID = saved }
+            revealSelection()
+            if !editingSearch && (activeID != nil || (row == .updates && selection == nil)) { keyboardFocus = true }
         }
         .onKeyPress(.upArrow) { moveVertically(-1); return .handled }
         .onKeyPress(.downArrow) { moveVertically(1); return .handled }
         .onKeyPress(.leftArrow) { move(-1); return .handled }
         .onKeyPress(.rightArrow) { move(1); return .handled }
-        .onKeyPress(.return) { activate() }
-        .onKeyPress(.space) { activate() }
+        .onKeyPress(.return) {
+            guard releases.indices.contains(currentIndex) else { return .ignored }
+            let item = releases[currentIndex]
+            if item.isAnnouncement { openDetail(item) } else { open(item) }
+            return .handled
+        }
+        .onKeyPress(.space) {
+            guard releases.indices.contains(currentIndex) else { return .ignored }
+            select(releases[currentIndex])
+            return .handled
+        }
         .onKeyPress(.escape) {
             guard activeID != nil else { return .ignored }
-            withAnimation(animation) { selection = nil }
+            withAnimation(animation) {
+                if expanded.wrappedValue == nil { selection = nil }
+                expanded.wrappedValue = nil
+            }
             return .handled
         }
     }
@@ -176,7 +212,10 @@ struct FeaturedReleaseView: View {
 
     private func moveVertically(_ step: Int) {
         guard let next = verticalTarget(step) else { return }
-        withAnimation(animation) { selection = next }
+        withAnimation(animation) {
+            expanded.wrappedValue = nil
+            selection = next
+        }
     }
 
     private func verticalArrow(_ step: Int) -> some View {
@@ -201,30 +240,28 @@ struct FeaturedReleaseView: View {
         .accessibilityLabel(step < 0 ? "Предыдущий тайтл" : "Следующий тайтл")
     }
 
-    private func activate() -> KeyPress.Result {
-        if let selected { open(selected) }
-        else if releases.indices.contains(firstIndex) { select(releases[firstIndex]) }
-        else { return .ignored }
-        return .handled
-    }
-
     private func move(_ step: Int) {
         let next = currentIndex + step
         guard releases.indices.contains(next) else { return }
-        select(releases[next])
+        select(releases[next], activate: false)
     }
 
-    private func select(_ item: FeedTitle) {
-        guard let index = releases.firstIndex(where: { $0.id == item.id }) else { return }
+    private func revealSelection() {
+        guard let index = selectedIndex else { return }
+        if index < firstIndex {
+            scrollID = releases[index].id
+        } else if index >= firstIndex + visibleCount {
+            scrollID = releases[index - visibleCount + 1].id
+        }
+    }
+
+    private func select(_ item: FeedTitle, activate: Bool = true) {
         keyboardFocus = true
         let target = FeedSelection(row: row, id: item.id)
         withAnimation(animation) {
-            selection = selection == target ? nil : target
-            if index < firstIndex {
-                scrollID = item.id
-            } else if index >= firstIndex + visibleCount {
-                scrollID = releases[index - visibleCount + 1].id
-            }
+            expanded.wrappedValue = activate && expanded.wrappedValue != target ? target : nil
+            selection = target
+            revealSelection()
         }
     }
 }
@@ -729,7 +766,7 @@ private struct FeaturedInformation: View {
         let details = source?.metadata
         let genres = source?.genres.isEmpty == false ? source?.genres : item.history?.latest.genreNames
         VStack(alignment: .leading, spacing: 5) {
-            Text(item.title).font(.system(size: 46, weight: .black)).lineLimit(2).minimumScaleFactor(0.7)
+            Text(item.title).font(.system(size: 32, weight: .bold)).lineLimit(2).minimumScaleFactor(0.7)
             if let original = details?.originalTitle, !original.isEmpty {
                 Text(original).font(.system(size: 16)).lineLimit(1)
             }
@@ -738,7 +775,10 @@ private struct FeaturedInformation: View {
             }
             HStack(spacing: 10) {
                 if let source { BookmarkMenu(title: source.bookmark) }
-                if let episode = item.episode ?? latest?.latest {
+                if item.isAnnouncement {
+                    Text(item.source.flatMap { AnnouncementIndex.shared.date(for: $0) }.map { "Премьера · " + $0 } ?? "Анонс")
+                        .foregroundStyle(SmotriTheme.muted)
+                } else if let episode = item.episode ?? latest?.latest, episode > 0 {
                     Text(episodeDisplayTitle(episode)).font(.system(size: 14, weight: .black))
                         .padding(.horizontal, 12).frame(height: 36)
                         .background(SmotriTheme.accent, in: RoundedRectangle(cornerRadius: 4))
@@ -763,7 +803,7 @@ private struct FeaturedInformation: View {
             }
         }
         .task {
-            if case .liberty = item.source, item.episode != nil { return }
+            if case .liberty = item.source, (item.episode ?? 0) > 1 { return }
             fetching = true
             defer { fetching = false }
             do {
@@ -786,8 +826,10 @@ private struct FeaturedInformation: View {
                 case .liberty: break
                 }
                 try Task.checkCancellation()
-                if item.history != nil || item.episode == nil {
+                if value.playbackSource.announced { AnnouncementIndex.shared.record(value); return }
+                if item.history != nil || item.episode == nil || item.episode == 1 {
                     let episodes = try await CatalogPlaybackProvider().episodes(for: value.playbackSource)
+                    if episodes.isNominalPremiere { AnnouncementIndex.shared.record(value) }
                     latest = EpisodeAlerts.latestAvailable(in: episodes)
                 }
             } catch { /* The saved title remains playable without optional metadata. */ }

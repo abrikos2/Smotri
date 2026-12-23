@@ -69,7 +69,7 @@ struct UniversalTitleHeader: View {
                     }
                     if let releaseStatus {
                         Text(releaseStatus.label).font(.subheadline.weight(.semibold))
-                        if releaseStatus == .ongoing || releaseStatus == .anons {
+                        if releaseStatus == .ongoing {
                             if let number = schedule?.nextEpisodeNumber(),
                                let upcoming = schedule?.upcoming(Double(number)), upcoming.date != nil {
                                 Text("Серия \(number) · \(upcoming.label)")

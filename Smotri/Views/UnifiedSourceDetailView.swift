@@ -93,7 +93,7 @@ final class CatalogPlaybackProvider: PlaybackProviding {
         for value in sources {
             if case .aniLiberty(let release) = value.source, !release.genreNames.isEmpty { return release.genreNames }
         }
-        return nil
+        return sources.lazy.map { $0.source.suggestion.genres }.first { !$0.isEmpty }
     }
     private var sources: [(source: CatalogPlaybackSource, episodes: [CatalogEpisode])] = []
     private let loadEpisodes: @MainActor (CatalogPlaybackSource) async throws -> [CatalogEpisode]
@@ -725,8 +725,38 @@ final class PlaybackSession {
     }
 
     private(set) var releaseSchedule: ReleaseSchedule?
+    private var verifiedPlaceholder = false
+
+    var isAnnouncement: Bool {
+        if releaseSchedule?.status == .anons { return true }
+        if let first = releaseSchedule?.nextEpisodeNumber(), first == 1, releaseSchedule?.episodesAired == 0 { return true }
+        if episodes.contains(where: { !$0.options.isEmpty }) { return false }
+        return source.announced || verifiedPlaceholder || AnnouncementIndex.shared.contains(source.suggestion)
+    }
+
+    var premiere: String? {
+        if let date = releaseSchedule?.nextAirDate {
+            return date.formatted(.dateTime.day().month(.wide).year().hour().minute().locale(Locale(identifier: "ru_RU")))
+        }
+        if let day = AnnouncementIndex.calendarDate(releaseSchedule?.airedOn) { return day }
+        if case .yummy(let title) = source, let timestamp = title.airing?.next_date, timestamp > 0 {
+            return Date(timeIntervalSince1970: timestamp).formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "ru_RU")))
+        }
+        return AnnouncementIndex.shared.date(for: source.suggestion)
+    }
+
+    private func updateAvailability() {
+        guard history.outbox != nil else { return }
+        if isAnnouncement {
+            AnnouncementIndex.shared.record(source.suggestion, date: premiere)
+        } else if episodes.contains(where: { !$0.options.isEmpty }) {
+            AnnouncementIndex.shared.released(source.suggestion)
+        }
+    }
+
 
     var releaseStatus: ReleaseStatus? {
+        if isAnnouncement { return .anons }
         if let status = releaseSchedule?.status { return status }
         if case .aniLiberty(let release) = source, let ongoing = release.isOngoing {
             return ongoing ? .ongoing : .released
@@ -738,6 +768,7 @@ final class PlaybackSession {
         let load = fetch ?? { try await ShikimoriClient.schedule(for: self.source.metadata, knownID: knownID) }
         guard let schedule = try? await load(), !Task.isCancelled else { return }
         releaseSchedule = schedule
+        updateAvailability()
         if let selectedEpisode, showingPlayer, schedule.upcoming(selectedEpisode.number) != nil {
             closePlayer()
         }
@@ -752,6 +783,7 @@ final class PlaybackSession {
     }
 
     var displayedEpisodes: [CatalogEpisode] {
+        guard !isAnnouncement else { return [] }
         guard let next = releaseSchedule?.nextEpisodeNumber(), !episodes.contains(where: { $0.number == Double(next) }) else {
             return episodes
         }
@@ -760,7 +792,8 @@ final class PlaybackSession {
     }
 
     var playableEpisodes: [CatalogEpisode] {
-        episodes.filter { releaseSchedule?.upcoming($0.number) == nil }
+        guard !isAnnouncement else { return [] }
+        return episodes.filter { (!$0.placeholder || !$0.playbackSites.isEmpty) && releaseSchedule?.upcoming($0.number) == nil }
     }
 
     var linkedRelease: Release? {
@@ -932,7 +965,10 @@ final class PlaybackSession {
                 publishEpisodes(partial)
             }
             guard catalogRequest == current, !Task.isCancelled else { return }
+            verifiedPlaceholder = result.isNominalPremiere
             if !published || episodes != result { publishEpisodes(result) }
+            updateAvailability()
+            if isAnnouncement && showingPlayer { closePlayer() }
         } catch {
             guard catalogRequest == current, !Task.isCancelled else { return }
             if episodes.isEmpty { self.error = error.localizedDescription }
@@ -969,6 +1005,7 @@ final class PlaybackSession {
         guard showingPlayer else { return }
         await load()
         guard showingPlayer, !Task.isCancelled else { return }
+        if isAnnouncement { closePlayer(); return }
         if playableEpisodes.isEmpty {
             if error == nil {
                 error = displayedEpisodes.isEmpty ? "Не удалось найти серии для сохранённого тайтла." : "Серии ещё не вышли."
@@ -1090,7 +1127,7 @@ final class PlaybackSession {
     }
 
     func open(_ episode: CatalogEpisode) async {
-        guard releaseSchedule?.upcoming(episode.number) == nil, !episode.id.hasPrefix("scheduled:") else { return }
+        guard !isAnnouncement, !episode.placeholder || !episode.playbackSites.isEmpty, releaseSchedule?.upcoming(episode.number) == nil, !episode.id.hasPrefix("scheduled:") else { return }
         if selectedEpisode?.id == episode.id, player.currentItem?.status == .readyToPlay {
             showingPlayer = true
             if titleProgress?.isCompleted(historyEpisodeID(episode)) == true {
@@ -1652,7 +1689,7 @@ final class PlaybackSession {
         case .aniLiberty: yummyID = nil; path = nil
         }
         var genres = (provider as? CatalogPlaybackProvider)?.recommendationGenres
-        if case .aniLiberty(let release) = source, !release.genreNames.isEmpty { genres = release.genreNames }
+        if !source.suggestion.genres.isEmpty { genres = source.suggestion.genres }
         history.save(WatchProgress(releaseID: id, title: presentation.title,
                                    poster: presentation.posterURL?.absoluteString,
                                    episodeID: episodeID, episodeNumber: episode.number,
@@ -1680,16 +1717,19 @@ struct UnifiedSourceDetailView: View {
     @State private var seasonChange: Task<Void, Never>?
     var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
+    var onRecommendation: ((SearchSuggestion) -> Void)?
+    @State private var recommendations = RecommendationResults()
     @State private var relatedReleases: [Release] = []
     @State private var relatedError: String?
     @State private var confirmHistoryReset = false
 
     init(source: CatalogPlaybackSource, autoStart: Bool = false, returnsToHistory: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
          animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
-         onBack: @escaping () -> Void) {
+         onRecommendation: ((SearchSuggestion) -> Void)? = nil, onBack: @escaping () -> Void) {
         _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty), autoStart: autoStart))
         self.onLibraryPage = onLibraryPage
         self.onRelatedRelease = onRelatedRelease
+        self.onRecommendation = onRecommendation
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
         _returnsToHistory = State(initialValue: returnsToHistory)
@@ -1720,17 +1760,24 @@ struct UnifiedSourceDetailView: View {
                         VStack(alignment: .leading, spacing: 26) {
                             UniversalTitleHeader(content: session.presentation, bookmark: session.bookmark,
                                                  releaseStatus: session.releaseStatus, schedule: session.releaseSchedule)
+                            if session.isAnnouncement {
+                                Label(session.premiere.map { "Премьера · " + $0 } ?? "Дата премьеры пока не объявлена",
+                                      systemImage: "calendar").foregroundStyle(SmotriTheme.muted)
+                            } else {
                             HStack {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
                                     .buttonStyle(LibrixButtonStyle())
                                     .disabled(session.loading || session.playableEpisodes.isEmpty)
                                 Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.playableEpisodes.count)").foregroundStyle(.secondary)
                             }
+                            }
                             RelatedReleaseCards(shikimoriID: session.shikimoriID,
                                                 releases: onRelatedRelease == nil ? [] : relatedReleases,
                                                 onRelatedRelease: onRelatedRelease, onOpen: onRelatedYummy)
                             if let relatedError { Text(relatedError).font(.caption).foregroundStyle(.secondary) }
-                            if session.discoveringVoices && session.episodes.isEmpty {
+                            if session.isAnnouncement {
+                                EmptyView()
+                            } else if session.discoveringVoices && session.episodes.isEmpty {
                                 ProgressView("Загрузка серий…")
                             } else if let error = session.error, session.episodes.isEmpty {
                                 ContentUnavailableView("Не удалось загрузить серии",
@@ -1748,8 +1795,10 @@ struct UnifiedSourceDetailView: View {
                                     Task { await session.open(episode) }
                                 }
                             }
-                            if case .aniLiberty(let release) = session.source, let onRelatedRelease {
-                                RecommendationShelf(release: release, open: onRelatedRelease)
+                            if let onRecommendation {
+                                RecommendationShelf(model: recommendations, source: session.source.suggestion) { item, _ in
+                                    onRecommendation(item)
+                                }
                             }
                         }
                         .padding(28)
@@ -1792,7 +1841,15 @@ struct UnifiedSourceDetailView: View {
             }
         }
         .task {
-            if autoStart {
+            if session.source.announced {
+                session.closePlayer()
+                AnnouncementIndex.shared.record(session.source.suggestion)
+                if case .yummy(let title) = session.source, let detail = try? await YummyAnime.shared.detail(for: title),
+                   let timestamp = detail.airing?.next_date, timestamp > 0 {
+                    AnnouncementIndex.shared.record(.yummy(detail), date: Date(timeIntervalSince1970: timestamp)
+                        .formatted(.dateTime.day().month(.wide).year().locale(Locale(identifier: "ru_RU"))))
+                }
+            } else if autoStart {
                 await session.startPlaybackFromHistory()
             } else {
                 await session.load()

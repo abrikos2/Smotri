@@ -45,6 +45,25 @@ final class YummyAnime {
         revision += 1
     }
 
+    private struct CatalogResponse<Value: Decodable>: Decodable { let response: Value }
+
+    func catalogRequest<Value: Decodable>(path: String, items: [URLQueryItem] = []) async throws -> Value {
+        guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }
+        let version = revision
+        var parts = URLComponents(string: "https://api.yani.tv")!
+        parts.path = path
+        if !items.isEmpty { parts.queryItems = items }
+        guard let url = parts.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue(key, forHTTPHeaderField: "X-Application")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("ru", forHTTPHeaderField: "Lang")
+        let (data, response) = try await accountSession.data(for: request)
+        guard version == revision else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(CatalogResponse<Value>.self, from: data).response
+    }
+
     func search(_ query: String) async throws -> [YummyTitle] {
         struct Response: Decodable { let response: [YummyTitle] }
         guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }

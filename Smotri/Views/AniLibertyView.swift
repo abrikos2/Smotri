@@ -20,14 +20,8 @@ enum LibraryPage: String, CaseIterable {
     }
 }
 
-private indirect enum DetailRoute {
-    case release(Release)
-    case animeGo(AnimeGoTitle)
-    case yummy(YummyTitle, returnTo: DetailRoute?)
-}
-
 private enum SourceAccountSheet: String, Identifiable {
-    case aniLiberty, animeGo, yummyAnime, playbackSettings
+    case aniLiberty, animeGo, yummyAnime, playbackSettings, notificationSettings
 
     var id: String { rawValue }
 }
@@ -61,42 +55,31 @@ struct AniLibertyView: View {
     @State private var pageStack: [LibraryPage] = []
     @State private var selectedCatalogID: Int?
     @State private var feedSelection: FeedSelection?
+    @State private var expandedTitle: FeedSelection?
+    @State private var recommendations = RecommendationResults()
+    @State private var rowOffsets: [FeedRow: String] = [:]
     @State private var visibleRows: [FeedRow: [String]] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animeUpdates: [FeedTitle] = []
     @State private var yummyUpdates: [FeedTitle] = []
     @State private var feedFilter: PlaybackProviderID?
     @State private var feedWarnings: [String] = []
-    @State private var route: DetailRoute?
+    @State private var lastFeedRevision = -1
+    @State private var lastFeedUpdate = Date.distantPast
+    @State private var route: SearchSuggestion?
     @State private var autoStart = false
     @State private var loading = false
     @State private var error: String?
 
     var body: some View {
-        if case let .yummy(title, parent) = route {
-            UnifiedSourceDetailView(source: .yummy(title), autoStart: autoStart, returnsToHistory: autoStart && page == .history, onRelatedYummy: { next in
-                autoStart = false
-                route = .yummy(next, returnTo: .yummy(title, returnTo: parent))
-            }, animeGo: uniqueMatch(animeGo, where: { matchesExternalTitles($0, title) }),
-               liberty: uniqueMatch(nativeSearchItems, where: { matchesYummy($0, title) }),
-               onLibraryPage: navigateFromPlayer) { autoStart = false; route = parent }
-            .id("yummy:\(title.id)")
-        } else if case let .animeGo(title) = route {
-            UnifiedSourceDetailView(source: .animeGo(title), autoStart: autoStart, returnsToHistory: autoStart && page == .history,
-                                    yummy: uniqueMatch(yummyItems, where: { matchesExternalTitles(title, $0) }),
-                                    liberty: uniqueMatch(nativeSearchItems, where: { matches($0, title) }),
-                                    onLibraryPage: navigateFromPlayer) { autoStart = false; route = nil }
-                .id(title.id)
-        } else if case let .release(selected) = route {
-            ReleaseDetailView(release: selected, animeGo: uniqueMatch(animeGo, where: { matches(selected, $0) }),
-                              yummyTitle: uniqueMatch(yummyItems, where: { matchesYummy(selected, $0) }),
-                              autoStart: autoStart,
-                              returnsToHistory: autoStart && page == .history,
-                              onLibraryPage: navigateFromPlayer,
-                              onYummy: { route = .yummy($0, returnTo: .release(selected)) }) {
+        if let selected = route {
+            ReleaseDetailView(initial: selected, animeGo: animeGo, yummy: yummyItems, liberty: nativeSearchItems,
+                              autoStart: autoStart, returnsToHistory: autoStart && page == .history,
+                              onLibraryPage: navigateFromPlayer) {
                 autoStart = false
                 route = nil
             }
+            .id(selected.id)
         } else {
             GeometryReader { geometry in
                 VStack(spacing: 0) {
@@ -145,8 +128,10 @@ struct AniLibertyView: View {
                         releaseWheel(viewport: geometry.size)
                     case .catalog:
                         LibrixCatalogPage(viewport: geometry.size, reload: catalogReload,
-                                          state: catalogState, selectedID: $selectedCatalogID) { release in
-                            autoStart = false; route = .release(release)
+                                          state: catalogState, selectedID: $selectedCatalogID, openUpcoming: { suggestion in
+                            autoStart = false; route = suggestion
+                        }) { release in
+                            autoStart = false; route = .liberty(release)
                         }
                     case .favorites:
                         BookmarksPage(account: account, viewport: geometry.size, openError: historyError) { item in
@@ -163,7 +148,7 @@ struct AniLibertyView: View {
                         if let anchor, searchFocused, (!searchResults.isEmpty || !searchWarnings.isEmpty), search.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 {
                             let rect = proxy[anchor]
                             suggestionList
-                                .frame(width: rect.width, height: min(384, CGFloat(searchResults.count) * 64 + (searchWarnings.isEmpty ? 0 : 48)))
+                                .frame(width: max(rect.width, min(470, proxy.size.width - rect.minX - 18)), height: min(384, CGFloat(searchResults.count) * 64 + (searchWarnings.isEmpty ? 0 : 48)))
                                 .offset(x: rect.minX, y: rect.maxY + 4)
                         }
                     }
@@ -185,8 +170,8 @@ struct AniLibertyView: View {
                     AnimeGoNativeLoginSheet(account: animeGoAccount)
                 case .yummyAnime:
                     YummySettingsView(service: yummy)
-                case .playbackSettings:
-                    PlaybackSettingsSheet(onClearCache: clearCache)
+                case .playbackSettings, .notificationSettings:
+                    PlaybackSettingsSheet(onClearCache: clearCache, section: source == .notificationSettings ? .notifications : .playback)
                 }
             }
             .task(id: [account.sessionID ?? "", String(yummy.revision), String(animeGoAccount.revision)]) {
@@ -196,49 +181,24 @@ struct AniLibertyView: View {
     }
 
     private var episodeAlertsPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Новые серии").font(.headline)
-            if alerts.unread.isEmpty {
-                Text("Нет новых серий в избранном").foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(alerts.unread) { alert in
-                            Button {
-                                guard let bookmark = BookmarkStore.shared.items.first(where: { $0.id == alert.id }) else { return }
-                                showingAlerts = false
-                                Task { await openBookmark(bookmark) }
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(alert.title).fontWeight(.semibold)
-                                    Text([episodeDisplayTitle(alert.episode), alert.service].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .frame(maxHeight: 240)
-            }
-            Divider()
-            HStack {
-                Button("Проверить") { Task { await alerts.check(BookmarkStore.shared.items) } }
-                    .disabled(alerts.checking)
-                Spacer()
-                Button("Настройки") {
-                    showingAlerts = false
-                    sourceAccountSheet = .playbackSettings
-                }
-            }
-        }
-        .padding(16)
-        .frame(width: 310)
+        EpisodeAlertsPanel(alerts: alerts, open: { bookmark in
+            showingAlerts = false
+            Task { await openBookmark(bookmark) }
+        }, settings: {
+            showingAlerts = false
+            sourceAccountSheet = .notificationSettings
+        }, browse: {
+            showingAlerts = false
+            navigate(.catalog)
+        })
     }
 
     private func clearCache() async throws {
         try await PosterCache.shared.clear()
         CatalogPlaybackProvider.clearCache()
+        Recommendations.clearCache()
+        recommendations = RecommendationResults()
+        rowOffsets.removeAll()
         AnimeGoSearch.clearDescriptionCache()
         AnimeGoAccount.shared.clearResponseCache()
         URLCache.shared.removeAllCachedResponses()
@@ -251,6 +211,7 @@ struct AniLibertyView: View {
         yummyUpdates = []
         feedWarnings = []
         feedSelection = nil
+        expandedTitle = nil
         loading = false
         error = nil
         searchResults = []
@@ -273,6 +234,7 @@ struct AniLibertyView: View {
         if pageStack.count > 30 { pageStack.removeFirst() }
         page = destination
         feedSelection = nil
+        expandedTitle = nil
         searchFocused = false
         search = ""
     }
@@ -295,8 +257,8 @@ struct AniLibertyView: View {
             Task {
                 let ready = await source.enrichedSource()
                 guard historyOpenRequest == request, page == origin, route == nil else { return }
-                autoStart = play
-                route = ready.route
+                autoStart = play && !ready.playbackSource.announced && !AnnouncementIndex.shared.contains(ready)
+                route = ready
             }
         } else if let history = item.history {
             Task { await openHistory(history, play: play) }
@@ -322,7 +284,11 @@ struct AniLibertyView: View {
                         }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                     .id(FeedRow.updates)
-                    .onChange(of: feedFilter) { _, _ in feedSelection = nil }
+                    .onChange(of: feedFilter) { _, _ in
+                        feedSelection = nil
+                        expandedTitle = nil
+                        rowOffsets[.updates] = nil
+                    }
                     if !current.isEmpty {
                         FeaturedReleaseView(releases: current, viewport: viewport, row: .updates, selection: $feedSelection,
                                             openDetail: { showFeedTitle($0, play: false) }, open: { showFeedTitle($0, play: true) })
@@ -339,9 +305,9 @@ struct AniLibertyView: View {
                                             openDetail: { showFeedTitle($0, play: false) }, open: { showFeedTitle($0, play: true) })
                         if let historyError { Text(historyError).foregroundStyle(SmotriTheme.muted) }
                     }
-                    RecommendationShelf(history: titles, viewport: viewport, selection: $feedSelection,
-                                        play: { autoStart = true; route = .release($0) }) { autoStart = false; route = .release($0) }
-                        .id(titles.map(\.id))
+                    RecommendationShelf(model: recommendations, history: titles, viewport: viewport, selection: $feedSelection) { item, play in
+                        showFeedTitle(FeedTitle(item), play: play)
+                    }
                         .padding(.vertical, 12)
                         .id(FeedRow.recommendations)
                 }
@@ -352,6 +318,12 @@ struct AniLibertyView: View {
             .scrollIndicators(.hidden)
             .background(SmotriTheme.background)
             .environment(\.visibleFeedRows, visibleRows)
+            .environment(\.expandedFeedTitle, $expandedTitle)
+            .environment(\.rowOffsets, $rowOffsets)
+            .environment(\.editingSearch, searchFocused)
+            .onAppear {
+                if let row = feedSelection?.row { reader.scrollTo(row, anchor: .top) }
+            }
             .onPreferenceChange(VisibleFeedRows.self) { visibleRows = $0 }
             .onChange(of: feedSelection?.row) { _, selection in
                 guard let selection else { return }
@@ -359,7 +331,10 @@ struct AniLibertyView: View {
                     reader.scrollTo(selection, anchor: .top)
                 }
             }
-            .task(id: [yummy.revision, cacheRevision]) { await load() }
+            .task(id: [yummy.revision, cacheRevision]) {
+                if feed.isEmpty || !feedWarnings.isEmpty || lastFeedRevision != yummy.revision ||
+                   Date().timeIntervalSince(lastFeedUpdate) >= 300 { await load() }
+            }
         }
     }
 
@@ -428,7 +403,7 @@ struct AniLibertyView: View {
 
     private func openSuggestion(_ suggestion: GroupedSearchSuggestion) {
         autoStart = false
-        route = suggestion.playbackPrimary.route
+        route = suggestion.playbackPrimary
         searchFocused = false
         search = ""
         searchResults = []
@@ -464,7 +439,7 @@ struct AniLibertyView: View {
     private func openBookmark(_ item: BookmarkTitle) async {
         autoStart = false
         do {
-            route = try await item.resolvedSource().route
+            route = try await item.resolvedSource()
             alerts.markRead(item.id)
             historyError = nil
         } catch {
@@ -479,10 +454,10 @@ struct AniLibertyView: View {
         var failure: Error?
         for item in title.records {
             do {
-                let destination = try await item.resolvedSource().route
+                let destination = try await item.resolvedSource()
                 guard historyOpenRequest == request, page == origin, route == nil else { return }
                 historyError = nil
-                autoStart = play
+                autoStart = play && !destination.playbackSource.announced && !AnnouncementIndex.shared.contains(destination)
                 route = destination
                 return
             } catch {
@@ -509,6 +484,8 @@ struct AniLibertyView: View {
         }
         let (g, y) = await (go, videos)
         guard !Task.isCancelled, releaseRequest == request else { return }
+        lastFeedUpdate = Date()
+        lastFeedRevision = yummy.revision
         feedWarnings = []
         if error != nil { feedWarnings.append("AniLiberty") }
         if let g { animeUpdates = g } else { feedWarnings.append("AnimeGo") }
@@ -540,17 +517,6 @@ struct AniLibertyView: View {
     }
 }
 
-
-
-private extension SearchSuggestion {
-    var route: DetailRoute {
-        switch self {
-        case .liberty(let value): .release(value)
-        case .animeGo(let value): .animeGo(value)
-        case .yummy(let value): .yummy(value, returnTo: nil)
-        }
-    }
-}
 
 
 private struct SearchFieldBounds: PreferenceKey {

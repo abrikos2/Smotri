@@ -6,6 +6,7 @@ import Observation
 final class CatalogBrowserState {
     var filter = CatalogFilter()
     var showFilters = false
+    var showAnnouncements = false
     var items: [Release] = []
     var genres: [Release.Genre] = []
     var currentPage = 0
@@ -34,6 +35,7 @@ struct LibrixCatalogPage: View {
     let reload: Int
     @Bindable var state: CatalogBrowserState
     @Binding var selectedID: Int?
+    let openUpcoming: (SearchSuggestion) -> Void
     let open: (Release) -> Void
     private var years: [Int] { Array((1960...Calendar.current.component(.year, from: Date()) + 1).reversed()) }
 
@@ -41,7 +43,17 @@ struct LibrixCatalogPage: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Каталог релизов").font(.system(size: 20, weight: .medium)).padding(.top, 16)
+                    HStack {
+                        Text("Каталог релизов").font(.system(size: 20, weight: .medium))
+                        Spacer()
+                        Picker("Раздел каталога", selection: $state.showAnnouncements) {
+                            Text("Релизы").tag(false)
+                            Text("Анонсы").tag(true)
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    }.padding(.top, 16)
+                    if state.showAnnouncements {
+                        AnnouncementList(reload: reload, open: openUpcoming)
+                    } else {
                     Text("Вы можете выбрать жанры и года для более тонкой настройки списка релизов")
                         .font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).padding(.bottom, 16)
                     if state.showFilters { filters }
@@ -68,7 +80,7 @@ struct LibrixCatalogPage: View {
                         Text(error).font(.system(size: 13)).foregroundStyle(.orange)
                     }
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(state.items) { release in
+                        ForEach(state.items.filter { !AnnouncementIndex.shared.contains(.liberty($0)) }) { release in
                             CatalogTitleRow(title: release.name.main, subtitle: release.name.english, year: release.year,
                                             poster: PosterReference(CatalogTitleMetadata(release)), description: release.description, sources: "AniLiberty",
                                             genres: release.genreNames, type: release.type?.description ?? release.type?.value,
@@ -93,6 +105,7 @@ struct LibrixCatalogPage: View {
                                 .frame(maxWidth: .infinity).frame(height: 36)
                                 .background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 4))
                         }.buttonStyle(.plain).disabled(state.loading)
+                    }
                     }
                 }
                 .padding(.horizontal, SmotriTheme.sideInset(viewport.width))
@@ -194,4 +207,54 @@ struct LibrixCatalogPage: View {
 struct CatalogTaskKey: Hashable {
     let filter: CatalogFilter
     let reload: Int
+}
+
+private struct AnnouncementList: View {
+    let reload: Int
+    let open: (SearchSuggestion) -> Void
+    @State private var page = 1
+    @State private var loading = false
+    @State private var failed = false
+    @State private var more = true
+    @State private var retry = 0
+
+    var body: some View {
+        let rows = FeedTitle.interleaved([AnnouncementIndex.shared.entries.map { FeedTitle($0) }])
+        LazyVStack(alignment: .leading, spacing: 10) {
+            ForEach(rows) { row in
+                if let source = row.source {
+                    let info = source.metadata
+                    CatalogTitleRow(title: row.title, subtitle: info.originalTitle, year: info.year,
+                                    poster: row.poster, description: AnnouncementIndex.shared.date(for: source).map { "Премьера · " + $0 },
+                                    sources: info.provider.rawValue, genres: source.genres, type: "Анонс", bookmark: source.bookmark)
+                        .contentShape(Rectangle()).onTapGesture { open(source) }
+                        .accessibilityAddTraits(.isButton).accessibilityAction { open(source) }
+                }
+            }
+            if loading { ProgressView().frame(maxWidth: .infinity) }
+            if failed {
+                Button("Обновить анонсы") { retry += 1 }.buttonStyle(LibrixButtonStyle())
+            } else if more && !loading {
+                Color.clear.frame(height: 1).onAppear { if !rows.isEmpty { page += 1 } }
+            } else if rows.isEmpty && !loading {
+                Text("Анонсов пока нет").foregroundStyle(SmotriTheme.muted)
+            }
+        }
+        .task(id: [page, reload, retry, YummyAnime.shared.revision]) {
+            loading = true
+            defer { loading = false }
+            let index = page
+            async let anime = try? AnimeGoSearch.catalog(page: index, announcements: true)
+            async let yummy = try? YummyAnime.shared.catalog(page: index, announcements: true)
+            let (go, ya) = await (anime, yummy)
+            guard !Task.isCancelled else { return }
+            failed = go == nil && ya == nil
+            let groups = [(go ?? []).map { FeedTitle(.animeGo($0)) }, (ya ?? []).map { FeedTitle(.yummy($0)) }]
+            let before = AnnouncementIndex.shared.entries.count
+            for row in FeedTitle.interleaved(groups) {
+                if let source = row.source { AnnouncementIndex.shared.record(source) }
+            }
+            more = AnnouncementIndex.shared.entries.count > before || (index == 1 && !failed)
+        }
+    }
 }

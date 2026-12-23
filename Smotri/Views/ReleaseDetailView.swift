@@ -117,47 +117,49 @@ struct UnifiedEpisodeList: View {
 
 }
 
-/// All entry points share PlaybackSession; this wrapper only owns franchise navigation.
+/// Keep the same back stack for related seasons and recommendations from every provider.
 struct ReleaseDetailView: View {
-    let release: Release
-    let animeGo: AnimeGoTitle?
-    let yummyTitle: YummyTitle?
-    let onYummy: (YummyTitle) -> Void
-    let onBack: () -> Void
+    let initial: SearchSuggestion
+    let animeGo: [AnimeGoTitle]
+    let yummy: [YummyTitle]
+    let liberty: [Release]
     let autoStart: Bool
     let returnsToHistory: Bool
-    let onLibraryPage: ((LibraryPage) -> Void)?
-    @State private var current: Release
-    @State private var seasonStack: [Release] = []
+    let onLibraryPage: (LibraryPage) -> Void
+    let onBack: () -> Void
+    @State private var stack: [SearchSuggestion] = []
+    @State private var didOpenRelated = false
 
-    init(release: Release, animeGo: AnimeGoTitle?, yummyTitle: YummyTitle?,
-         autoStart: Bool = false, returnsToHistory: Bool = false, onLibraryPage: ((LibraryPage) -> Void)? = nil, onYummy: @escaping (YummyTitle) -> Void, onBack: @escaping () -> Void) {
-        self.release = release
-        self.animeGo = animeGo
-        self.yummyTitle = yummyTitle
-        self.autoStart = autoStart
-        self.returnsToHistory = returnsToHistory
-        self.onLibraryPage = onLibraryPage
-        self.onYummy = onYummy
-        self.onBack = onBack
-        _current = State(initialValue: release)
+    private func push(_ item: SearchSuggestion) {
+        didOpenRelated = true
+        stack.append(item)
     }
 
     var body: some View {
-        UnifiedSourceDetailView(source: .aniLiberty(current),
-                                autoStart: autoStart && seasonStack.isEmpty,
-                                returnsToHistory: returnsToHistory && seasonStack.isEmpty,
-                                onRelatedYummy: onYummy,
-                                animeGo: current.id == release.id ? animeGo : nil,
-                                yummy: current.id == release.id ? yummyTitle : nil,
+        let current = stack.last ?? initial
+        let go = uniqueMatch(animeGo) { current.matchesPlaybackHint(.animeGo($0)) }
+        let other = uniqueMatch(yummy) { current.matchesPlaybackHint(.yummy($0)) }
+        let native = uniqueMatch(liberty) { current.matchesPlaybackHint(.liberty($0)) }
+        UnifiedSourceDetailView(source: current.playbackSource,
+                                autoStart: autoStart && !didOpenRelated,
+                                returnsToHistory: returnsToHistory && !didOpenRelated,
+                                onRelatedYummy: { push(.yummy($0)) },
+                                animeGo: go, yummy: other, liberty: native,
                                 onLibraryPage: onLibraryPage,
-                                onRelatedRelease: { next in
-                                    seasonStack.append(current)
-                                    current = next
-                                }) {
-            if let previous = seasonStack.popLast() { current = previous }
-            else { onBack() }
+                                onRelatedRelease: { push(.liberty($0)) },
+                                onRecommendation: push) {
+            if stack.isEmpty { onBack() } else { stack.removeLast() }
         }
         .id(current.id)
+    }
+}
+
+private extension SearchSuggestion {
+    func matchesPlaybackHint(_ other: SearchSuggestion) -> Bool {
+        guard provider != other.provider else { return false }
+        switch (self, other) {
+        case (.liberty(let a), .yummy(let b)), (.yummy(let b), .liberty(let a)): return matchesYummy(a, b)
+        default: return metadata.confirmsIdentity(with: other.metadata)
+        }
     }
 }

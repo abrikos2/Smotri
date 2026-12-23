@@ -30,17 +30,12 @@ struct FeedTitle: Identifiable {
 
     static func interleaved(_ groups: [[Self]]) -> [Self] {
         var result: [Self] = []
-        var ids: Set<String> = []
-        for index in 0..<(groups.map(\.count).max() ?? 0) {
-            for group in groups where group.indices.contains(index) {
-                let item = group[index]
+        var index = FeedIdentityIndex()
+        for position in 0..<(groups.map(\.count).max() ?? 0) {
+            for group in groups where group.indices.contains(position) {
+                let item = group[position]
                 guard let source = item.source else { continue }
-                if !ids.insert(item.id).inserted {
-                    if let existing = result.firstIndex(where: { $0.id == item.id }),
-                       (item.episode ?? 0) > (result[existing].episode ?? 0) { result[existing] = item }
-                    continue
-                }
-                if let existing = result.firstIndex(where: { $0.source?.representsSameSearchTitle(as: source) == true }) {
+                if let existing = index.insert(source, at: result.count) {
                     if (item.episode ?? 0) > (result[existing].episode ?? 0) { result[existing] = item }
                 } else {
                     result.append(item)
@@ -96,8 +91,11 @@ extension SearchSuggestion {
     }
 
     var genres: [String] {
-        if case .liberty(let release) = self { return release.genreNames }
-        return []
+        switch self {
+        case .liberty(let release): release.genreNames
+        case .animeGo(let title): title.genres
+        case .yummy(let title): title.genres?.map(\.title) ?? []
+        }
     }
 }
 
@@ -184,5 +182,41 @@ extension AnimeGoTitle {
             guard let page = candidate.pageURL, isAnimeGoProviderPage(page) else { return false }
             return page.path.split(separator: "-").last.flatMap { Int($0) } == id
         }
+    }
+}
+
+/// Restrict costly cross-catalog comparisons to matching aliases or external IDs.
+/// A corrected AnimeGo slug still identifies the same provider record.
+struct FeedIdentityIndex {
+    private var ids: [String: Int] = [:]
+    private var matches: [String: Set<Int>] = [:]
+    private var originals: [Int: SearchSuggestion] = [:]
+
+    mutating func insert(_ item: SearchSuggestion, at index: Int) -> Int? {
+        var id = item.id
+        if case .animeGo(let value) = item, let number = value.path.split(separator: "-").last.flatMap({ Int($0) }) {
+            id = "animego:" + String(number)
+        }
+        if let position = ids[id] { return position }
+        let metadata = item.metadata
+        var keys = Set(metadata.lookupNames.map(matchKey).filter { $0.count >= 5 })
+        if let shiki = metadata.shikimoriID { keys.insert("shiki:\(shiki)") }
+        var possible = Set<Int>()
+        for key in keys {
+            if let values = matches[key] { possible.formUnion(values) }
+        }
+        let compatible = possible.filter { position in
+            guard let first = originals[position] else { return false }
+            if let a = first.year, let b = metadata.year, a != b { return false }
+            return first.representsSameSearchTitle(as: item)
+        }
+        if compatible.count == 1, let position = compatible.first {
+            ids[id] = position
+            return position
+        }
+        ids[id] = index
+        originals[index] = item
+        for key in keys { matches[key, default: []].insert(index) }
+        return nil
     }
 }

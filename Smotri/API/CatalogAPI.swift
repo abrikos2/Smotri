@@ -43,6 +43,11 @@ enum CatalogPlaybackAPI {
         do {
             let numbers = try await load()
             try Task.checkCancellation()
+            if numbers == [1] {
+                let voices = try await first()
+                let options = unifiedOptions(for: voices, animeID: id, episode: 1, pageURL: title.pageURL)
+                return [CatalogEpisode(id: "animego:\(id):episode:1", number: 1, options: options, placeholder: options.isEmpty)]
+            }
             if !numbers.isEmpty {
                 return numbers.map { number in
                     CatalogEpisode(id: "animego:\(id):episode:\(number)", number: Double(number), options: [],
@@ -861,6 +866,7 @@ enum AniAPI {
 
 enum AnimeGoSearch {
     /// Fetch only public title metadata, independently of the playback endpoints.
+    private static var titleGenres = PlaybackMetadataCache<String, [String]>(capacity: 512)
     @MainActor private static var descriptions = PlaybackMetadataCache<String, String>(capacity: 96)
     @MainActor private static var descriptionCacheRevision = 0
 
@@ -868,9 +874,17 @@ enum AnimeGoSearch {
     static func clearDescriptionCache() {
         descriptionCacheRevision += 1
         descriptions.remove { _ in true }
+        titleGenres.remove { _ in true }
     }
 
     @MainActor
+    static func genres(for title: AnimeGoTitle) async throws -> [String] {
+        if !title.genres.isEmpty { return title.genres }
+        if let values = titleGenres.value(for: title.path) { return values }
+        _ = try await description(for: title)
+        return titleGenres.value(for: title.path) ?? []
+    }
+
     static func description(for title: AnimeGoTitle,
                             fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String? {
         guard let url = title.pageURL, isAnimeGoProviderPage(url) else { throw URLError(.badURL) }
@@ -889,6 +903,10 @@ enum AnimeGoSearch {
         }
         guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
               let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
+        if fetch == nil {
+            AnnouncementIndex.shared.inspect(html, for: title)
+            titleGenres.insert(genres(in: html), for: title.path, ttl: 86400)
+        }
         guard let result = parseDescription(html) else { return nil }
         if fetch == nil, cacheRevision == descriptionCacheRevision {
             descriptions.insert(result, for: cacheKey, ttl: 3600)
@@ -1045,7 +1063,7 @@ enum AnimeGoSearch {
             || html.contains("/cdn-cgi/challenge-platform/") {
             throw NSError(domain: "AnimeGo.SearchAccessChallenge", code: 403)
         }
-        return parseResults(html)
+        return parseResults(html.replacingOccurrences(of: "ani-list__item", with: "ani-grid__item"))
     }
 
     /// HTML card markup can change attribute order or use nested year links.
@@ -1076,7 +1094,7 @@ enum AnimeGoSearch {
             let image = capture(#"(?is)<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#, in: block)
             let english = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bfw-lighter\b[^"']*["'][^>]*>\s*([^<]+)"#, in: block) ?? capture(#"(?is)style\s*=\s*["'][^"']*--lines-to-show\s*:\s*1\s*;?[^"']*["'][^>]*>\s*([^<]+)"#, in: block)
             let year = capture(#"(?is)\bclass\s*=\s*["'][^"']*\bani-grid__item-genres__link\b[^"']*["'][^>]*>\s*(?:<[^>]+>\s*)*(\d{4})\s*<"#, in: block).flatMap(Int.init)
-            return AnimeGoTitle(path: path, title: decode(title),
+            return AnimeGoTitle(genres: genres(in: block), announced: block.contains(">Анонс<"), path: path, title: decode(title),
                                 english: english.map { decode($0) }, year: year,
                                 posterURL: image.flatMap(URL.init(string:)))
         }

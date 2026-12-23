@@ -37,6 +37,10 @@ final class EpisodeAlerts {
     private var snapshots: [String: Snapshot] = [:]
     private(set) var unread: [EpisodeAlert] = []
     private(set) var checking = false
+    private(set) var failedChecks = 0
+    private(set) var lastChecked: Date?
+    private var activeIDs: Set<String> = []
+    private var lastIDs: Set<String> = []
 
     private struct Storage: Codable {
         let snapshots: [String: Snapshot]
@@ -51,22 +55,39 @@ final class EpisodeAlerts {
         }
     }
 
-    func check(_ bookmarks: [BookmarkTitle]) async {
+    func check(_ bookmarks: [BookmarkTitle], force: Bool = false) async {
+        let ids = Set(bookmarks.map { $0.id + "|" + $0.source + "|" + $0.sourceID })
+        if checking && ids == activeIDs { return }
+        if !force, ids == lastIDs, let lastChecked, Date().timeIntervalSince(lastChecked) < 60 { return }
         while checking {
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
         }
         guard !Task.isCancelled else { return }
         checking = true
-        defer { checking = false }
+        activeIDs = ids
+        failedChecks = 0
+        defer {
+            checking = false
+            if !Task.isCancelled {
+                lastChecked = Date()
+                lastIDs = ids
+            }
+        }
         let tracked = Set(bookmarks.map(\.id))
         snapshots = snapshots.filter { tracked.contains($0.key) }
         unread.removeAll { !tracked.contains($0.id) }
         persist()
-        for bookmark in bookmarks where snapshots[bookmark.id]?.finished != true {
+        var visited = Set<String>()
+        for bookmark in bookmarks where snapshots[bookmark.id]?.finished != true && visited.insert(bookmark.id).inserted {
             guard !Task.isCancelled else { return }
-            if let current = try? await latestEpisode(for: bookmark),
-               !Task.isCancelled, BookmarkStore.shared.items.contains(where: { $0.id == bookmark.id }) {
+            let result: Snapshot?
+            do { result = try await latestEpisode(for: bookmark) }
+            catch {
+                if !Task.isCancelled { failedChecks += 1 }
+                continue
+            }
+            if let current = result, !Task.isCancelled, BookmarkStore.shared.items.contains(where: { $0.id == bookmark.id }) {
                 if var previous = snapshots[bookmark.id] {
                     if let episode = previous.record(current) {
                         unread.removeAll { $0.id == bookmark.id }
@@ -86,9 +107,15 @@ final class EpisodeAlerts {
         }
     }
 
+    func markAllRead() {
+        center.removeDeliveredNotifications(withIdentifiers: unread.map(\.id))
+        unread.removeAll()
+        persist()
+    }
+
     func markRead(_ id: String) {
-        unread.removeAll { $0.id == id }
         center.removeDeliveredNotifications(withIdentifiers: [id])
+        unread.removeAll { $0.id == id }
         persist()
     }
 
@@ -115,9 +142,11 @@ final class EpisodeAlerts {
         try Task.checkCancellation()
         // Reuse the player's season and ID matching. Only count episodes actually
         // offered by a provider. Shikimori supplies completion status separately.
+        guard !source.playbackSource.announced else { return Snapshot(latest: 0, finished: false) }
         let catalog = CatalogPlaybackProvider()
         let episodes = try await catalog.episodes(for: source.playbackSource)
         try Task.checkCancellation()
+        if episodes.isNominalPremiere { return Snapshot(latest: 0, finished: false) }
         guard let latest = Self.latestAvailable(in: episodes) else { return nil }
         var result = latest
         if let id = source.shikimoriID, let schedule = try? await ShikimoriClient.schedule(id: id),

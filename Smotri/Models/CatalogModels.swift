@@ -269,6 +269,7 @@ struct CatalogEpisode: Identifiable, Equatable {
     var opening: PlaybackSegment? = nil
     var ending: PlaybackSegment? = nil
     var listedProviders: Set<PlaybackProviderID> = []
+    var placeholder = false
 
     var playbackSites: [PlaybackProviderID] {
         let playable = options.filter { $0.isNative || $0.webReference?.canOpen == true }
@@ -292,7 +293,8 @@ func mergeCatalogEpisodes(primary: [CatalogEpisode], additional: [CatalogEpisode
             result[index] = CatalogEpisode(id: current.id, number: current.number,
                                            options: current.options + episode.options.filter { knownIDs.insert($0.id).inserted },
                                            opening: current.opening ?? episode.opening, ending: current.ending ?? episode.ending,
-                                           listedProviders: current.listedProviders.union(episode.listedProviders))
+                                           listedProviders: current.listedProviders.union(episode.listedProviders),
+                                           placeholder: current.placeholder && episode.placeholder)
         } else {
             result.append(episode)
         }
@@ -474,11 +476,13 @@ struct Episode: Decodable, Identifiable {
             PlaybackOption(id: "aniliberty:\(id):\(quality)", source: "AniLiberty",
                            label: quality, location: .direct(url), upstreamPlayer: "AniLiberty",
                            provider: .aniLiberty, studio: "AniLiberty", quality: Int(quality.dropLast()))
-        }, opening: opening?.playbackSegment, ending: ending?.playbackSegment)
+        }, opening: opening?.playbackSegment, ending: ending?.playbackSegment, placeholder: ordinal == 1 && streams.isEmpty)
     }
 }
 
 struct AnimeGoTitle: Identifiable {
+    var genres: [String] = []
+    var announced = false
     let path: String
     let title: String
     let english: String?

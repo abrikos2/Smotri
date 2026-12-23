@@ -425,3 +425,50 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 }
+
+extension LiveAniLibertyTests {
+    @MainActor
+    func testRecommendationPagesAndNewReleases() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_RECOMMENDATIONS"] == "1" else {
+            throw XCTSkip("Opt-in three-provider catalog probe.")
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, backend: TestKeychain().backend),
+                             session: AccountRedirects.session)
+        try api.saveKey(savedApplicationKey())
+        let providers: [PlaybackProviderID] = [.aniLiberty, .animeGo, .yummy]
+        let catalog = RecommendationCatalog()
+        for genres in [[], ["Фэнтези"]] {
+            var previous: [SearchSuggestion] = []
+            for page in 1...2 {
+                let batch = await catalog.load(names: genres, page: page, providers: providers) { key in
+                    try await RecommendationCatalog.fetch(key, yummy: api)
+                }
+                let new = RecommendationCatalog.distinct(batch.titles, after: previous, excluding: nil)
+                let counts = providers.map { provider in new.filter { $0.provider == provider }.count }
+                print("SMOTRI_RECOMMENDATIONS", genres, page, counts, batch.failed, batch.remaining)
+                XCTAssertEqual(batch.failed, [])
+                XCTAssertTrue(counts.allSatisfy { $0 > 0 })
+                if page == 1 { XCTAssertEqual(batch.remaining, providers) }
+                if let title = new.first(where: { $0.provider == .animeGo }) {
+                    XCTAssertNotNil(title.year)
+                    XCTAssertFalse(title.genres.isEmpty)
+                }
+                previous.append(contentsOf: new)
+            }
+        }
+        let goUpdates = try await AnimeGoSearch.updates()
+        let yummyUpdates = try await api.updates()
+        print("SMOTRI_RELEASES", goUpdates.count, yummyUpdates.count)
+        XCTAssertFalse(goUpdates.isEmpty)
+        XCTAssertFalse(yummyUpdates.isEmpty)
+        let goAnnouncements = try await AnimeGoSearch.catalog(page: 1, announcements: true)
+        let yummyAnnouncements = try await api.catalog(page: 1, announcements: true)
+        print("SMOTRI_ANNOUNCEMENTS", goAnnouncements.count, yummyAnnouncements.count)
+        XCTAssertFalse(goAnnouncements.isEmpty)
+        XCTAssertFalse(yummyAnnouncements.isEmpty)
+        XCTAssertTrue(yummyAnnouncements.allSatisfy { $0.animeStatus?.alias == "announcement" })
+    }
+}

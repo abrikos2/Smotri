@@ -1743,3 +1743,35 @@ struct ViewingPreferenceTests {
         #expect(!moved)
     }
 }
+
+@MainActor
+struct AnnouncementTests {
+    @Test func nominalFirstEpisodeIsNotPlayableAndARealSourceWins() async throws {
+        let title = AnimeGoTitle(path: "/anime/test-449", title: "Test", english: nil, year: 2027, posterURL: nil)
+        let nominal = try await CatalogPlaybackAPI.animeGoEpisodes(for: title, fetchEpisodes: { [1] }, fetchFirstVoices: { [] })
+        let placeholder = try #require(nominal.first)
+        let session = PlaybackSession(source: .animeGo(title), provider: HistoryLaunchProvider(episodes: nominal),
+                                      history: WatchHistory(defaults: nil))
+        await session.load()
+        #expect(session.isAnnouncement)
+        #expect(session.displayedEpisodes.isEmpty && session.playableEpisodes.isEmpty)
+        await session.open(placeholder)
+        #expect(!session.showingPlayer)
+        let real = CatalogEpisode(id: "first", number: 1, options: [
+            PlaybackOption(id: "yummy:1", source: "YummyAnime", label: "Test", location: .direct(URL(string: "https://example.test/1")!))
+        ])
+        let merged = mergeCatalogEpisodes(primary: nominal, additional: [real])
+        #expect(merged.first?.placeholder == false && merged.first?.options.count == 1)
+    }
+
+    @Test func premiereDateIsSeparateFromEpisodes() async throws {
+        let data = Data(#"{"id":999,"name":"Test","status":"anons","aired_on":"2030-01-17","episodes_aired":0}"#.utf8)
+        let schedule = try JSONDecoder().decode(ReleaseSchedule.self, from: data)
+        let title = AnimeGoTitle(path: "/anime/test-999", title: "Test", english: nil, year: 2030, posterURL: nil)
+        let session = PlaybackSession(source: .animeGo(title), history: WatchHistory(defaults: nil))
+        await session.loadReleaseSchedule(knownID: 999, fetch: { schedule })
+        #expect(session.isAnnouncement && session.displayedEpisodes.isEmpty)
+        #expect(session.premiere == "17 января 2030")
+        #expect(AnnouncementIndex.calendarDate("2030-01") == nil)
+    }
+}
