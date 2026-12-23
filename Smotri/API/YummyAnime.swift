@@ -6,7 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class YummyAnime {
-    static let shared = YummyAnime()
+    static let shared = YummyAnime(secrets: .shared, session: AccountRedirects.session)
     private let account = "account.yummy.application-key.v2"
     private let userAccount = "account.yummy.user-token.v2"
     private var cachedKey: String?
@@ -14,23 +14,32 @@ final class YummyAnime {
     private(set) var hasKey = false
     private(set) var revision = 0
 
-    private init() {
-        cachedKey = UserDefaults.standard.string(forKey: account)
+    private let secrets: AccountSecrets
+    private let accountSession: URLSession
+    private var userToken: String?
+    private(set) var sessionID: String?
+
+    init(secrets: AccountSecrets, session: URLSession) {
+        self.secrets = secrets
+        accountSession = session
+        cachedKey = secrets.string(account)
         hasKey = cachedKey != nil
-        isSignedIn = UserDefaults.standard.string(forKey: userAccount) != nil
+        userToken = secrets.string(userAccount)
+        isSignedIn = userToken != nil
+        sessionID = isSignedIn ? secrets.identifier(userAccount) : nil
     }
 
     func saveKey(_ key: String) throws {
         let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { throw URLError(.userAuthenticationRequired) }
-        UserDefaults.standard.set(value, forKey: account)
+        try secrets.save(Data(value.utf8), account)
         cachedKey = value
         hasKey = true
         revision += 1
     }
 
     func deleteKey() throws {
-        UserDefaults.standard.removeObject(forKey: account)
+        secrets.remove(account)
         cachedKey = nil
         hasKey = false
         revision += 1
@@ -48,7 +57,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        let (data, response) = try await accountSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         return try JSONDecoder().decode(Response.self, from: data).response
@@ -63,7 +72,7 @@ final class YummyAnime {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
         // Read-only detail, no account token or proxy retry for explicit denials.
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        let (data, response) = try await accountSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         let detail = try JSONDecoder().decode(YummyDetailResponse.self, from: data).response
@@ -81,7 +90,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        let (data, response) = try await accountSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         return try JSONDecoder().decode(Response.self, from: data).response
@@ -106,18 +115,24 @@ final class YummyAnime {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(Body(login: login, password: password))
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let version = revision
+        let (data, response) = try await accountSession.data(for: request)
+        guard version == revision else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         let result = try JSONDecoder().decode(Response.self, from: data).response
         guard result.success, let token = result.token, !token.isEmpty else { throw URLError(.userAuthenticationRequired) }
-        UserDefaults.standard.set(token, forKey: userAccount)
+        try secrets.save(Data(token.utf8), userAccount)
+        userToken = token
+        sessionID = secrets.identifier(userAccount)
         isSignedIn = true
         revision += 1
     }
 
     func logout() throws {
-        UserDefaults.standard.removeObject(forKey: userAccount)
+        secrets.remove(userAccount)
+        userToken = nil
+        sessionID = nil
         isSignedIn = false
         revision += 1
     }
@@ -128,7 +143,9 @@ final class YummyAnime {
             let response: User
         }
         struct Response: Decodable { let response: [YummyListItem] }
+        let version = revision
         let profile: Profile = try await authenticatedRequest(path: "/profile")
+        guard version == revision else { throw CancellationError() }
         let response: Response = try await authenticatedRequest(path: "/users/\(profile.response.id)/lists")
         return response.response
     }
@@ -164,7 +181,7 @@ final class YummyAnime {
 
     func authenticatedRequest<T: Decodable>(path: String, method: String = "GET", body: Data? = nil) async throws -> T {
         guard let key = loadKey(),
-              let token = UserDefaults.standard.string(forKey: userAccount) else {
+              let token = userToken else {
             throw URLError(.userAuthenticationRequired)
         }
         guard let url = URL(string: "https://api.yani.tv" + path) else { throw URLError(.badURL) }
@@ -175,8 +192,11 @@ final class YummyAnime {
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let version = revision
+        let (data, response) = try await accountSession.data(for: request)
+        guard version == revision else { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if [401, 403].contains(http.statusCode) { throw URLError(.userAuthenticationRequired) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -189,7 +209,7 @@ final class YummyAnime {
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        let (data, response) = try await accountSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw YummyError.http(http.statusCode) }
         let decodeTask = Task.detached(priority: .userInitiated) {
@@ -247,7 +267,7 @@ extension YummyAnime {
         var request = URLRequest(url: URL(string: "https://api.yani.tv/feed")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue(key, forHTTPHeaderField: "X-Application")
         request.setValue("ru", forHTTPHeaderField: "Lang")
-        let (data, response) = try await CatalogNetwork.data(for: request)
+        let (data, response) = try await accountSession.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let rows = try JSONDecoder().decode(Response.self, from: data).response.new_videos
         return FeedTitle.interleaved([rows.compactMap { row in

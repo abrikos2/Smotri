@@ -97,7 +97,7 @@ struct CatalogMatchingTests {
         #expect(CatalogNetwork.animeGoNetworkHint(URLError(.timedOut)) != nil)
     }
 
-    @Test func animeGoSessionRestoresFromSettingsAndStaysSignedOutAfterLogout() throws {
+    @Test func animeGoSessionRestoresFromKeychainAndStaysSignedOutAfterLogout() throws {
         let suite = "Smotri.AnimeGo.Session.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -106,10 +106,11 @@ struct CatalogMatchingTests {
             .name: "REMEMBERME", .value: "test-session", .domain: ".animego.me",
             .path: "/", .expires: expires, .secure: "TRUE"
         ]))
-        let store = AnimeGoSessionStore(defaults: defaults)
+        let keychain = TestKeychain()
+        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, backend: keychain.backend))
         #expect(store.save(cookie))
 
-        let reopened = AnimeGoSessionStore(defaults: try #require(UserDefaults(suiteName: suite)))
+        let reopened = AnimeGoSessionStore(secrets: AccountSecrets(defaults: try #require(UserDefaults(suiteName: suite)), backend: keychain.backend))
         let restored = reopened.restore {
             Issue.record("Stored session should not read Keychain")
             return nil
@@ -132,7 +133,8 @@ struct CatalogMatchingTests {
         let suite = "Smotri.AnimeGo.LegacySession.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = AnimeGoSessionStore(defaults: defaults)
+        let keychain = TestKeychain()
+        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, backend: keychain.backend))
         let expired = try JSONEncoder().encode(LegacyCookie(value: "expired", expires: Date().addingTimeInterval(-3600)))
         #expect(store.restore { expired } == nil)
 

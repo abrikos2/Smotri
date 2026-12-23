@@ -21,6 +21,15 @@ struct WatchProgress: Codable, Identifiable {
     var voice: String?
     var completedEpisodeIDs: [String]
     var updatedAt: Date
+    // AnimeGo exposes only relative order. Never present an observation as a viewing date.
+    var observedAt: Date? = nil
+    var remoteOrder: Int? = nil
+    var orderingDate: Date { observedAt ?? updatedAt }
+
+    static func moreRecent(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.orderingDate != rhs.orderingDate { return lhs.orderingDate > rhs.orderingDate }
+        return (lhs.remoteOrder ?? Int.max) < (rhs.remoteOrder ?? Int.max)
+    }
     var source: String? = nil
     var sourceID: String? = nil
     var titleYear: Int? = nil
@@ -31,6 +40,10 @@ struct WatchProgress: Codable, Identifiable {
 
     var remotePath: String? = nil
     var genreNames: [String]? = nil
+    // Preserve the local version when merging a signed-in account. Never
+    // chain backups: only a local record without an importSession is encoded.
+    var importSession: String? = nil
+    var localBeforeImport: Data? = nil
 
     var id: Int { releaseID }
 
@@ -56,7 +69,7 @@ struct WatchHistoryTitle: Identifiable {
     var id: Int { latest.id }
 
     static func group(_ progress: [WatchProgress]) -> [Self] {
-        let ranked = progress.sorted { $0.updatedAt > $1.updatedAt }
+        let ranked = progress.sorted(by: WatchProgress.moreRecent)
         func provider(_ record: WatchProgress) -> String {
             record.source ?? (record.releaseID > 0 ? "AniLiberty" : "AnimeGo")
         }

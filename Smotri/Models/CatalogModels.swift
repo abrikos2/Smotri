@@ -110,6 +110,8 @@ struct PlaybackOption: Identifiable, Equatable {
     let studio: String
     let quality: Int?
     let playerName: String
+    var yummyAnimeID: Int?
+    var yummyEpisode: Int?
     var remoteEpisode: Int?
     var remoteTranslation: Int?
     var skipMarkers: PlaybackSkipMarkers? = nil
@@ -502,7 +504,7 @@ struct FavoritesPage: Decodable {
 
 
 // The provider identifies the adapter, not the name of its upstream video host.
-enum PlaybackProviderID: String, CaseIterable {
+enum PlaybackProviderID: String, CaseIterable, Codable {
     case aniLiberty = "AniLiberty"
     case animeGo = "AnimeGo"
     case yummy = "YummyAnime"

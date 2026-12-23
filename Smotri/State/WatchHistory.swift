@@ -5,7 +5,9 @@ import Foundation
 @MainActor
 @Observable
 final class WatchHistory {
-    static let shared = WatchHistory()
+    static let shared = WatchHistory(accounts: HistoryAccounts(liberty: .shared, yummy: .shared, anime: .shared))
+    private let accounts: HistoryAccounts?
+    let outbox: HistoryOutbox?
     private let key = "watchProgress.v1"
     private let resetKey = "watchProgress.localReset.v1"
     private var resetDates: [String: Double]
@@ -19,15 +21,16 @@ final class WatchHistory {
     private(set) var syncing = false
     private var providerErrors: [String: String] = [:]
     var historyError: String? {
-        let errors = [syncError].compactMap { $0 } + providerErrors.values.sorted()
+        let errors = [syncError].compactMap { $0 } + providerErrors.values.sorted() + (outbox?.errors.values.sorted() ?? [])
         return errors.isEmpty ? nil : errors.joined(separator: "\n")
     }
     private var batching = false
-    private var uploads: [PlaybackProviderID: Task<Void, Never>] = [:]
     private var animeObservations: [Int: (episode: String, second: Double, checked: Date)] = [:]
     private var animeRevision: Int?
 
-    init(defaults: UserDefaults? = .standard) {
+    init(defaults: UserDefaults? = .standard, accounts: HistoryAccounts? = nil) {
+        self.accounts = accounts
+        outbox = accounts.map { HistoryOutbox(accounts: $0, defaults: defaults) }
         self.defaults = defaults
         resetDates = defaults?.dictionary(forKey: resetKey) as? [String: Double] ?? [:]
         hiddenDates = defaults?.dictionary(forKey: hiddenKey) as? [String: Double] ?? [:]
@@ -38,6 +41,18 @@ final class WatchHistory {
         } else {
             entries = []
         }
+        removePreviousAccountImports()
+    }
+
+    private func removePreviousAccountImports() {
+        guard let accounts else { return }
+        let sessions = Set([accounts.liberty.sessionID, accounts.yummy.sessionID, accounts.anime.sessionID].compactMap { $0 })
+        guard entries.contains(where: { $0.importSession.map { !sessions.contains($0) } ?? false }) else { return }
+        entries = entries.compactMap { entry in
+            guard let session = entry.importSession, !sessions.contains(session) else { return entry }
+            return entry.localBeforeImport.flatMap { try? JSONDecoder().decode(WatchProgress.self, from: $0) }
+        }.sorted(by: WatchProgress.moreRecent)
+        persist()
     }
 
     func syncAll() async {
@@ -47,7 +62,11 @@ final class WatchHistory {
         guard !Task.isCancelled else { return }
         syncing = true
         defer { syncing = false }
-        providerErrors = providerErrors.filter { $0.key.hasSuffix(".upload") }
+        providerErrors.removeAll()
+        removePreviousAccountImports()
+        for provider in [PlaybackProviderID.aniLiberty, .yummy, .animeGo] where accounts?.session(provider) == nil {
+            outbox?.reconcile(provider, remote: [])
+        }
         syncError = nil
         async let liberty: Void = syncFromAniLiberty()
         async let yummy: Void = importHistory(.yummy)
@@ -56,13 +75,15 @@ final class WatchHistory {
     }
 
     private func importHistory(_ provider: PlaybackProviderID) async {
+        guard let accounts else { return }
+        let currentSession = accounts.session(provider)
         do {
             let remote: [WatchProgress]
             switch provider {
-            case .yummy where YummyAnime.shared.isSignedIn && YummyAnime.shared.hasKey:
-                remote = try await YummyAnime.shared.watchHistory()
-            case .animeGo where AnimeGoAccount.shared.hasSession:
-                let account = AnimeGoAccount.shared
+            case .yummy where accounts.yummy.isSignedIn && accounts.yummy.hasKey:
+                remote = try await accounts.yummy.watchHistory()
+            case .animeGo where accounts.anime.hasSession:
+                let account = accounts.anime
                 let rows = try await account.watchHistory()
                 if animeRevision != account.revision {
                     animeObservations.removeAll()
@@ -72,9 +93,11 @@ final class WatchHistory {
             default: return
             }
             try Task.checkCancellation()
-            mergeRemote(remote)
+            guard currentSession == accounts.session(provider) else { return }
+            outbox?.reconcile(provider, remote: remote)
+            mergeRemote(remote, session: currentSession)
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, !(error is CancellationError), currentSession == accounts.session(provider) {
                 providerErrors[provider.rawValue] = "\(provider.rawValue) · \(error.localizedDescription)"
             }
         }
@@ -83,35 +106,37 @@ final class WatchHistory {
     // AnimeGo gives no date. A changed server position between two checks
     // can supersede an older local one, but never a seek since the last check.
     func observedAnimeProgress(_ rows: [WatchProgress], now: Date) -> [WatchProgress] {
-        rows.enumerated().map { index, value in
+        rows.map { value in
             var row = value
             let previous = animeObservations[row.id]
             animeObservations[row.id] = (row.episodeID, row.position, now)
             if let previous, previous.episode != row.episodeID || previous.second != row.position,
-               (progress(for: row.id)?.updatedAt ?? .distantPast) <= previous.checked,
+               (progress(for: row.id)?.orderingDate ?? .distantPast) <= previous.checked,
                previous.checked.timeIntervalSince1970 > (resetDates[String(row.id)] ?? 0),
-               previous.checked.timeIntervalSince1970 > (hiddenDates[String(row.id)] ?? 0) {
-                row.updatedAt = now.addingTimeInterval(-Double(index) / 1000)
+               hiddenDates[String(row.id)] == nil, resetDates[String(row.id)] == nil,
+               episodeResetDates[episodeResetID(releaseID: row.id, episodeID: row.episodeID)] == nil {
+                row.observedAt = now
             }
             return row
         }
     }
 
-    func mergeRemote(_ remote: [WatchProgress]) {
+    func mergeRemote(_ remote: [WatchProgress], session: String? = nil) {
         batching = true
         defer {
             batching = false
-            entries.sort { $0.updatedAt > $1.updatedAt }
+            entries.sort(by: WatchProgress.moreRecent)
             persist()
         }
-        for var record in remote.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+        for var record in remote.sorted(by: WatchProgress.moreRecent) {
             let id = record.releaseID
             let timestamp = record.updatedAt.timeIntervalSince1970
             if let reset = resetDates[String(id)], timestamp <= reset { continue }
             if let reset = episodeResetDates[episodeResetID(releaseID: id, episodeID: record.episodeID)], timestamp <= reset { continue }
-            if var local = progress(for: id) {
+            let existing = progress(for: id)
+            if var local = existing {
                 // AnimeGo exposes only relative order. Never overwrite dated local progress.
-                if local.updatedAt >= record.updatedAt && local.updatedAt.timeIntervalSince1970 > 0 {
+                if local.orderingDate >= record.orderingDate && local.orderingDate.timeIntervalSince1970 > 0 {
                     if local.remotePath == nil, let path = record.remotePath {
                         local.remotePath = path
                         save(local, restoreVisibility: false)
@@ -127,39 +152,15 @@ final class WatchHistory {
                     record.completedEpisodeIDs += local.completedEpisodeIDs.filter { !record.completedEpisodeIDs.contains($0) && $0 != record.episodeID }
                 }
             }
-            save(record, restoreVisibility: false)
-        }
-    }
-
-    func upload(option: PlaybackOption, seconds: Double, duration: Double, watched: Bool) {
-        guard self === WatchHistory.shared, let destination = HistoryDestination(option),
-              seconds.isFinite, seconds >= 1, seconds < Double(Int.max) else { return }
-        if case .liberty(let id) = destination {
-            uploadToAniLiberty(episodeID: id, time: seconds, watched: watched)
-            return
-        }
-        guard duration.isFinite, duration > 0, duration < Double(Int.max) else { return }
-        let yummy = YummyAnime.shared
-        let anime = AnimeGoAccount.shared
-        let yVersion = yummy.revision
-        let aVersion = anime.revision
-        let date = Int(Date().timeIntervalSince1970)
-        let previous = uploads[option.providerID]
-        uploads[option.providerID] = Task {
-            await previous?.value
-            let key = option.providerID.rawValue
-            do {
-                switch destination {
-                case .yummy(let video) where yummy.isSignedIn && yummy.hasKey && yVersion == yummy.revision:
-                    try await yummy.uploadWatch(video: video, time: Int(seconds), duration: Int(duration), date: date)
-                case let .animeGo(id, episode, translation) where anime.hasSession && aVersion == anime.revision:
-                    try await anime.uploadWatch(anime: id, episode: episode, translation: translation, time: Int(seconds), duration: Int(duration))
-                default: return
+            if let session {
+                record.importSession = session
+                if let existing, existing.importSession == nil {
+                    record.localBeforeImport = try? JSONEncoder().encode(existing)
+                } else {
+                    record.localBeforeImport = existing?.localBeforeImport
                 }
-                providerErrors[key + ".upload"] = nil
-            } catch {
-                providerErrors[key + ".upload"] = "Не удалось сохранить прогресс \(key) · \(error.localizedDescription)"
             }
+            save(record, restoreVisibility: false)
         }
     }
 
@@ -169,7 +170,7 @@ final class WatchHistory {
     }
 
     func syncFromAniLiberty() async {
-        guard let token = AniLibertyAccount.shared.token else { return }
+        guard let account = accounts?.liberty, let token = account.token else { return }
         struct Page: Decodable {
             struct Entry: Decodable {
                 struct Episode: Decodable {
@@ -210,88 +211,43 @@ final class WatchHistory {
         do {
             var pageNumber = 1
             var remote: [Page.Entry] = []
+            var seen = Set<String>()
             repeat {
+                try Task.checkCancellation()
+                guard account.token == token else { return }
                 guard let url = URL(string: "https://api.anilibria.app/api/v1/accounts/users/me/views/history?page=\(pageNumber)&limit=50") else { throw URLError(.badURL) }
                 var request = URLRequest(url: url)
                 request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await account.session.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
                 let page = try JSONDecoder().decode(Page.self, from: data)
-                remote.append(contentsOf: page.data)
+                let additions = page.data.filter { seen.insert($0.releaseEpisode.id).inserted }
+                guard !additions.isEmpty else { break }
+                remote.append(contentsOf: additions)
                 if pageNumber >= page.meta.pagination.totalPages { break }
                 pageNumber += 1
-            } while pageNumber <= 100
+            } while true
 
-            guard !Task.isCancelled, AniLibertyAccount.shared.token == token else { return }
+            guard !Task.isCancelled, account.token == token else { return }
             let formatter = ISO8601DateFormatter()
-            batching = true
-            for item in remote {
+            let precise = ISO8601DateFormatter()
+            precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let rows = remote.compactMap { item -> WatchProgress? in
                 let episode = item.releaseEpisode
                 let release = episode.release
-                let date = formatter.date(from: item.updatedAt) ?? .distantPast
-                // A local reset must not be undone by an older account history entry.
-                if let reset = resetDates[String(release.id)], date.timeIntervalSince1970 <= reset { continue }
-                if let reset = episodeResetDates[episodeResetID(releaseID: release.id, episodeID: episode.id)],
-                   date.timeIntervalSince1970 <= reset { continue }
-                let local = progress(for: release.id)
-                var completed = local?.completedEpisodeIDs ?? []
-                if item.isWatched && !completed.contains(episode.id) { completed.append(episode.id) }
-                if let local, local.updatedAt >= date {
-                    var merged = local
-                    merged.completedEpisodeIDs = completed
-                    if merged.position(for: episode.id) == nil {
-                        var positions = merged.episodePositions ?? [:]
-                        positions[episode.id] = EpisodeWatchPosition(position: item.time, duration: episode.duration ?? 0)
-                        merged.episodePositions = positions
-                    }
-                    save(merged, restoreVisibility: false)
-                } else {
-                    save(WatchProgress(releaseID: release.id, title: release.name.main,
-                                       poster: release.poster?.src, episodeID: episode.id,
-                                       episodeNumber: episode.ordinal, position: item.time,
-                                       duration: episode.duration ?? 0, voice: local?.voice,
-                                       completedEpisodeIDs: completed, updatedAt: date), restoreVisibility: false)
-                }
+                guard let date = formatter.date(from: item.updatedAt) ?? precise.date(from: item.updatedAt),
+                      item.time >= 0 else { return nil }
+                return WatchProgress(releaseID: release.id, title: release.name.main, poster: release.poster?.src,
+                                     episodeID: episode.id, episodeNumber: episode.ordinal, position: item.time,
+                                     duration: episode.duration ?? 0, completedEpisodeIDs: item.isWatched ? [episode.id] : [],
+                                     updatedAt: date)
             }
-            batching = false
-            entries.sort { $0.updatedAt > $1.updatedAt }
-            persist()
+            outbox?.reconcile(.aniLiberty, remote: rows)
+            mergeRemote(rows, session: account.sessionID)
             syncError = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, account.token == token else { return }
             syncError = "Не удалось загрузить историю AniLiberty: \(error.localizedDescription)"
-        }
-    }
-
-    func uploadToAniLiberty(episodeID: String, time: Double, watched: Bool) {
-        guard let token = AniLibertyAccount.shared.token, time > 0 else { return }
-        struct Timecode: Encodable {
-            let releaseEpisodeID: String
-            let time: Double
-            let isWatched: Bool
-            enum CodingKeys: String, CodingKey {
-                case releaseEpisodeID = "release_episode_id"
-                case time
-                case isWatched = "is_watched"
-            }
-        }
-        let previous = uploads[.aniLiberty]
-        uploads[.aniLiberty] = Task {
-            await previous?.value
-            guard AniLibertyAccount.shared.token == token,
-                  let url = URL(string: "https://api.anilibria.app/api/v1/accounts/users/me/views/timecodes") else { return }
-            do {
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONEncoder().encode([Timecode(releaseEpisodeID: episodeID, time: time, isWatched: watched)])
-                let (_, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
-                providerErrors["AniLiberty.upload"] = nil
-            } catch {
-                providerErrors["AniLiberty.upload"] = "Не удалось сохранить прогресс AniLiberty: \(error.localizedDescription)"
-            }
         }
     }
 
@@ -315,6 +271,10 @@ final class WatchHistory {
 
     func save(_ progress: WatchProgress, restoreVisibility: Bool = true) {
         var merged = progress
+        if restoreVisibility {
+            merged.importSession = nil
+            merged.localBeforeImport = nil
+        }
         let previous = self.progress(for: progress.releaseID)
         merged.genreNames = progress.genreNames ?? previous?.genreNames
         merged.remotePath = progress.remotePath ?? previous?.remotePath
@@ -357,6 +317,8 @@ final class WatchHistory {
         progress.position = 0
         progress.duration = duration
         progress.updatedAt = Date()
+        progress.observedAt = nil
+        outbox?.discard(releaseID: releaseID, episodeID: episodeID)
         episodeResetDates[episodeResetID(releaseID: releaseID, episodeID: episodeID)] = progress.updatedAt.timeIntervalSince1970
         defaults?.set(episodeResetDates, forKey: episodeResetKey)
         save(progress)
@@ -364,6 +326,7 @@ final class WatchHistory {
 
     /// Reset only Smotri's local progress. Do not delete the user's server history.
     func reset(releaseID: Int) {
+        outbox?.discard(releaseID: releaseID)
         entries.removeAll { $0.releaseID == releaseID }
         if hiddenDates.removeValue(forKey: String(releaseID)) != nil {
             defaults?.set(hiddenDates, forKey: hiddenKey)

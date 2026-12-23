@@ -1602,7 +1602,7 @@ final class PlaybackSession {
                                    voice: savedName(option), completedEpisodeIDs: completed, updatedAt: Date(),
                                    source: yummyID == nil ? nil : "YummyAnime", sourceID: yummyID,
                                    titleYear: presentation.year, shikimoriID: shikimoriID, remotePath: path, genreNames: genres))
-        history.upload(option: option.historyOption(in: episode.options), seconds: seconds,
+        history.outbox?.enqueue(option.historyOption(in: episode.options), releaseID: id, episodeID: episodeID, seconds: seconds,
                        duration: duration, watched: completed.contains(episodeID))
     }
 

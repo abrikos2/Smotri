@@ -255,12 +255,17 @@ struct YummyVideo: Decodable, Identifiable {
     }
 }
 
-func yummyCatalogEpisodes(_ videos: [YummyVideo], pageURL: URL? = nil) -> [CatalogEpisode] {
+func yummyCatalogEpisodes(_ videos: [YummyVideo], pageURL: URL? = nil, animeID: Int? = nil) -> [CatalogEpisode] {
     let numbered = videos.compactMap { video in video.episode.map { ($0, video) } }
     let grouped = Dictionary(grouping: numbered, by: \.0)
     return grouped.keys.sorted().map { number in
         let entries = grouped[number, default: []].map(\.1)
         return CatalogEpisode(id: "yummy:episode:\(number)", number: Double(number),
-                       options: orderedPlaybackOptions(entries.compactMap { $0.unifiedOption(pageURL: pageURL, episode: number) }))
+                       options: orderedPlaybackOptions(entries.compactMap { video in
+                           guard var option = video.unifiedOption(pageURL: pageURL, episode: number) else { return nil }
+                           option.yummyAnimeID = animeID
+                           option.yummyEpisode = number
+                           return option
+                       }))
     }.filter { !$0.options.isEmpty }
 }

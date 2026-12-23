@@ -142,10 +142,13 @@ struct PlaybackIntegrationTests {
     @Test func externalDubsRequireOneMatchingVideo() {
         let url = URL(string: "https://example.org/a.m3u8")!
         func voice(_ id: String) -> PlaybackOption {
-            PlaybackOption(id: id, source: "YummyAnime", label: "Studio", location: .direct(url),
-                           provider: .yummy, studio: "Studio")
+            var option = PlaybackOption(id: id, source: "YummyAnime", label: "Studio", location: .direct(url),
+                                        provider: .yummy, studio: "Studio")
+            option.yummyEpisode = 1
+            return option
         }
         let extra = voice("cvh:1:1000")
+        #expect(HistoryDestination(voice("cvh:2:1000").historyOption(in: [voice("yummy:456")])) == nil)
         #expect(HistoryDestination(extra.historyOption(in: [voice("yummy:456")])) == .yummy(456))
         #expect(HistoryDestination(extra.historyOption(in: [voice("yummy:456"), voice("yummy:789")])) == nil)
     }

@@ -26,7 +26,7 @@ enum CatalogPlaybackAPI {
         case .animeGo(let title):
             return try await animeGoEpisodes(for: title)
         case .yummy(let title):
-            return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id), pageURL: title.pageURL)
+            return yummyCatalogEpisodes(try await YummyAnime.shared.videos(animeID: title.id), pageURL: title.pageURL, animeID: title.id)
         }
     }
 
@@ -528,7 +528,9 @@ struct AnimeGoSessionStore {
 
     private static let key = "account.animego.session.v2"
     private static let migratedKey = "account.animego.session.v2.migrated"
-    let defaults: UserDefaults
+    let secrets: AccountSecrets
+    private var defaults: UserDefaults { secrets.defaults }
+    var sessionID: String? { secrets.identifier(Self.key) }
 
     static func accepts(_ cookie: HTTPCookie) -> Bool {
         cookie.name == "REMEMBERME" && ["animego.me", ".animego.me"].contains(cookie.domain.lowercased())
@@ -539,13 +541,13 @@ struct AnimeGoSessionStore {
     func save(_ cookie: HTTPCookie) -> Bool {
         guard Self.accepts(cookie), let expires = cookie.expiresDate,
               let data = try? JSONEncoder().encode(StoredCookie(value: cookie.value, expires: expires)) else { return false }
-        defaults.set(data, forKey: Self.key)
+        guard (try? secrets.save(data, Self.key)) != nil else { return false }
         defaults.set(true, forKey: Self.migratedKey)
         return true
     }
 
     func restore(legacy: () -> Data?) -> HTTPCookie? {
-        if let data = defaults.data(forKey: Self.key) {
+        if let data = secrets.data(Self.key) {
             guard let cookie = decode(data) else {
                 clear()
                 return nil
@@ -559,7 +561,7 @@ struct AnimeGoSessionStore {
     func clear() {
         // An older Keychain item must not sign the user back in after logout.
         defaults.set(true, forKey: Self.migratedKey)
-        defaults.removeObject(forKey: Self.key)
+        secrets.remove(Self.key)
     }
 
     private func decode(_ data: Data) -> HTTPCookie? {
@@ -569,17 +571,20 @@ struct AnimeGoSessionStore {
 
 @MainActor @Observable
 final class AnimeGoAccount {
-    static let shared = AnimeGoAccount()
+    static let shared = AnimeGoAccount(secrets: .shared, session: makeSession(), legacy: readLegacySession)
     private static let keychainService = "Smotri.AnimeGo.Session"
-    private let sessionStore = AnimeGoSessionStore(defaults: .standard)
+    private let sessionStore: AnimeGoSessionStore
+    private(set) var sessionID: String?
     private var session: URLSession
     private(set) var hasSession = false
     private(set) var revision = 0
     private(set) var busy = false
     private(set) var status = ""
-    private init() {
-        session = Self.makeSession()
-        if let cookie = sessionStore.restore(legacy: { Self.readLegacySession() }) {
+    init(secrets: AccountSecrets, session: URLSession, legacy: () -> Data? = { nil }) {
+        sessionStore = AnimeGoSessionStore(secrets: secrets)
+        self.session = session
+        if let cookie = sessionStore.restore(legacy: legacy) {
+            sessionID = sessionStore.sessionID
             session.configuration.httpCookieStorage?.setCookie(cookie)
             hasSession = true
             status = "Сессия восстановлена; доступ проверяется при запросах."
@@ -648,7 +653,10 @@ final class AnimeGoAccount {
             previous.invalidateAndCancel()
             hasSession = true
             revision += 1
-            status = sessionStore.save(cookie) ? "Сессия сохранена. Проверьте доступ к тайтлу."
+            let saved = sessionStore.save(cookie)
+            sessionID = saved ? sessionStore.sessionID : UUID().uuidString
+            if !saved { sessionStore.clear() }
+            status = saved ? "Сессия сохранена. Проверьте доступ к тайтлу."
                 : "Не удалось сохранить сессию. Вход действует до закрытия приложения."
         } catch {
             let formStage = status == "Получение формы входа…"
@@ -663,6 +671,7 @@ final class AnimeGoAccount {
         sessionStore.clear()
         Self.cleanUpLegacySession()
         hasSession = false
+        sessionID = nil
         revision += 1
         status = "Локальная сессия удалена."
     }
@@ -683,7 +692,8 @@ final class AnimeGoAccount {
     }
 
     private static func readLegacySession() -> Data? {
-        withNoninteractiveLegacyKeychain {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        return withNoninteractiveLegacyKeychain {
             var query = legacyKeychainQuery
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne

@@ -276,6 +276,11 @@ struct HistoryPage: View {
                 Text("История просмотров").font(.system(size: 20, weight: .medium))
                 Text(titles.count.formatted()).foregroundStyle(SmotriTheme.muted)
                 Spacer()
+                if AnimeGoAccount.shared.hasSession {
+                    Text("AnimeGo · только «Продолжить просмотр»")
+                        .font(.caption).foregroundStyle(SmotriTheme.muted)
+                        .help("AnimeGo показывает последние серии без даты просмотра. Полная история недоступна.")
+                }
                 if history.syncing { ProgressView().controlSize(.small) }
 
             }
@@ -564,7 +569,7 @@ struct BookmarksPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SmotriTheme.background)
         .task(id: YummyAnime.shared.isSignedIn) { await store.importYummyLists() }
-        .task(id: account.token) { await store.importAniLibertyFavorites(account: account) }
+        .task(id: account.sessionID) { await store.importAniLibertyFavorites(account: account) }
     }
 
     private func refresh() async {
@@ -690,7 +695,7 @@ struct FavoritesView: View {
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SmotriTheme.background)
-        .task(id: account.token) {
+        .task(id: account.sessionID) {
             items = []
             error = nil
             guard account.token != nil else { loading = false; return }

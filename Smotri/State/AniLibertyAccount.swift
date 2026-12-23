@@ -10,15 +10,22 @@ struct DeviceAuthorization {
 @MainActor
 @Observable
 final class AniLibertyAccount {
-    static let shared = AniLibertyAccount()
+    static let shared = AniLibertyAccount(secrets: .shared, session: AccountRedirects.session)
     private let tokenKey = "account.aniliberty.token.v2"
     private(set) var token: String?
     var error: String?
     var warning: String?
     var loading = false
 
-    private init() {
-        token = UserDefaults.standard.string(forKey: tokenKey)
+    private let secrets: AccountSecrets
+    let session: URLSession
+    private(set) var sessionID: String?
+
+    init(secrets: AccountSecrets, session: URLSession) {
+        self.secrets = secrets
+        self.session = session
+        token = secrets.string(tokenKey)
+        sessionID = token == nil ? nil : secrets.identifier(tokenKey)
     }
 
     func login(login: String, password: String) async -> Bool {
@@ -82,7 +89,8 @@ final class AniLibertyAccount {
     }
 
     func logout() {
-        UserDefaults.standard.removeObject(forKey: tokenKey)
+        secrets.remove(tokenKey)
+        sessionID = nil
         token = nil
     }
 
@@ -93,7 +101,7 @@ final class AniLibertyAccount {
         }
         var request = URLRequest(url: url)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 401 || http.statusCode == 403 { throw URLError(.userAuthenticationRequired) }
@@ -109,13 +117,15 @@ final class AniLibertyAccount {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         return (data, http.statusCode)
     }
 
     private func storeSession(_ value: String) -> Bool {
-        UserDefaults.standard.set(value, forKey: tokenKey)
+        do { try secrets.save(Data(value.utf8), tokenKey) }
+        catch { self.error = error.localizedDescription; return false }
+        sessionID = secrets.identifier(tokenKey)
         token = value
         return true
     }

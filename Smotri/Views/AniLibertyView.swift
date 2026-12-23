@@ -189,7 +189,7 @@ struct AniLibertyView: View {
                     PlaybackSettingsSheet(onClearCache: clearCache)
                 }
             }
-            .task(id: [account.token ?? "", String(yummy.revision), String(animeGoAccount.revision)]) {
+            .task(id: [account.sessionID ?? "", String(yummy.revision), String(animeGoAccount.revision)]) {
                 await history.syncAll()
             }
         }
