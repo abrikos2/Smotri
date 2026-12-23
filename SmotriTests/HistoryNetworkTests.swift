@@ -43,12 +43,13 @@ private final class HistoryProtocol: URLProtocol, @unchecked Sendable {
 @Suite(.serialized) @MainActor
 struct HistoryNetworkTests {
     private let suite = UUID().uuidString
+    private var directory: URL { URL.temporaryDirectory.appending(path: suite) }
     private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
     private func fixture() throws -> HistoryAccounts {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [HistoryProtocol.self]
         let session = URLSession(configuration: config)
-        let secrets = AccountSecrets(defaults: defaults, backend: TestKeychain().backend)
+        let secrets = AccountSecrets(defaults: defaults, directory: directory)
         for key in ["account.yummy.user-token.v2", "account.yummy.application-key.v2", "account.aniliberty.token.v2"] {
             try secrets.save(Data("fixture".utf8), key)
         }
@@ -66,7 +67,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func allPagesOverlapAndRepeat() async throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let service = try fixture().yummy
         HistoryProtocol.respond = { request in
             #expect(request.method == "GET" && request.authenticated)
@@ -85,7 +89,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func expiredSessionAndChangedAccount() async throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let service = try fixture().yummy
         HistoryProtocol.respond = { _ in (401, "{}") }
         do { _ = try await service.watchHistory(); Issue.record("Expected an authorization failure") }
@@ -102,7 +109,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func eachSelectedProviderOwnsItsRequest() async throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let accounts = try fixture()
         let box = HistoryOutbox(accounts: accounts, defaults: defaults)
         let uuid = UUID().uuidString
@@ -140,7 +150,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func offlineSeekReplacesPendingAndRelaunchResumesOnlyCurrentSession() async throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let accounts = try fixture()
         let box = HistoryOutbox(accounts: accounts, defaults: defaults)
         HistoryProtocol.respond = { _ in throw URLError(.notConnectedToInternet) }
@@ -169,7 +182,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func switchingAccountsRemovesRemoteOnlyRowsAndRestoresLocalData() throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let accounts = try fixture()
         let history = WatchHistory(defaults: defaults, accounts: accounts)
         let local = WatchProgress(releaseID: 8, title: "Test", episodeID: "one", episodeNumber: 1,
@@ -190,7 +206,10 @@ struct HistoryNetworkTests {
     }
 
     @Test func newerServerProgressCancelsOfflineWrite() async throws {
-        defer { defaults.removePersistentDomain(forName: suite) }
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
         let accounts = try fixture()
         let box = HistoryOutbox(accounts: accounts, defaults: defaults)
         let uuid = UUID().uuidString

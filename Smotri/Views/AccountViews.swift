@@ -18,7 +18,7 @@ struct YummySettingsView: View {
                 Spacer()
                 Button("Закрыть") { dismiss() }
             }
-            Text("Для поиска нужен публичный ключ собственного приложения YummyAnime. Он хранится в настройках приложения.")
+            Text("Для доступа к YummyAnime нужен ключ вашего приложения. Smotri хранит его локально на этом Mac.")
                 .foregroundStyle(.secondary)
             Button("Создать приложение на сайте") {
                 if let url = URL(string: "https://yummyani.me/dev/applications") { openURL(url) }
@@ -68,7 +68,7 @@ struct YummySettingsView: View {
                 .disabled(!service.hasKey || login.isEmpty || password.isEmpty || signingIn)
                 if signingIn { ProgressView().controlSize(.small) }
             }
-            Text("История аккаунта и плееры Alloha пока не подключены.")
+            Text("После входа Smotri синхронизирует историю просмотра с YummyAnime.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(24)

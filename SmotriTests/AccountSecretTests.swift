@@ -3,59 +3,61 @@ import Testing
 @testable import Smotri
 
 @MainActor
-final class TestKeychain {
-    var values: [String: Data] = [:]
-    var corruptRead = false
-    var backend: AccountSecrets.Backend {
-        .init(read: { self.corruptRead ? Data() : self.values[$0] },
-              add: { self.values[$0] = $1; return true },
-              remove: { self.values[$0] = nil })
-    }
-}
-
-@MainActor
 struct AccountSecretTests {
+    private let suite = UUID().uuidString
+    private var folder: URL { URL.temporaryDirectory.appending(path: suite) }
+    private var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
+    private var store: AccountSecrets { AccountSecrets(defaults: defaults, directory: folder) }
+
+    private func clean() {
+        try? FileManager.default.removeItem(at: folder)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
     @Test func verifyBeforeDeletingOrReplacing() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = TestKeychain()
-        let secrets = AccountSecrets(defaults: defaults, backend: store.backend)
+        defer { clean() }
+        let secrets = store
         defaults.set("old", forKey: "token")
-        store.corruptRead = true
+        try Data("blocked".utf8).write(to: folder)
         #expect(secrets.string("token") == "old")
         #expect(defaults.string(forKey: "token") == "old")
-        #expect(store.values.isEmpty)
-        store.corruptRead = false
+        try FileManager.default.removeItem(at: folder)
         #expect(secrets.string("token") == "old")
         #expect(defaults.object(forKey: "token") == nil)
-        let old = secrets.identifier("token")
-        store.corruptRead = true
-        #expect(throws: AccountSecrets.StorageError.self) { try secrets.save(Data("new".utf8), "token") }
-        store.corruptRead = false
+        let old = try #require(secrets.identifier("token"))
+        #expect(throws: AccountSecrets.StorageError.self) { try secrets.save(Data(), "token") }
         #expect(secrets.identifier("token") == old)
         #expect(secrets.string("token") == "old")
         try secrets.save(Data("new".utf8), "token")
         #expect(secrets.identifier("token") != old)
-        #expect(store.values.count == 1)
+        #expect(store.string("token") == "new")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["token.plist"])
         secrets.remove("token")
-        #expect(store.values.isEmpty)
-        #expect(secrets.string("token") == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        #expect(store.string("token") == nil)
     }
 
-    @Test func temporaryKeychainRoundTrip() throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        let backend = AccountSecrets.Backend.keychain(service: "Smotri.Tests." + suite)
-        let secrets = AccountSecrets(defaults: defaults, backend: backend)
-        defer { secrets.remove("cookie"); defaults.removePersistentDomain(forName: suite) }
+    @Test func localFileRoundTripAndPermissions() throws {
+        defer { clean() }
         let data = Data(UUID().uuidString.utf8)
         defaults.set(data, forKey: "cookie")
-        #expect(secrets.data("cookie") == data)
+        #expect(store.data("cookie") == data)
         #expect(defaults.object(forKey: "cookie") == nil)
-        let id = try #require(secrets.identifier("cookie"))
-        #expect(AccountSecrets(defaults: defaults, backend: backend).data("cookie") == data)
-        secrets.remove("cookie")
-        #expect(backend.read(id) == nil)
+        let id = try #require(store.identifier("cookie"))
+        let path = folder.appending(path: "cookie.plist")
+        let manager = FileManager.default
+        #expect(try manager.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int == 0o700)
+        #expect(try manager.attributesOfItem(atPath: path.path)[.posixPermissions] as? Int == 0o600)
+        #expect(store.data("cookie") == data)
+        #expect(store.identifier("cookie") == id)
+        #expect(throws: AccountSecrets.StorageError.self) { try store.save(data, "../outside") }
+        let old = try Data(contentsOf: path)
+        store.remove("cookie")
+        #expect(!manager.fileExists(atPath: path.path))
+        try old.write(to: path)
+        #expect(store.data("cookie") == nil)
+        try store.save(data, "cookie")
+        #expect(store.identifier("cookie") != id)
+        #expect(store.data("cookie") == data)
     }
 }

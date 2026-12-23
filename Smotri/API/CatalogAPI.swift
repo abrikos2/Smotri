@@ -1,7 +1,6 @@
 import Foundation
 import Network
 import Observation
-import Security
 
 /// Source-specific identifiers are kept here while the player consumes one episode model.
 enum CatalogPlaybackSource {
@@ -532,9 +531,7 @@ struct AnimeGoSessionStore {
     }
 
     private static let key = "account.animego.session.v2"
-    private static let migratedKey = "account.animego.session.v2.migrated"
     let secrets: AccountSecrets
-    private var defaults: UserDefaults { secrets.defaults }
     var sessionID: String? { secrets.identifier(Self.key) }
 
     static func accepts(_ cookie: HTTPCookie) -> Bool {
@@ -547,27 +544,19 @@ struct AnimeGoSessionStore {
         guard Self.accepts(cookie), let expires = cookie.expiresDate,
               let data = try? JSONEncoder().encode(StoredCookie(value: cookie.value, expires: expires)) else { return false }
         guard (try? secrets.save(data, Self.key)) != nil else { return false }
-        defaults.set(true, forKey: Self.migratedKey)
         return true
     }
 
-    func restore(legacy: () -> Data?) -> HTTPCookie? {
-        if let data = secrets.data(Self.key) {
-            guard let cookie = decode(data) else {
-                clear()
-                return nil
-            }
-            return cookie
+    func restore() -> HTTPCookie? {
+        guard let data = secrets.data(Self.key) else { return nil }
+        guard let cookie = decode(data) else {
+            clear()
+            return nil
         }
-        guard !defaults.bool(forKey: Self.migratedKey), let data = legacy(), let cookie = decode(data) else { return nil }
-        return save(cookie) ? cookie : nil
+        return cookie
     }
 
-    func clear() {
-        // An older Keychain item must not sign the user back in after logout.
-        defaults.set(true, forKey: Self.migratedKey)
-        secrets.remove(Self.key)
-    }
+    func clear() { secrets.remove(Self.key) }
 
     private func decode(_ data: Data) -> HTTPCookie? {
         (try? JSONDecoder().decode(StoredCookie.self, from: data))?.cookie
@@ -576,8 +565,7 @@ struct AnimeGoSessionStore {
 
 @MainActor @Observable
 final class AnimeGoAccount {
-    static let shared = AnimeGoAccount(secrets: .shared, session: makeSession(), legacy: readLegacySession)
-    private static let keychainService = "Smotri.AnimeGo.Session"
+    static let shared = AnimeGoAccount(secrets: .shared, session: makeSession())
     private let sessionStore: AnimeGoSessionStore
     private(set) var sessionID: String?
     private var session: URLSession
@@ -585,10 +573,10 @@ final class AnimeGoAccount {
     private(set) var revision = 0
     private(set) var busy = false
     private(set) var status = ""
-    init(secrets: AccountSecrets, session: URLSession, legacy: () -> Data? = { nil }) {
+    init(secrets: AccountSecrets, session: URLSession) {
         sessionStore = AnimeGoSessionStore(secrets: secrets)
         self.session = session
-        if let cookie = sessionStore.restore(legacy: legacy) {
+        if let cookie = sessionStore.restore() {
             sessionID = sessionStore.sessionID
             session.configuration.httpCookieStorage?.setCookie(cookie)
             hasSession = true
@@ -674,7 +662,6 @@ final class AnimeGoAccount {
         session.invalidateAndCancel()
         session = Self.makeSession()
         sessionStore.clear()
-        Self.cleanUpLegacySession()
         hasSession = false
         sessionID = nil
         revision += 1
@@ -689,42 +676,6 @@ final class AnimeGoAccount {
             throw CatalogNetwork.animeGoHTTPError(stage, response: http, data: data)
         }
         return http
-    }
-
-    private static var legacyKeychainQuery: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: keychainService, kSecAttrAccount as String: "REMEMBERME"]
-    }
-
-    private static func readLegacySession() -> Data? {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
-        return withNoninteractiveLegacyKeychain {
-            var query = legacyKeychainQuery
-            query[kSecReturnData as String] = true
-            query[kSecMatchLimit as String] = kSecMatchLimitOne
-            var item: CFTypeRef?
-            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-            return item as? Data
-        }
-    }
-
-    private static func cleanUpLegacySession() {
-        let _: OSStatus? = withNoninteractiveLegacyKeychain {
-            SecItemDelete(legacyKeychainQuery as CFDictionary)
-        }
-    }
-
-    private static func withNoninteractiveLegacyKeychain<Result>(_ action: () -> Result?) -> Result? {
-        // A temporary build may not have access to the old file-based item.
-        var interactionAllowed = DarwinBoolean(false)
-        guard SecKeychainGetUserInteractionAllowed(&interactionAllowed) == errSecSuccess else { return nil }
-        if interactionAllowed.boolValue {
-            guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return nil }
-        }
-        defer {
-            if interactionAllowed.boolValue { SecKeychainSetUserInteractionAllowed(true) }
-        }
-        return action()
     }
 }
 

@@ -1,63 +1,67 @@
+import Darwin
 import Foundation
-import Security
 
-/// Each successful login gets a fresh identifier. Queued writes refer to this
-/// identifier, never to the credential, and cannot follow a change of account.
+/// A login has its own identifier so queued progress cannot follow an account change.
+/// Each record contains one token, application key or session cookie. Never a password.
 @MainActor
 final class AccountSecrets {
-    struct Backend {
-        var read: (String) -> Data?
-        var add: (String, Data) -> Bool
-        var remove: (String) -> Void
+    private struct Record: Codable, Equatable {
+        let id: String
+        let payload: Data
+    }
 
-        static func keychain(service: String) -> Self {
-            func query(_ id: String) -> [String: Any] {
-                [kSecClass as String: kSecClassGenericPassword,
-                 kSecAttrService as String: service, kSecAttrAccount as String: id]
-            }
-            return Self(read: { id in
-                var request = query(id)
-                request[kSecReturnData as String] = true
-                request[kSecMatchLimit as String] = kSecMatchLimitOne
-                var result: CFTypeRef?
-                guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess else { return nil }
-                return result as? Data
-            }, add: { id, data in
-                var request = query(id)
-                request[kSecValueData as String] = data
-                return SecItemAdd(request as CFDictionary, nil) == errSecSuccess
-            }, remove: { id in
-                SecItemDelete(query(id) as CFDictionary)
-            })
-        }
+    static var accountDirectory: URL {
+        URL.applicationSupportDirectory.appending(path: "Smotri/Accounts", directoryHint: .isDirectory)
     }
 
     static let shared: AccountSecrets = {
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return AccountSecrets(defaults: UserDefaults(suiteName: "Smotri.Tests." + UUID().uuidString)!,
-                                  backend: .keychain(service: "Smotri.Tests"))
+            let suite = "Smotri.Tests." + UUID().uuidString
+            return AccountSecrets(defaults: UserDefaults(suiteName: suite)!,
+                                  directory: URL.temporaryDirectory.appending(path: suite))
         }
-        return AccountSecrets(defaults: .standard, backend: .keychain(service: "Smotri.Accounts.v3"))
+        return AccountSecrets(defaults: .standard, directory: accountDirectory)
     }()
-    let defaults: UserDefaults
-    private let backend: Backend
 
-    init(defaults: UserDefaults, backend: Backend) {
+    private let defaults: UserDefaults
+    private let directory: URL
+    private let files = FileManager.default
+
+    init(defaults: UserDefaults, directory: URL) {
         self.defaults = defaults
-        self.backend = backend
+        self.directory = directory
+    }
+
+    private func url(_ key: String) -> URL? {
+        guard key.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.-]*/) != nil else { return nil }
+        return directory.appending(path: key + ".plist")
+    }
+
+    private func read(_ url: URL) -> Record? {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
+            $0.isRegularFile == true && $0.isSymbolicLink != true
+        }) == true, let data = try? Data(contentsOf: url),
+              let record = try? PropertyListDecoder().decode(Record.self, from: data),
+              !record.id.isEmpty, !record.payload.isEmpty else { return nil }
+        return record
     }
 
     func identifier(_ key: String) -> String? {
-        defaults.object(forKey: key) == nil ? defaults.string(forKey: key + ".keychainID") : nil
+        guard defaults.object(forKey: key) == nil, !defaults.bool(forKey: key + ".signedOut"), let path = url(key) else { return nil }
+        return read(path)?.id
     }
 
     func data(_ key: String) -> Data? {
-        // An older version of Smotri can write a new session to preferences.
-        if let legacy = defaults.data(forKey: key) ?? defaults.string(forKey: key).map({ Data($0.utf8) }) {
+        guard let path = url(key) else { return nil }
+        // Older installations can have a session in preferences. Retain the original
+        // until the new private file has been written and verified.
+        if let legacy = defaults.data(forKey: key) ?? defaults.string(forKey: key).map({ Data($0.utf8) }),
+           !legacy.isEmpty {
             try? save(legacy, key)
             return legacy
         }
-        return identifier(key).flatMap(backend.read)
+        guard !defaults.bool(forKey: key + ".signedOut") else { return nil }
+        return read(path)?.payload
     }
 
     func string(_ key: String) -> String? {
@@ -65,28 +69,36 @@ final class AccountSecrets {
     }
 
     func save(_ data: Data, _ key: String) throws {
-        let id = key + "." + UUID().uuidString
-        let previous = defaults.string(forKey: key + ".keychainID")
-        guard !data.isEmpty, backend.add(id, data) else { throw StorageError.unavailable }
-        guard backend.read(id) == data else {
-            backend.remove(id)
-            throw StorageError.unavailable
-        }
-        defaults.set(id, forKey: key + ".keychainID")
-        defaults.removeObject(forKey: key)
-        if let previous { backend.remove(previous) }
+        guard !data.isEmpty, let target = url(key) else { throw StorageError.unavailable }
+        let record = Record(id: key + "." + UUID().uuidString, payload: data)
+        let temporary = directory.appending(path: "." + UUID().uuidString)
+        do {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true,
+                                      attributes: [.posixPermissions: 0o700])
+            let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isDirectory == true, info.isSymbolicLink != true else { throw StorageError.unavailable }
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            let encoded = try PropertyListEncoder().encode(record)
+            defer { try? files.removeItem(at: temporary) }
+            try encoded.write(to: temporary, options: .withoutOverwriting)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            guard read(temporary) == record,
+                  rename(temporary.path, target.path) == 0 else { throw StorageError.unavailable }
+            defaults.removeObject(forKey: key)
+            defaults.removeObject(forKey: key + ".signedOut")
+        } catch { throw StorageError.unavailable }
     }
 
     func remove(_ key: String) {
-        let id = identifier(key)
+        guard let target = url(key) else { return }
+        defaults.set(true, forKey: key + ".signedOut")
         defaults.removeObject(forKey: key)
-        defaults.removeObject(forKey: key + ".keychainID")
-        if let id { backend.remove(id) }
+        try? files.removeItem(at: target)
     }
 
     enum StorageError: LocalizedError {
         case unavailable
-        var errorDescription: String? { "Не удалось сохранить данные входа. Проверьте доступ Smotri к Связке ключей." }
+        var errorDescription: String? { "Не удалось записать сессию в папку данных Smotri." }
     }
 }
 

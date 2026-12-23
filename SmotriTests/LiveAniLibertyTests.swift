@@ -165,10 +165,10 @@ final class LiveAniLibertyTests: XCTestCase {
     @MainActor private func savedApplicationKey() throws -> String {
         let env = ProcessInfo.processInfo.environment
         var applicationKey = env["SMOTRI_YUMMY_APP_KEY"]
-        if applicationKey == nil, env["SMOTRI_USE_SAVED_YUMMY"] == "1",
-           let id = UserDefaults.standard.string(forKey: "account.yummy.application-key.v2.keychainID"),
-           let data = AccountSecrets.Backend.keychain(service: "Smotri.Accounts.v3").read(id) {
-            applicationKey = String(data: data, encoding: .utf8)
+        if applicationKey == nil, env["SMOTRI_USE_SAVED_YUMMY"] == "1" {
+            let local = AccountSecrets(defaults: UserDefaults(suiteName: "Smotri.Tests.ReadOnly")!,
+                                       directory: AccountSecrets.accountDirectory)
+            applicationKey = local.string("account.yummy.application-key.v2")
         }
         guard let key = applicationKey, !key.isEmpty else {
             throw XCTSkip("No YummyAnime application key configured for live CI.")
@@ -184,7 +184,9 @@ final class LiveAniLibertyTests: XCTestCase {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, backend: TestKeychain().backend),
+        let folder = URL.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, directory: folder),
                              session: AccountRedirects.session)
         try api.saveKey(savedApplicationKey())
         let titles = try await api.search("Восхождение в тени")
@@ -435,7 +437,9 @@ extension LiveAniLibertyTests {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, backend: TestKeychain().backend),
+        let folder = URL.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, directory: folder),
                              session: AccountRedirects.session)
         try api.saveKey(savedApplicationKey())
         let providers: [PlaybackProviderID] = [.aniLiberty, .animeGo, .yummy]

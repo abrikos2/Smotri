@@ -97,7 +97,7 @@ struct CatalogMatchingTests {
         #expect(CatalogNetwork.animeGoNetworkHint(URLError(.timedOut)) != nil)
     }
 
-    @Test func animeGoSessionRestoresFromKeychainAndStaysSignedOutAfterLogout() throws {
+    @Test func animeGoSessionRestoresLocallyAndStaysSignedOutAfterLogout() throws {
         let suite = "Smotri.AnimeGo.Session.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -106,23 +106,19 @@ struct CatalogMatchingTests {
             .name: "REMEMBERME", .value: "test-session", .domain: ".animego.me",
             .path: "/", .expires: expires, .secure: "TRUE"
         ]))
-        let keychain = TestKeychain()
-        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, backend: keychain.backend))
+        let folder = URL.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, directory: folder))
         #expect(store.save(cookie))
 
-        let reopened = AnimeGoSessionStore(secrets: AccountSecrets(defaults: try #require(UserDefaults(suiteName: suite)), backend: keychain.backend))
-        let restored = reopened.restore {
-            Issue.record("Stored session should not read Keychain")
-            return nil
-        }
+        let reopened = AnimeGoSessionStore(secrets: AccountSecrets(defaults: try #require(UserDefaults(suiteName: suite)), directory: folder))
+        let restored = reopened.restore()
         #expect(restored?.value == "test-session")
         #expect(restored?.isSecure == true)
 
         reopened.clear()
-        #expect(reopened.restore {
-            Issue.record("Logout must not restore a legacy Keychain item")
-            return nil
-        } == nil)
+        #expect(reopened.restore() == nil)
+        #expect(store.restore() == nil)
     }
 
     @Test func animeGoMigratesOnlyValidUnexpiredLegacySession() throws {
@@ -133,24 +129,27 @@ struct CatalogMatchingTests {
         let suite = "Smotri.AnimeGo.LegacySession.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let keychain = TestKeychain()
-        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, backend: keychain.backend))
+        let folder = URL.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = AnimeGoSessionStore(secrets: AccountSecrets(defaults: defaults, directory: folder))
         let expired = try JSONEncoder().encode(LegacyCookie(value: "expired", expires: Date().addingTimeInterval(-3600)))
-        #expect(store.restore { expired } == nil)
+        defaults.set(expired, forKey: "account.animego.session.v2")
+        #expect(store.restore() == nil)
+        #expect(store.sessionID == nil)
 
         let valid = try JSONEncoder().encode(LegacyCookie(value: "migrated", expires: Date().addingTimeInterval(3600)))
-        #expect(store.restore { valid }?.value == "migrated")
-        #expect(store.restore {
-            Issue.record("Migration should only read the legacy item once")
-            return nil
-        }?.value == "migrated")
+        defaults.set(valid, forKey: "account.animego.session.v2")
+        #expect(store.restore()?.value == "migrated")
+        let session = store.sessionID
+        #expect(store.restore()?.value == "migrated")
+        #expect(session != nil && session == store.sessionID)
 
         let unrelated = try #require(HTTPCookie(properties: [
             .name: "REMEMBERME", .value: "foreign-session", .domain: "example.test",
             .path: "/", .expires: Date().addingTimeInterval(3600)
         ]))
         #expect(!store.save(unrelated))
-        #expect(store.restore { nil }?.value == "migrated")
+        #expect(store.restore()?.value == "migrated")
     }
 
     @Test func animeGoLoginFormUsesOnlyValidatedSameOriginEndpoint() throws {
