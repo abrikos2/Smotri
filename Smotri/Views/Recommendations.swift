@@ -120,7 +120,7 @@ enum Recommendations {
             let ids = Set(genres.filter { wanted.contains(matchKey($0.name)) }.compactMap(\.id))
             let filter = CatalogFilter(genres: ids, popular: true)
             let result: FavoritesPage = try await AniAPI.fetch("/anime/catalog/releases", query: filter.query(page: page))
-            let releases = result.data.filter { $0.id != excluding && $0.availabilityError == nil }
+            let releases = result.data.filter { $0.id != excluding && $0.availabilityError == nil && !$0.isAnnouncement }
             if !releases.isEmpty || page > 1 || selected.count <= 2 {
                 return FavoritesPage(data: releases, meta: result.meta)
             }

@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import Smotri
+
+@MainActor
+struct SeasonContinuationTests {
+    private func release(_ id: Int, _ title: String, kind: String = "TV", ongoing: Bool = false) -> Release {
+        Release(id: id, shikimori: .init(id: 100 + id), name: .init(main: title, english: nil), year: 2025,
+                poster: nil, description: nil, episodes: nil, type: .init(value: kind, description: nil),
+                isOngoing: ongoing)
+    }
+
+    private func sequels(_ releases: [Release], index: Int = 0) -> [SeasonContinuation] {
+        let entries = releases.enumerated().map { Franchise.Entry(release: $0.element, sortOrder: $0.offset + 1) }
+        return SeasonContinuation.numbered(after: releases[index], franchises: [.init(franchiseReleases: entries.reversed())])
+    }
+
+    @Test func splitCourBeforeNumberedSequel() {
+        let first = release(9886, "Дни Сакамото")
+        let part = release(9969, "Дни Сакамото. Часть 2")
+        var season = release(10370, "Дни Сакамото 2")
+        season.createdAt = "2026-11-15T12:25:46+00:00"
+        #expect(season.isAnnouncement)
+        #expect(sequels([first, part, season]).map(\.title) == [part.name.main])
+        #expect(sequels([first, part, season], index: 1).isEmpty)
+        season.freshAt = "2027-01-18T10:00:00+00:00"
+        #expect(!season.isAnnouncement)
+        let chain = sequels([first, part, season])
+        #expect(chain.map(\.title) == [part.name.main, season.name.main])
+        #expect(chain.map(\.automatic) == [true, false])
+        #expect(sequels([first, part, season], index: 1).first?.automatic == true)
+    }
+
+    @Test func secondSeasonAlsoHasItsOwnParts() {
+        let first = release(9670, "Операция: Семейка Ёдзакура")
+        let second = release(10164, "Операция: Семейка Ёдзакура 2")
+        let part = release(10318, "Операция: Семейка Ёдзакура 2. Часть 2", ongoing: true)
+        let future = release(4, "Операция: Семейка Ёдзакура 3")
+        let titles = [first, second, part, future]
+        #expect(sequels(titles).map(\.title) == [second.name.main, part.name.main])
+        let afterSecond = sequels(titles, index: 1)
+        #expect(afterSecond.map(\.title) == [part.name.main])
+        #expect(afterSecond.first?.automatic == true)
+        #expect(sequels(titles, index: 2).isEmpty)
+    }
+
+    @Test func unavailableOrAmbiguousPartCannotBeSkipped() {
+        let first = release(1, "Тестовый тайтл")
+        let part = release(2, "Тестовый тайтл. Часть 2")
+        let duplicate = release(3, "Тестовый тайтл, 2-я часть")
+        let third = release(4, "Тестовый тайтл. Часть 3")
+        let next = release(5, "Тестовый тайтл 2")
+        #expect(sequels([first, part, duplicate, next]).isEmpty)
+        #expect(sequels([first, third, next]).isEmpty)
+        var blocked = part
+        blocked.isBlockedByGeo = true
+        #expect(sequels([first, blocked, next]).isEmpty)
+        #expect(sequels([first, release(6, "Тестовый тайтл. Часть 2", kind: "OVA"), next]).map(\.title) == [next.name.main])
+        #expect(sequels([first, release(7, "Тестовый тайтл. Спин-офф 2")]).isEmpty)
+    }
+
+    @Test func onlyExactPartBoundaryPermitsContinuousEpisodeNumbers() throws {
+        let first = release(1, "Series 2nd Season")
+        let following = release(2, "Series Season 2 Part 2")
+        let season = release(3, "Series Season 3")
+        let choices = sequels([first, following, season])
+        let part = try #require(choices.first)
+        let next = try #require(choices.last)
+        #expect(choices.count == 2)
+        let before = CatalogTitleMetadata(first)
+        let twelve = CatalogEpisode(id: "e12", number: 12, options: [], listedProviders: [.animeGo])
+        let one = CatalogEpisode(id: "e1", number: 1, options: [], listedProviders: [.animeGo])
+        let empty = CatalogEpisode(id: "e1", number: 1, options: [], placeholder: true)
+        #expect(part.firstEpisode(in: [twelve], after: before, finalNumber: 11) == twelve)
+        #expect(part.firstEpisode(in: [twelve], after: before, finalNumber: 10) == nil)
+        #expect(next.firstEpisode(in: [twelve], after: before, finalNumber: 11) == nil)
+        #expect(part.firstEpisode(in: [empty], after: before, finalNumber: 11) == nil)
+        #expect(part.firstEpisode(in: [twelve, one], after: before, finalNumber: 11) == one)
+    }
+}
+
+extension SeasonContinuationTests {
+    @Test func directoryIncludesPriorCurrentAndFollowingPartsInFranchiseOrder() throws {
+        let series = [release(1, "Тест"), release(2, "Тест 2"), release(3, "Тест 2. Часть 2")]
+        let entries = series.enumerated().map { Franchise.Entry(release: $0.element, sortOrder: $0.offset + 1) }
+        let source = Franchise(franchiseReleases: entries.reversed())
+        for (index, current) in series.enumerated() {
+            let rows = SeasonContinuation.directory(current: current, franchises: [source, source])
+            #expect(rows.map(\.title) == series.map(\.name.main))
+            #expect(rows.filter(\.isCurrent).map(\.title) == [current.name.main])
+            #expect(rows.compactMap { $0.subtitle(in: rows) } == ["Сезон 1", "Сезон 2 · Часть 1", "Сезон 2 · Часть 2"])
+            #expect(rows.filter(\.automatic).map(\.title) == Array(series.dropFirst(index + 1).prefix(1)).map(\.name.main))
+        }
+    }
+
+    @Test func combinesGoPrequelAndSequelWithoutDuplicatingOrGoingBack() throws {
+        let anime = release(2, "Тестовый сериал 2")
+        let html = """
+        <div class="seasons-item g-col-12">
+        <a class="seasons__link text-line-clamp" href="/anime/test-11">Тестовый сериал</a>
+        <div class="seasons__info small"><span>Сериал</span><span>2024</span><div>Предыстория</div></div></div>
+        <div class="seasons-item g-col-12 d-none">
+        <a class="seasons__link text-line-clamp" href="/anime/test-13">Тестовый сериал 2. Часть 2</a>
+        <div class="seasons__info small"><span>Сериал</span><span>2025</span><div>Продолжение</div></div></div>
+        <div class="seasons-item g-col-12">
+        <a class="seasons__link text-line-clamp" href="/anime/test-14">Тестовый сериал 3</a>
+        <div class="seasons__info small"><span>Фильм</span><span>2025</span><div>Продолжение</div></div></div>
+        """
+        let links = AnimeGoSearch.parseSeasons(html)
+        #expect(links.map(\.previous) == [true, false])
+        let first = SeasonContinuation.addingAnimeGo(links, to: [], current: .aniLiberty(anime))
+        let rows = SeasonContinuation.addingAnimeGo(links, to: first, current: .aniLiberty(anime))
+        #expect(rows.map(\.title) == ["Тестовый сериал", "Тестовый сериал 2", "Тестовый сериал 2. Часть 2"])
+        #expect(rows.filter(\.automatic).map(\.title) == ["Тестовый сериал 2. Часть 2"])
+        #expect(rows.filter(\.isCurrent).map(\.title) == [anime.name.main])
+    }
+
+    @Test func confirmedFirstEpisodeScheduleOverridesCatalogDateForExactSeasonOnly() {
+        let index = AnnouncementIndex()
+        let title = AnimeGoTitle(path: "/anime/test-112", title: "Тестовый сериал 2", english: nil, year: 2025, posterURL: nil)
+        let matching = SearchSuggestion.liberty(release(2, title.title))
+        let other = SearchSuggestion.liberty(release(3, "Тестовый сериал 2. Часть 2"))
+        let html = """
+        <div>Анонс</div><script>{"datePublished":"2025-01-19"}</script>
+        <div class="schedule-episodes-table__tbody py-2">
+        <div data-number="1"></div><span class="text-truncate"><span>18 января 2025</span></span>
+        <div data-number="2"></div><span class="text-truncate"><span>25 января 2025</span></span>
+        </div>
+        """
+        index.inspect(html, for: title)
+        index.transferPremiere(from: title, to: matching)
+        index.transferPremiere(from: title, to: other)
+        #expect(index.date(for: matching) == "18 января 2025")
+        #expect(index.broadcast(for: matching) == "18 января 2025")
+        #expect(index.date(for: other) == nil)
+        #expect(AnnouncementIndex.firstBroadcast(in: html.replacingOccurrences(of: "18 января 2025", with: "")) == nil)
+    }
+}

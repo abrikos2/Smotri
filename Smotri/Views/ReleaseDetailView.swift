@@ -143,10 +143,8 @@ struct ReleaseDetailView: View {
         UnifiedSourceDetailView(source: current.playbackSource,
                                 autoStart: autoStart && !didOpenRelated,
                                 returnsToHistory: returnsToHistory && !didOpenRelated,
-                                onRelatedYummy: { push(.yummy($0)) },
                                 animeGo: go, yummy: other, liberty: native,
                                 onLibraryPage: onLibraryPage,
-                                onRelatedRelease: { push(.liberty($0)) },
                                 onRecommendation: push) {
             if stack.isEmpty { onBack() } else { stack.removeLast() }
         }

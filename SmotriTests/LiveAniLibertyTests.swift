@@ -476,3 +476,41 @@ extension LiveAniLibertyTests {
         XCTAssertTrue(yummyAnnouncements.allSatisfy { $0.animeStatus?.alias == "announcement" })
     }
 }
+
+extension LiveAniLibertyTests {
+    @MainActor
+    func testSplitSeasonPlayback() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_SPLIT_SEASONS"] == "1" else {
+            throw XCTSkip("Opt-in playback check for split TV seasons.")
+        }
+        let player = AVPlayer()
+        player.isMuted = true
+        defer { player.pause(); player.replaceCurrentItem(with: nil) }
+        for (start, end, expectedLast) in [(9886, 9969, 11), (9670, 10164, 27), (10164, 10318, 12)] {
+            let from: Release = try await AniAPI.fetch("/anime/releases/\(start)", fresh: true)
+            let links: [Franchise] = try await AniAPI.fetch("/anime/franchises/release/\(start)", fresh: true)
+            let matches = SeasonContinuation.numbered(after: from, franchises: links).filter(\.automatic)
+            XCTAssertEqual(matches.count, 1)
+            let choice = try XCTUnwrap(matches.first)
+            XCTAssertEqual(choice.source.metadata.providerID, String(end))
+            let final = try XCTUnwrap(from.episodes?.max(by: { $0.ordinal < $1.ordinal }))
+            XCTAssertEqual(final.ordinal, Double(expectedLast))
+            let upcoming = try await CatalogPlaybackAPI.episodes(for: choice.source)
+            let first = try XCTUnwrap(choice.firstEpisode(in: upcoming, after: CatalogTitleMetadata(from), finalNumber: final.ordinal))
+            XCTAssertEqual(first.number, 1)
+            for item in [final.catalogEpisode, first] {
+                let option = try XCTUnwrap(item.options.last)
+                guard case .direct(let url) = option.location else { return XCTFail("No native stream") }
+                do {
+                    try await DirectPlaybackPreparation.start(url, player: player)
+                    XCTAssertEqual(player.currentItem?.status, .readyToPlay)
+                    player.pause()
+                    player.replaceCurrentItem(with: nil)
+                } catch {
+                    XCTFail("Playback check \(start) → \(end) \(item.number): " + safeCode(error))
+                }
+            }
+            print("SMOTRI_CONTINUATION", start, expectedLast, "→", end, Int(first.number))
+        }
+    }
+}

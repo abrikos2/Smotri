@@ -83,6 +83,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
+    var linkedAnimeGo: AnimeGoTitle? {
+        for item in sources {
+            if case .animeGo(let go) = item.source { return go }
+        }
+        return hintedAnimeGo
+    }
     var linkedRelease: Release? {
         for item in sources {
             if case .aniLiberty(let release) = item.source { return release }
@@ -734,6 +740,13 @@ final class PlaybackSession {
         return source.announced || verifiedPlaceholder || AnnouncementIndex.shared.contains(source.suggestion)
     }
 
+    var premiereLabel: String {
+        if let day = AnnouncementIndex.shared.broadcast(for: source.suggestion) {
+            return "1-я серия в Японии · " + day
+        }
+        return premiere.map { "Премьера · " + $0 } ?? "Дата премьеры пока не объявлена"
+    }
+
     var premiere: String? {
         if let date = releaseSchedule?.nextAirDate {
             return date.formatted(.dateTime.day().month(.wide).year().hour().minute().locale(Locale(identifier: "ru_RU")))
@@ -798,10 +811,17 @@ final class PlaybackSession {
 
     var linkedRelease: Release? {
         if case .aniLiberty(let release) = source { return release }
-        guard !episodes.isEmpty, let release = (provider as? CatalogPlaybackProvider)?.linkedRelease,
+        guard !episodes.isEmpty || source.announced, let release = (provider as? CatalogPlaybackProvider)?.linkedRelease,
               source.metadata.confirmsIdentity(with: CatalogTitleMetadata(release)) else { return nil }
         return release
     }
+    var linkedAnimeGo: AnimeGoTitle? {
+        if case .animeGo(let title) = source { return title }
+        guard !catalogLoading, let title = (provider as? CatalogPlaybackProvider)?.linkedAnimeGo,
+              source.metadata.confirmsIdentity(with: CatalogTitleMetadata(title)) else { return nil }
+        return title
+    }
+
     var shikimoriID: Int? { source.metadata.shikimoriID ?? linkedRelease?.shikimori?.id ?? releaseSchedule?.id }
 
     func inheritPlayback(from previous: PlaybackSession) {
@@ -1709,28 +1729,25 @@ struct UnifiedSourceDetailView: View {
 
     @State private var session: PlaybackSession
     let onBack: () -> Void
-    let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
     @State private var returnsToHistory: Bool
     @State private var scheduleID: Int?
     @State private var continuations: [SeasonContinuation] = []
     @State private var seasonChange: Task<Void, Never>?
     var onLibraryPage: ((LibraryPage) -> Void)?
-    var onRelatedRelease: ((Release) -> Void)?
     var onRecommendation: ((SearchSuggestion) -> Void)?
     @State private var recommendations = RecommendationResults()
-    @State private var relatedReleases: [Release] = []
-    @State private var relatedError: String?
+    @State private var franchises: [Int: [Franchise]] = [:]
+    @State private var directoryUnavailable = false
+    @State private var retryDirectory = 0
     @State private var confirmHistoryReset = false
 
-    init(source: CatalogPlaybackSource, autoStart: Bool = false, returnsToHistory: Bool = false, onRelatedYummy: ((YummyTitle) -> Void)? = nil,
-         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil, onRelatedRelease: ((Release) -> Void)? = nil,
+    init(source: CatalogPlaybackSource, autoStart: Bool = false, returnsToHistory: Bool = false,
+         animeGo: AnimeGoTitle? = nil, yummy: YummyTitle? = nil, liberty: Release? = nil, onLibraryPage: ((LibraryPage) -> Void)? = nil,
          onRecommendation: ((SearchSuggestion) -> Void)? = nil, onBack: @escaping () -> Void) {
         _session = State(initialValue: PlaybackSession(source: source, provider: CatalogPlaybackProvider(animeGo: animeGo, yummy: yummy, liberty: liberty), autoStart: autoStart))
         self.onLibraryPage = onLibraryPage
-        self.onRelatedRelease = onRelatedRelease
         self.onRecommendation = onRecommendation
-        self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
         _returnsToHistory = State(initialValue: returnsToHistory)
         _scheduleID = State(initialValue: source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID)
@@ -1761,8 +1778,7 @@ struct UnifiedSourceDetailView: View {
                             UniversalTitleHeader(content: session.presentation, bookmark: session.bookmark,
                                                  releaseStatus: session.releaseStatus, schedule: session.releaseSchedule)
                             if session.isAnnouncement {
-                                Label(session.premiere.map { "Премьера · " + $0 } ?? "Дата премьеры пока не объявлена",
-                                      systemImage: "calendar").foregroundStyle(SmotriTheme.muted)
+                                Label(session.premiereLabel, systemImage: "calendar").foregroundStyle(SmotriTheme.muted)
                             } else {
                             HStack {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
@@ -1771,10 +1787,13 @@ struct UnifiedSourceDetailView: View {
                                 Text("Просмотрено \(session.completedEpisodeIDs.count) из \(session.playableEpisodes.count)").foregroundStyle(.secondary)
                             }
                             }
-                            RelatedReleaseCards(shikimoriID: session.shikimoriID,
-                                                releases: onRelatedRelease == nil ? [] : relatedReleases,
-                                                onRelatedRelease: onRelatedRelease, onOpen: onRelatedYummy)
-                            if let relatedError { Text(relatedError).font(.caption).foregroundStyle(.secondary) }
+                            if continuations.count > 1, let onRecommendation {
+                                RelatedReleaseCards(seasons: continuations, open: onRecommendation)
+                            } else if directoryUnavailable {
+                                Button { retryDirectory += 1 } label: {
+                                    Label("Повторить загрузку сезонов", systemImage: "arrow.clockwise")
+                                }.buttonStyle(LibrixButtonStyle())
+                            }
                             if session.isAnnouncement {
                                 EmptyView()
                             } else if session.discoveringVoices && session.episodes.isEmpty {
@@ -1817,29 +1836,7 @@ struct UnifiedSourceDetailView: View {
         }
         .background(EscapeKeyHandler(action: escape))
         .background(BackSwipeHandler(enabled: true, action: goBack))
-        .task(id: "\(ObjectIdentifier(session))-\(session.linkedRelease?.id ?? 0)-\(session.shikimoriID ?? 0)") {
-            let current = session
-            var related: [Release] = []
-            relatedError = nil
-            if let release = current.linkedRelease {
-                do {
-                    let franchises: [Franchise] = try await AniAPI.fetch("/anime/franchises/release/\(release.id)")
-                    guard !Task.isCancelled, current === session else { return }
-                    var seen: Set<Int> = [release.id]
-                    related = franchises.flatMap { $0.franchiseReleases ?? [] }.map(\.release).filter { seen.insert($0.id).inserted }
-                    relatedReleases = related
-                    continuations = SeasonContinuation.numbered(after: release, franchises: franchises)
-                } catch {
-                    guard !Task.isCancelled, current === session else { return }
-                    relatedError = "Не удалось загрузить связанные релизы."
-                }
-            }
-            if continuations.isEmpty, let id = current.shikimoriID ?? scheduleID,
-               let linked = try? await SeasonContinuation.linked(id: id, releases: related),
-               !Task.isCancelled, session === current {
-                continuations = linked
-            }
-        }
+        .task(id: directoryKey) { await loadDirectory(for: session) }
         .task {
             if session.source.announced {
                 session.closePlayer()
@@ -1881,8 +1878,78 @@ struct UnifiedSourceDetailView: View {
         .onDisappear { seasonChange?.cancel(); session.stop() }
     }
 
+    private var directoryKey: String {
+        [String(describing: ObjectIdentifier(session)), String(session.linkedRelease?.id ?? 0),
+         String(session.shikimoriID ?? 0), session.linkedAnimeGo?.path ?? "",
+         String(session.isAnnouncement), String(retryDirectory)].joined(separator: "|")
+    }
+
+    private func loadDirectory(for current: PlaybackSession) async {
+        var rows: [SeasonContinuation] = []
+        var failed = false
+        var succeeded = false
+        directoryUnavailable = false
+        if let release = current.linkedRelease {
+            do {
+                let items: [Franchise]
+                if let cached = franchises[release.id] { items = cached }
+                else { items = try await AniAPI.fetch("/anime/franchises/release/\(release.id)") }
+                guard !Task.isCancelled, current === session else { return }
+                franchises[release.id] = items
+                rows = SeasonContinuation.directory(current: release, franchises: items)
+                for link in rows where link.source.announced {
+                    AnnouncementIndex.shared.record(link.source.suggestion)
+                }
+                continuations = rows
+                succeeded = true
+            } catch {
+                guard !Task.isCancelled, current === session else { return }
+                failed = true
+            }
+        }
+        var anime = current.linkedAnimeGo
+        if anime == nil, current.isAnnouncement, let year = current.source.metadata.year, year > 0 {
+            let titles = try? await AnimeGoSearch.search(current.source.metadata.title)
+            guard !Task.isCancelled, current === session else { return }
+            anime = uniqueMatch(titles ?? []) {
+                current.source.metadata.confirmsIdentity(with: CatalogTitleMetadata($0))
+            }
+        }
+        if let anime {
+            do {
+                let details = try await AnimeGoSearch.page(for: anime)
+                guard !Task.isCancelled, current === session else { return }
+                if current.isAnnouncement {
+                    AnnouncementIndex.shared.transferPremiere(from: anime, to: current.source.suggestion)
+                }
+                rows = SeasonContinuation.addingAnimeGo(details.seasons, to: rows, current: current.source)
+                continuations = rows
+                succeeded = true
+            } catch {
+                guard !Task.isCancelled, current === session else { return }
+                failed = true
+            }
+        }
+        if let id = current.shikimoriID ?? scheduleID,
+           rows.count < 2 || !rows.contains(where: \.automatic) || YummyAnime.shared.hasKey {
+            do {
+                let more = try await SeasonContinuation.supplement(id: id, current: current.source, rows: rows)
+                guard !Task.isCancelled, current === session else { return }
+                rows = more
+                succeeded = true
+            } catch {
+                guard !Task.isCancelled, current === session else { return }
+                failed = true
+            }
+        }
+        guard current === session, !Task.isCancelled else { return }
+        continuations = rows
+        directoryUnavailable = failed && !succeeded && rows.isEmpty
+    }
+
     private func switchSeason(_ choice: SeasonContinuation) {
-        guard seasonChange == nil, !session.loading, session.showingPlayer else { return }
+        guard seasonChange == nil, !session.loading, session.showingPlayer,
+              !choice.isCurrent, choice.available else { return }
         let previous = session
         let episodeID = previous.selectedEpisode?.id
         seasonChange = Task { @MainActor in
@@ -1891,14 +1958,14 @@ struct UnifiedSourceDetailView: View {
             await next.load()
             guard !Task.isCancelled, session === previous, previous.showingPlayer,
                   previous.selectedEpisode?.id == episodeID else { next.stop(); return }
-            guard let first = next.playableEpisodes.first(where: { $0.number == 1 }) else {
+            guard let first = choice.firstEpisode(in: next.playableEpisodes, after: previous.source.metadata,
+                                                   finalNumber: previous.playableEpisodes.map(\.number).max()) else {
                 next.stop()
-                previous.playbackNotice = "Первая серия следующего сезона пока недоступна."
+                previous.playbackNotice = "Первая серия этого сезона пока недоступна."
                 return
             }
             next.inheritPlayback(from: previous)
             previous.stop()
-            relatedReleases = []
             continuations = []
             scheduleID = choice.source.metadata.shikimoriID
             next.showingPlayer = true
@@ -1938,93 +2005,67 @@ struct UnifiedSourceDetailView: View {
 }
 
 private struct RelatedReleaseCards: View {
-    let shikimoriID: Int?
-    let releases: [Release]
-    let onRelatedRelease: ((Release) -> Void)?
-    let onOpen: ((YummyTitle) -> Void)?
-    @State private var items: [ShikimoriRelated.Anime] = []
-    @State private var loadingID: Int?
-    @State private var error: String?
-    @State private var openTask: Task<Void, Never>?
-
-    private var fallbackSeasons: [ShikimoriRelated.Anime] {
-        unrepresentedRelatedSeasons(items, releases: releases, currentID: shikimoriID)
-    }
+    let seasons: [SeasonContinuation]
+    let open: (SearchSuggestion) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !releases.isEmpty || !fallbackSeasons.isEmpty {
-                Text("Связанные релизы").font(.headline)
+            Text(seasons.allSatisfy(\.isSeries) ? "Сезоны и части" : "Связанные релизы").font(.headline)
+            ScrollViewReader { reader in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(releases) { item in
-                            Button { onRelatedRelease?(item) } label: {
-                                card(title: item.name.main, poster: PosterReference(CatalogTitleMetadata(item)), loading: false)
-                            }.buttonStyle(.plain)
-                        }
-                        ForEach(fallbackSeasons, id: \.id) { item in
-                            Button {
-                                openTask = Task { await open(item) }
-                            } label: {
-                                card(title: item.title, poster: PosterReference(url: item.posterURL, shikimoriID: item.id),
-                                     loading: loadingID == item.id)
+                        ForEach(seasons) { item in
+                            Button { if !item.isCurrent { open(item.source.suggestion) } } label: {
+                                card(item)
                             }
                             .buttonStyle(.plain)
-                            .disabled(loadingID != nil)
+                            .accessibilityLabel(item.title)
+                            .accessibilityAddTraits(item.isCurrent ? .isSelected : [])
+                            .help(item.isCurrent ? "Текущий тайтл" : item.title)
+                            .id(item.id)
                         }
                     }
+                    .padding(.vertical, 2)
+                }
+                .scrollIndicators(.hidden)
+                .onAppear {
+                    if let id = seasons.first(where: \.isCurrent)?.id { reader.scrollTo(id, anchor: .center) }
                 }
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
-        .task(id: shikimoriID) {
-            items = []
-            error = nil
-            guard let shikimoriID, onOpen != nil else { return }
-            do {
-                let result = try await ShikimoriClient.seasons(for: shikimoriID)
-                guard !Task.isCancelled else { return }
-                items = result
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = "Не удалось загрузить связанные сезоны."
-            }
-        }
-        .onDisappear { openTask?.cancel() }
     }
 
-    private func card(title: String, poster: PosterReference, loading: Bool) -> some View {
+    private func card(_ item: SeasonContinuation) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            CachedPoster(poster: poster) { image in
+            CachedPoster(poster: PosterReference(item.source.metadata)) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
-                Rectangle().fill(.white.opacity(0.08))
-                    .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+                SmotriTheme.button.overlay { Image(systemName: "film").foregroundStyle(.secondary) }
             }
-            .frame(width: 100, height: 145).clipped()
-            .overlay { if loading { ProgressView().controlSize(.small) } }
-            Text(title).font(.caption).lineLimit(2)
-                .frame(width: 100, alignment: .leading)
-        }
-        .help(title)
-    }
-
-    private func open(_ item: ShikimoriRelated.Anime) async {
-        loadingID = item.id
-        defer { loadingID = nil }
-        do {
-            let titles = try await YummyAnime.shared.titles(shikimoriID: item.id)
-            guard !Task.isCancelled else { return }
-            guard let title = titles.first(where: { $0.remoteIDs?.shikimoriID == item.id }) else {
-                error = "Этот сезон не найден в YummyAnime."
-                return
+            .frame(width: 124, height: 176)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                if item.isCurrent { RoundedRectangle(cornerRadius: 5).strokeBorder(SmotriTheme.accent, lineWidth: 3) }
             }
-            error = nil
-            onOpen?(title)
-        } catch {
-            guard !Task.isCancelled else { return }
-            self.error = "Не удалось открыть сезон в YummyAnime."
+            .overlay(alignment: .bottomLeading) {
+                if item.isCurrent || item.source.announced {
+                    Text(item.isCurrent ? "Выбрано" : "Анонс")
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 7).frame(height: 22)
+                        .background(item.isCurrent ? SmotriTheme.accent : SmotriTheme.button, in: RoundedRectangle(cornerRadius: 4))
+                        .padding(6)
+                }
+            }
+            if let subtitle = item.subtitle(in: seasons) {
+                Text(subtitle).font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.85)
+            }
+            Text(item.title).font(.system(size: 12)).foregroundStyle(SmotriTheme.muted)
+                .lineLimit(3).truncationMode(.middle).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(width: 124, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -2067,7 +2108,7 @@ private struct UnifiedPlaybackView: View {
                             playbackWebsite: session.playbackWebsite,
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
-                            seasons: continuations, canContinueSeason: session.releaseStatus != .ongoing,
+                            seasons: continuations.filter(\.isSeries), canContinueSeason: session.releaseStatus != .ongoing,
                             onSeason: onSeason,
                             onBack: onShowRelease) {
             HStack(spacing: SmotriTheme.playerControlSpacing) {

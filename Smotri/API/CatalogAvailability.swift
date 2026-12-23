@@ -14,7 +14,7 @@ extension CatalogPlaybackSource {
         switch self {
         case .animeGo(let title): title.announced
         case .yummy(let title): title.animeStatus?.alias == "announcement"
-        case .aniLiberty: false
+        case .aniLiberty(let release): release.isAnnouncement
         }
     }
 }
@@ -24,6 +24,7 @@ final class AnnouncementIndex {
     static let shared = AnnouncementIndex()
     private(set) var entries: [SearchSuggestion] = []
     private var dates: [String: String] = [:]
+    private var broadcasts: [String: String] = [:]
 
     func record(_ item: SearchSuggestion, date: String? = nil) {
         if let date { dates[item.id] = date }
@@ -34,11 +35,21 @@ final class AnnouncementIndex {
         guard contains(item) else { return }
         entries.removeAll { $0.id == item.id }
         dates[item.id] = nil
+        broadcasts[item.id] = nil
     }
 
     func contains(_ item: SearchSuggestion) -> Bool { entries.contains { $0.id == item.id } }
 
-    func date(for item: SearchSuggestion) -> String? { dates[item.id] }
+    func date(for item: SearchSuggestion) -> String? { broadcasts[item.id] ?? dates[item.id] }
+    func broadcast(for item: SearchSuggestion) -> String? { broadcasts[item.id] }
+
+    func transferPremiere(from go: AnimeGoTitle, to item: SearchSuggestion) {
+        let other = SearchSuggestion.animeGo(go)
+        guard item.metadata.confirmsIdentity(with: other.metadata),
+              let date = date(for: other) else { return }
+        record(item, date: date)
+        broadcasts[item.id] = broadcasts[other.id]
+    }
 
     static func calendarDate(_ raw: String?) -> String? {
         guard let raw, raw.count == 10 else { return nil }
@@ -55,7 +66,26 @@ final class AnnouncementIndex {
         let date = html.firstMatch(of: /"datePublished"\s*:\s*"([0-9]{4}-[0-9]{2}-[0-9]{2})"/).map { String($0.1) }
         let visible = html.firstMatch(of: />Выпуск<\/div>\s*<div[^>]*>\s*<span>\s*([0-9]{1,2}\s+[а-яё]+\s+[0-9]{4})\s*<\/span>/)
             .map { String($0.1) }
-        record(.animeGo(title), date: Self.calendarDate(date) ?? visible)
+        let item = SearchSuggestion.animeGo(title)
+        record(item, date: Self.calendarDate(date) ?? visible)
+        // The schedule is the first Japanese TV broadcast, which may be on
+        // a different day from the release date in the page metadata.
+        broadcasts[item.id] = Self.firstBroadcast(in: html)
+    }
+
+    static func firstBroadcast(in html: String) -> String? {
+        guard let section = html.range(of: "schedule-episodes-table__tbody") else { return nil }
+        let table = html[section.upperBound...]
+        guard let first = table.range(of: #"data-number="1""#) else { return nil }
+        let tail = table[first.upperBound...].prefix(16000)
+        let end = [tail.range(of: "data-number="), tail.range(of: #"data-label="2.""#),
+                   tail.range(of: "</section>")].compactMap { $0?.lowerBound }.min() ?? tail.endIndex
+        guard let raw = tail[..<end].firstMatch(of: /<span[^>]*>\s*([0-9]{1,2}\s+[а-яё]+\s+[0-9]{4})\s*<\/span>/) else { return nil }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "ru_RU")
+        format.dateFormat = "d MMMM yyyy"
+        guard let day = format.date(from: String(raw.1)) else { return nil }
+        return format.string(from: day)
     }
 }
 

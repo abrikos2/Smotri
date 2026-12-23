@@ -189,6 +189,10 @@ struct LibrixCatalogPage: View {
         do {
             let response: FavoritesPage = try await AniAPI.fetch("/anime/catalog/releases", query: snapshot.query(page: page))
             guard !Task.isCancelled, state.generation == request, snapshot == state.filter else { return }
+            for release in response.data {
+                if release.isAnnouncement { AnnouncementIndex.shared.record(.liberty(release)) }
+                else if release.freshAt != nil { AnnouncementIndex.shared.released(.liberty(release)) }
+            }
             if reset { state.items = response.data }
             else {
                 var known = Set(state.items.map(\.id))

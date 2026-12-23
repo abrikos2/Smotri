@@ -381,9 +381,9 @@ struct AniLibertyView: View {
                             } placeholder: { Circle().fill(Color(white: 0.25)) }
                             .frame(width: 40, height: 40).clipShape(Circle())
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(result.primary.presentation.title).font(.system(size: 16)).lineLimit(1)
+                                Text(result.primary.presentation.title).font(.system(size: 16)).lineLimit(1).truncationMode(.middle)
                                 if let subtitle = result.primary.presentation.subtitle {
-                                    Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1)
+                                    Text(subtitle).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted).lineLimit(1).truncationMode(.middle)
                                 }
                             }
                             Spacer(minLength: 0)
@@ -394,6 +394,7 @@ struct AniLibertyView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help(result.primary.presentation.title)
                 }
             }
         }

@@ -391,6 +391,9 @@ struct Release: Decodable, Identifiable {
     var type: ReleaseType? = nil
     var alias: String? = nil
     var isOngoing: Bool? = nil
+    var episodesTotal: Int? = nil
+    var createdAt: String? = nil
+    var freshAt: String? = nil
     var isBlockedByGeo: Bool? = nil
     var isBlockedByCopyrights: Bool? = nil
 
@@ -412,8 +415,22 @@ struct Release: Decodable, Identifiable {
         case id, shikimori, name, year, poster, description, episodes, genres, type, alias
         case latestEpisode = "latest_episode"
         case isOngoing = "is_ongoing"
+        case episodesTotal = "episodes_total"
+        case createdAt = "created_at"
+        case freshAt = "fresh_at"
         case isBlockedByGeo = "is_blocked_by_geo"
         case isBlockedByCopyrights = "is_blocked_by_copyrights"
+    }
+
+    /// Franchise summaries include the record creation time even before the
+    /// first episode. Sparse search results without these fields are inconclusive.
+    var isAnnouncement: Bool {
+        if let episodes, episodes.count == 1, let first = episodes.first, first.ordinal == 1 {
+            return first.streams.isEmpty && availabilityError == nil && freshAt == nil
+        }
+        guard (latestEpisodeNumber ?? 0) <= 0, freshAt == nil else { return false }
+        if let year, year > Calendar.current.component(.year, from: Date()) { return true }
+        return createdAt != nil && isOngoing == false && (episodesTotal ?? 0) == 0
     }
 
     var genreNames: [String] { genres?.map(\.name) ?? [] }

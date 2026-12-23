@@ -792,7 +792,12 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             .padding(.bottom, SmotriTheme.playerInset)
             .padding(.top, 0)
             .background {
-                LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.60), location: 0.38),
+                    .init(color: .black.opacity(0.73), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+                    .padding(.top, -120)
                     .allowsHitTesting(false)
             }
             .opacity(controlsVisible ? 1 : 0)
@@ -827,21 +832,17 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                                                completedIDs: completedEpisodeIDs, episodeProgress: episodeProgress) { episode in
                                 showsEpisodes = false; onEpisode?(episode); revealToolbar()
                             }
-                            if !seasons.isEmpty {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("Следующие сезоны").font(.headline).padding(.top, 14)
+                            if seasons.count > 1 {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("Сезоны и части").font(.headline).padding(.top, 14)
                                     ForEach(seasons) { season in
                                         Button {
                                             showsEpisodes = false
                                             onSeason?(season)
-                                        } label: {
-                                            HStack {
-                                                Image(systemName: "play.fill")
-                                                Text(season.title).lineLimit(2).multilineTextAlignment(.leading)
-                                                Spacer()
-                                                Image(systemName: "chevron.right").foregroundStyle(SmotriTheme.muted)
-                                            }.padding(12).background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 6))
-                                        }.buttonStyle(.plain).disabled(loading)
+                                        } label: { seasonRow(season) }
+                                        .buttonStyle(.plain)
+                                        .disabled(loading || season.isCurrent || !season.available)
+                                        .accessibilityAddTraits(season.isCurrent ? .isSelected : [])
                                     }
                                 }
                             }
@@ -1139,9 +1140,37 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         return upcomingEpisodes[episode.number] == nil ? episode : nil
     }
 
+    private func seasonRow(_ item: SeasonContinuation) -> some View {
+        let active = item.isCurrent
+        let upcoming = item.source.announced || AnnouncementIndex.shared.contains(item.source.suggestion)
+        return HStack(spacing: 10) {
+            Image(systemName: active ? "waveform" : upcoming ? "calendar" : item.available ? "play.fill" : "play.slash")
+                .font(.system(size: 14))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                let hint = active ? "Выбрано" : upcoming ? "Анонс" : item.available ? nil : "Недоступно"
+                let labels = [item.subtitle(in: seasons), hint].compactMap { $0 }
+                if !labels.isEmpty {
+                    Text(labels.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(SmotriTheme.muted)
+                }
+            }
+            Spacer(minLength: 0)
+            if active { Image(systemName: "checkmark") }
+            else if item.available { Image(systemName: "chevron.right").foregroundStyle(SmotriTheme.muted) }
+        }
+        .foregroundStyle(active || item.available ? Color.white : SmotriTheme.muted)
+        .padding(12)
+        .background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 6))
+        .overlay {
+            if active { RoundedRectangle(cornerRadius: 6).strokeBorder(SmotriTheme.accent, lineWidth: 1.5) }
+        }
+        .contentShape(Rectangle())
+    }
+
     private var nextSeason: SeasonContinuation? {
         guard canContinueSeason, let index, index == episodes.count - 1 else { return nil }
-        return seasons.first(where: \.automatic)
+        return seasons.first { $0.automatic && !$0.isCurrent && $0.available }
     }
 
     private var canStepForward: Bool { !loading && (adjacentEpisode(1) != nil || nextSeason != nil) }

@@ -2,22 +2,56 @@ import Foundation
 
 struct SeasonContinuation: Identifiable {
     let source: CatalogPlaybackSource
-    let automatic: Bool
+    var automatic: Bool
+    var isCurrent = false
+    var isSeries: Bool {
+        guard case .aniLiberty(let release) = source, let kind = release.type?.value?.uppercased() else { return true }
+        return ["TV", "TV_SHORT", "ONA", "WEB"].contains(kind)
+    }
+    var available: Bool {
+        if case .aniLiberty(let release) = source, release.availabilityError != nil { return false }
+        return !source.announced && !AnnouncementIndex.shared.contains(source.suggestion)
+    }
     var id: String { source.metadata.provider.rawValue + ":" + source.metadata.providerID }
     var title: String { source.metadata.title }
 
-    // Franchise order alone includes films, specials and spin-offs. Only
-    // adjacent numbered TV seasons of the same name can use this fallback.
-    static func numbered(after current: Release, franchises: [Franchise]) -> [Self] {
-        func parts(_ title: String) -> (String, Int) {
-            let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let match = clean.firstMatch(of: /(?i)\s+(?:сезон\s+)?([1-9][0-9]?)(?:\s+сезон)?[!.]?$/),
-                  let n = Int(match.1) else { return (matchKey(clean), 1) }
-            return (matchKey(String(clean[..<match.range.lowerBound])), n)
+    private struct Position: Hashable {
+        let season: Int
+        let part: Int
+        var nextPart: Self { .init(season: season, part: part + 1) }
+        var nextSeason: Self { .init(season: season + 1, part: 1) }
+    }
+
+    /// Keep a split cour separate from the season number. For example, the
+    /// successor to S2 can be S2 Part 2, even if S3 already has a catalog card.
+    private struct SeriesTitle {
+        let base: String
+        let position: Position
+
+        init(_ text: String) {
+            var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var part = 1
+            if let suffix = name.firstMatch(of: /(?i)[\s.:,–—\-(]+(?:часть|part|cour)\s*[-.№#]?\s*([1-9][0-9]?)\s*[!.)]?$/) {
+                part = Int(suffix.1) ?? 1
+                name = String(name[..<suffix.range.lowerBound])
+            } else if let suffix = name.firstMatch(of: /(?i)[\s.:,–—\-(]+([1-9][0-9]?)(?:-я|st|nd|rd|th)?\s+(?:часть|part|cour)[!.)]?$/) {
+                part = Int(suffix.1) ?? 1
+                name = String(name[..<suffix.range.lowerBound])
+            }
+            var season = 1
+            if let suffix = name.firstMatch(of: /(?i)[\s.:,–—(]+(?:(?:сезон|season|тв)\s*[-.№#]?\s*)?([1-9][0-9]?)(?:(?:-й|st|nd|rd|th)?\s+(?:сезон|season))?[!.)]?$/) {
+                season = Int(suffix.1) ?? 1
+                name = String(name[..<suffix.range.lowerBound])
+            }
+            base = matchKey(name)
+            position = Position(season: season, part: part)
         }
-        let (base, number) = parts(current.name.main)
-        guard !base.isEmpty, current.isOngoing != true else { return [] }
-        var byNumber: [Int: [Int: Release]] = [:]
+    }
+
+    static func numbered(after current: Release, franchises: [Franchise]) -> [Self] {
+        let title = SeriesTitle(current.name.main)
+        guard !title.base.isEmpty, !current.isAnnouncement, current.isOngoing != true else { return [] }
+        var choices: [Position: [Int: Franchise.Entry]] = [:]
         for franchise in franchises {
             let entries = franchise.franchiseReleases ?? []
             guard let from = entries.first(where: { $0.release.id == current.id }),
@@ -25,21 +59,143 @@ struct SeasonContinuation: Identifiable {
                   let start = from.sortOrder else { continue }
             for entry in entries {
                 let next = entry.release
-                let (name, n) = parts(next.name.main)
                 guard let order = entry.sortOrder, order > start, next.id != current.id,
-                      next.type?.value?.uppercased() == "TV", name == base, n > number,
+                      next.type?.value?.uppercased() == "TV",
                       next.year ?? 0 >= current.year ?? 0 else { continue }
-                byNumber[n, default: [:]][next.id] = next
+                if let original = current.shikimori?.id, original == next.shikimori?.id { continue }
+                let candidate = SeriesTitle(next.name.main)
+                guard candidate.base == title.base else { continue }
+                choices[candidate.position, default: [:]][next.id] = entry
             }
         }
         var result: [Self] = []
-        var expected = number + 1
-        while let choices = byNumber[expected], choices.count == 1, let next = choices.values.first,
-              next.availabilityError == nil, next.latestEpisodeNumber != 0 {
+        var previous = title.position
+        var previousOrder = Int.min
+        var previousYear = current.year ?? 0
+        while !choices.isEmpty {
+            // A missing, ambiguous or unavailable part must never be skipped.
+            let expected: Position
+            if choices[previous.nextPart] != nil { expected = previous.nextPart }
+            else {
+                guard !choices.keys.contains(where: { $0.season == previous.season && $0.part > previous.part }) else { break }
+                expected = previous.nextSeason
+            }
+            guard let options = choices.removeValue(forKey: expected), options.count == 1,
+                  let entry = options.values.first, let order = entry.sortOrder, order > previousOrder else { break }
+            let next = entry.release
+            guard next.availabilityError == nil, !next.isAnnouncement, next.latestEpisodeNumber != 0,
+                  (next.year ?? previousYear) >= previousYear else { break }
             result.append(Self(source: .aniLiberty(next), automatic: result.isEmpty))
-            expected += 1
+            if next.isOngoing == true { break }
+            previous = expected
+            previousOrder = order
+            previousYear = next.year ?? previousYear
         }
         return result
+    }
+
+    /// Some providers keep the numbering of a split season through the break.
+    /// Only accept a continuous ordinal when both the part and the boundary agree.
+    func firstEpisode(in episodes: [CatalogEpisode], after previous: CatalogTitleMetadata,
+                      finalNumber: Double?) -> CatalogEpisode? {
+        let available = episodes.filter { !$0.placeholder || !$0.playbackSites.isEmpty }
+        if let first = available.first(where: { $0.number == 1 }) { return first }
+        let before = SeriesTitle(previous.title)
+        let after = SeriesTitle(title)
+        guard before.base == after.base, before.position.nextPart == after.position,
+              let finalNumber, finalNumber > 0, finalNumber.rounded() == finalNumber,
+              let first = available.min(by: { $0.number < $1.number }),
+              first.number == finalNumber + 1 else { return nil }
+        return first
+    }
+
+    func subtitle(in seasons: [Self]) -> String? {
+        let series = SeriesTitle(title)
+        guard isSeries, !series.base.isEmpty else { return source.metadata.year.map(String.init) }
+        let related = seasons.filter(\.isSeries).map { SeriesTitle($0.title) }.filter { $0.base == series.base }
+        guard related.count > 1, related.filter({ $0.position == series.position }).count == 1 else {
+            return source.metadata.year.map(String.init)
+        }
+        let part = related.contains { $0.position.season == series.position.season && $0.position.part > 1 }
+        return "Сезон \(series.position.season)" + (part ? " · Часть \(series.position.part)" : "")
+    }
+
+    /// The full directory is for manual navigation. Automatic playback still
+    /// uses only the single verified successor, never the first item in this list.
+    static func directory(current: Release, franchises: [Franchise]) -> [Self] {
+        let linked = franchises.compactMap(\.franchiseReleases).filter { entries in
+            entries.contains { $0.release.id == current.id }
+        }
+        let entries = linked.flatMap { $0 }.sorted {
+            if $0.sortOrder != $1.sortOrder { return ($0.sortOrder ?? .max) < ($1.sortOrder ?? .max) }
+            if $0.release.year != $1.release.year { return ($0.release.year ?? .max) < ($1.release.year ?? .max) }
+            return $0.release.id < $1.release.id
+        }
+        let next = numbered(after: current, franchises: franchises).first?.id
+        var ids = Set<Int>()
+        var external = Set<Int>()
+        return entries.compactMap { entry in
+            let release = entry.release
+            let active = release.id == current.id
+            guard ids.insert(release.id).inserted else { return nil }
+            if let shiki = release.shikimori?.id {
+                if shiki == current.shikimori?.id && !active { return nil }
+                guard external.insert(shiki).inserted else { return nil }
+            }
+            var choice = Self(source: .aniLiberty(release), automatic: false, isCurrent: active)
+            choice.automatic = choice.id == next && choice.available && !active
+            return choice
+        }
+    }
+
+    /// Merge confirmed prequels and sequels around the current title. Do not
+    /// let a secondary source turn a duplicate part into a second "next" item.
+    static func merging(_ original: [Self], current: CatalogPlaybackSource, previous: [Self], following: [Self]) -> [Self] {
+        var rows = original.isEmpty ? [Self(source: current, automatic: false, isCurrent: true)] : original
+        guard let currentIndex = rows.firstIndex(where: \.isCurrent) else { return rows }
+        func duplicate(_ item: Self) -> Int? {
+            rows.firstIndex { row in
+                if row.id == item.id { return true }
+                let a = row.source.metadata, b = item.source.metadata
+                if let first = a.shikimoriID, let second = b.shikimoriID { return first == second }
+                return a.provider != b.provider && a.confirmsIdentity(with: b)
+            }
+        }
+        var insertion = currentIndex
+        for var item in previous where duplicate(item) == nil {
+            item.automatic = false
+            rows.insert(item, at: insertion)
+            insertion += 1
+        }
+        let earlier = rows[...insertion].map(\.id)
+        for var item in following {
+            let canAdvance = item.automatic && item.available && !rows.contains(where: \.automatic) &&
+                !earlier.contains(item.id) && !current.announced
+            if let position = duplicate(item) {
+                if canAdvance && position > insertion && rows[position].available &&
+                    !rows[(insertion + 1)..<position].contains(where: \.isSeries) {
+                    rows[position].automatic = true
+                }
+                continue
+            }
+            item.automatic = canAdvance && !rows.dropFirst(insertion + 1).contains(where: \.isSeries)
+            rows.append(item)
+        }
+        return rows
+    }
+
+    static func addingAnimeGo(_ links: [AnimeGoSearch.SeasonRelation], to rows: [Self],
+                              current: CatalogPlaybackSource) -> [Self] {
+        let series = SeriesTitle(current.metadata.title)
+        let next = links.filter { !$0.previous }
+        let previous = links.filter(\.previous).map { Self(source: .animeGo($0.title), automatic: false) }
+        let following = next.map { link -> Self in
+            let parsed = SeriesTitle(link.title.title)
+            let consecutive = parsed.base == series.base &&
+                (parsed.position == series.position.nextPart || parsed.position == series.position.nextSeason)
+            return Self(source: .animeGo(link.title), automatic: next.count == 1 && consecutive)
+        }
+        return merging(rows, current: current, previous: previous, following: following)
     }
 
     static func directSequels(_ relations: [ShikimoriRelated], excluding current: Int) -> [ShikimoriRelated.Anime] {
@@ -52,22 +208,39 @@ struct SeasonContinuation: Identifiable {
         }
     }
 
-    static func linked(id: Int, releases: [Release]) async throws -> [Self] {
-        let direct = directSequels(try await ShikimoriClient.relations(for: id), excluding: id)
-        var choices: [Self] = []
-        for sequel in direct {
-            try Task.checkCancellation()
-            var candidates = releases.filter { $0.shikimori?.id == sequel.id }
-            if candidates.isEmpty {
-                candidates = (try? await AniAPI.searchReleases(sequel.title))?.filter { $0.shikimori?.id == sequel.id } ?? []
-            }
-            if candidates.count == 1, let match = candidates.first, match.availabilityError == nil {
-                choices.append(Self(source: .aniLiberty(match), automatic: direct.count == 1))
-            } else if YummyAnime.shared.hasKey, let titles = try? await YummyAnime.shared.titles(shikimoriID: sequel.id),
-                      titles.count == 1, let match = titles.first, match.remoteIDs?.shikimoriID == sequel.id {
-                choices.append(Self(source: .yummy(match), automatic: direct.count == 1))
-            }
+    static func supplement(id: Int, current: CatalogPlaybackSource, rows: [Self]) async throws -> [Self] {
+        let relations = try await ShikimoriClient.relations(for: id)
+        let sequels = directSequels(relations, excluding: id)
+        let releases = rows.compactMap { row -> Release? in
+            if case .aniLiberty(let value) = row.source { return value }
+            return nil
         }
-        return choices
+        var previous: [Self] = []
+        var following: [Self] = []
+        var seen = Set([id])
+        for relation in relations {
+            try Task.checkCancellation()
+            let kind = relation.relation.lowercased()
+            guard ["prequel", "sequel"].contains(kind), let anime = relation.anime,
+                  anime.kind?.lowercased() == "tv", anime.id > 0, seen.insert(anime.id).inserted else { continue }
+            let automatic = kind == "sequel" && sequels.count == 1 && sequels.first?.id == anime.id
+            if let existing = rows.first(where: { $0.source.metadata.shikimoriID == anime.id }) {
+                if automatic { following.append(Self(source: existing.source, automatic: true)) }
+                continue
+            }
+            guard !unrepresentedRelatedSeasons([anime], releases: releases, currentID: id).isEmpty else { continue }
+            let matches = try? await AniAPI.searchReleases(anime.title).filter { $0.shikimori?.id == anime.id }
+            let source: CatalogPlaybackSource
+            if let matches, matches.count == 1, let match = matches.first {
+                source = .aniLiberty(match)
+            } else if YummyAnime.shared.hasKey, let titles = try? await YummyAnime.shared.titles(shikimoriID: anime.id),
+                      titles.count == 1, let match = titles.first, match.remoteIDs?.shikimoriID == anime.id {
+                source = .yummy(match)
+            } else { continue }
+            let item = Self(source: source, automatic: automatic)
+            if kind == "prequel" { previous.append(item) }
+            else { following.append(item) }
+        }
+        return merging(rows, current: current, previous: previous, following: following)
     }
 }

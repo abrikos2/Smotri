@@ -816,53 +816,93 @@ enum AniAPI {
 }
 
 enum AnimeGoSearch {
-    /// Fetch only public title metadata, independently of the playback endpoints.
-    private static var titleGenres = PlaybackMetadataCache<String, [String]>(capacity: 512)
-    @MainActor private static var descriptions = PlaybackMetadataCache<String, String>(capacity: 96)
-    @MainActor private static var descriptionCacheRevision = 0
-
-    @MainActor
-    static func clearDescriptionCache() {
-        descriptionCacheRevision += 1
-        descriptions.remove { _ in true }
-        titleGenres.remove { _ in true }
+    /// One public detail request supplies the synopsis, genres, schedule and
+    /// linked seasons. Do not retain the HTML, account-specific data or headers.
+    struct Page {
+        let summary: String?
+        let genres: [String]
+        let seasons: [SeasonRelation]
     }
 
-    @MainActor
+    private static var pages = PlaybackMetadataCache<String, Page>(capacity: 128)
+    private static var currentPages: [String: Task<Page, Error>] = [:]
+    private static var descriptionCacheRevision = 0
+
+    static func clearDescriptionCache() {
+        descriptionCacheRevision += 1
+        for task in currentPages.values { task.cancel() }
+        currentPages.removeAll()
+        pages.remove { _ in true }
+    }
+
     static func genres(for title: AnimeGoTitle) async throws -> [String] {
         if !title.genres.isEmpty { return title.genres }
-        if let values = titleGenres.value(for: title.path) { return values }
-        _ = try await description(for: title)
-        return titleGenres.value(for: title.path) ?? []
+        return try await page(for: title).genres
     }
 
     static func description(for title: AnimeGoTitle,
                             fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> String? {
+        try await page(for: title, fetch: fetch).summary
+    }
+
+    static func page(for title: AnimeGoTitle,
+                     fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) async throws -> Page {
         guard let url = title.pageURL, isAnimeGoProviderPage(url) else { throw URLError(.badURL) }
-        let cacheKey = "\(AnimeGoAccount.shared.revision):" + url.path
-        let cacheRevision = descriptionCacheRevision
-        if fetch == nil, let cached = descriptions.value(for: cacheKey) { return cached }
-        var request = URLRequest(url: url, timeoutInterval: 12)
-        request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
-        let (data, response): (Data, URLResponse)
-        if let fetch { (data, response) = try await fetch(request) }
-        else { (data, response) = try await CatalogNetwork.data(for: request) }
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CatalogNetwork.animeGoHTTPError("AnimeGo.DescriptionHTTP", response: http, data: data)
-        }
-        guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
-              let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
+        let accountRevision = AnimeGoAccount.shared.revision
+        let key = "\(accountRevision):" + url.path
+        let revision = descriptionCacheRevision
         if fetch == nil {
-            AnnouncementIndex.shared.inspect(html, for: title)
-            titleGenres.insert(genres(in: html), for: title.path, ttl: 86400)
+            if let result = pages.value(for: key) { return result }
+            if let task = currentPages[key] { return try await task.value }
         }
-        guard let result = parseDescription(html) else { return nil }
-        if fetch == nil, cacheRevision == descriptionCacheRevision {
-            descriptions.insert(result, for: cacheKey, ttl: 3600)
+        let task = Task { @MainActor in
+            var request = URLRequest(url: url, timeoutInterval: 12)
+            request.setValue("text/html, application/xhtml+xml", forHTTPHeaderField: "Accept")
+            let (data, response): (Data, URLResponse)
+            if let fetch { (data, response) = try await fetch(request) }
+            else { (data, response) = try await CatalogNetwork.data(for: request) }
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200..<300).contains(http.statusCode) else {
+                throw CatalogNetwork.animeGoHTTPError("AnimeGo.DescriptionHTTP", response: http, data: data)
+            }
+            guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
+                  let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
+            let result = Page(summary: parseDescription(html), genres: genres(in: html), seasons: parseSeasons(html))
+            if fetch == nil, revision == descriptionCacheRevision, accountRevision == AnimeGoAccount.shared.revision {
+                AnnouncementIndex.shared.inspect(html, for: title)
+                pages.insert(result, for: key, ttl: 3600)
+            }
+            return result
         }
-        return result
+        if fetch == nil { currentPages[key] = task }
+        defer { if fetch == nil, revision == descriptionCacheRevision { currentPages[key] = nil } }
+        return try await task.value
+    }
+
+    struct SeasonRelation {
+        let title: AnimeGoTitle
+        let previous: Bool
+    }
+
+    static func parseSeasons(_ html: String) -> [SeasonRelation] {
+        var seen = Set<String>()
+        return html.components(separatedBy: #"class="seasons-item"#).dropFirst().compactMap { raw in
+            let card = String(raw.prefix(6000))
+            guard let link = card.firstMatch(of: /<a\b[^>]*class="seasons__link[^"]*"[^>]*href="(\/anime\/[A-Za-z0-9_-]+-\d+)"[^>]*>\s*([^<>]+?)\s*<\/a>/),
+                  let info = card.range(of: "seasons__info") else { return nil }
+            let details = card[info.upperBound...].prefix(1000)
+            guard details.contains(">Сериал</span>"),
+                  let relation = details.firstMatch(of: /<div>\s*(Предыстория|Продолжение)\s*<\/div>/),
+                  let yearString = details.firstMatch(of: /<span>\s*([0-9]{4})\s*<\/span>/),
+                  let year = Int(yearString.1), seen.insert(String(link.1)).inserted else { return nil }
+            let image = card.firstMatch(of: /<img[^>]*src="(https:\/\/img\.animego\.me\/[^"]+)"/)
+            let poster = image.flatMap { URL(string: String($0.1).replacingOccurrences(of: "/v/120x168/", with: "/")) }
+            let title = AnimeGoTitle(announced: year > Calendar.current.component(.year, from: Date()),
+                                     path: String(link.1), title: decode(String(link.2)),
+                                     english: nil, year: year, posterURL: poster)
+            return SeasonRelation(title: title, previous: relation.1 == "Предыстория")
+        }
     }
 
     /// Prefer the full synopsis over social metadata. Limit extraction to the
