@@ -1,30 +1,10 @@
 import AppKit
 import MediaPlayer
 
-struct StallMonitor {
-    private var last = -1.0
-    private var since = 0.0
-    private var retries = 0
-
-    mutating func recover(position: Double, now: Double, active: Bool) -> Bool {
-        guard active, position.isFinite else { self = Self(); return false }
-        if abs(position - last) > 0.1 {
-            last = position
-            since = now
-            retries = 0
-            return false
-        }
-        guard retries < 3, now - since >= Double(6 << retries) else { return false }
-        retries += 1
-        since = now
-        return true
-    }
-}
-
 @MainActor
 final class SystemPlayback {
     enum Action: Sendable { case play, pause, toggle, next, previous, seek(Double), skip(Double) }
-    private var targets: [(MPRemoteCommand, Any)] = []
+    private(set) var targets: [(MPRemoteCommand, Any)] = []
     private let commands = MPRemoteCommandCenter.shared()
     private let info = MPNowPlayingInfoCenter.default()
     private static weak var current: SystemPlayback?
@@ -95,7 +75,10 @@ final class SystemPlayback {
         artworkTask?.cancel()
         artwork = nil
         handler = nil
-        for (command, token) in targets { command.removeTarget(token) }
+        for (command, token) in targets {
+            command.removeTarget(token)
+            if Self.current === self { command.isEnabled = false }
+        }
         targets.removeAll()
         guard Self.current === self else { return }
         Self.current = nil

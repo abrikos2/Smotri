@@ -23,11 +23,16 @@ enum DirectPlaybackPreparation {
                     let before = player.currentTime().seconds
                     player.play()
                     // A manifest being ready is not proof that its media segments actually play.
-                    for _ in 0..<40 {
+                    for attempt in 0..<120 {
                         try Task.checkCancellation()
                         guard player.currentItem === item else { throw CancellationError() }
                         if item.status == .failed { throw item.error ?? URLError(.cannotDecodeContentData) }
                         let now = player.currentTime().seconds
+                        if attempt == 20, player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                           now.isFinite, PlaybackHealth.bufferedSeconds(item, at: now) >= 2 {
+                            player.playImmediately(atRate: player.defaultRate)
+                        }
+                        if player.timeControlStatus == .paused { return }
                         if player.timeControlStatus == .playing, now.isFinite,
                            !before.isFinite || now > before + 0.04 { return }
                         try await Task.sleep(for: .milliseconds(100))
@@ -354,9 +359,50 @@ struct PlaybackSettingsSheet: View {
     @State private var notificationStatus: String?
     @State private var notifying = false
 
+    enum Section: String, CaseIterable {
+        case playback = "Просмотр"
+        case priorities = "Приоритеты"
+        case notifications = "Уведомления"
+        case cache = "Кэш"
+    }
+    @State var section: Section = .playback
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Настройки").font(.title2.bold())
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Настройки").font(.system(size: 23, weight: .semibold))
+                Spacer()
+                Button("Готово") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 4) {
+                ForEach(Section.allCases, id: \.self) { item in
+                    Button { section = item } label: {
+                        Text(item.rawValue).font(.system(size: 13, weight: .medium))
+                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .background(section == item ? SmotriTheme.accent : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 5))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.padding(3).background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 7))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch section {
+                    case .playback: playback
+                    case .priorities: PlaybackPriorityEditor()
+                    case .notifications: notifications
+                    case .cache: cache
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8).padding(.vertical, 4)
+            }.id(section)
+        }
+        .buttonStyle(LibrixButtonStyle())
+        .toggleStyle(.switch).controlSize(.small)
+        .foregroundStyle(.white).padding(24).frame(width: 560, height: 484)
+        .background(SmotriTheme.background)
+    }
+
+    @ViewBuilder private var playback: some View {
             Text("Воспроизведение").font(.headline)
             Toggle("Автоматически включать следующую серию", isOn: $autoNext)
             Toggle("Картинка в картинке при уходе из плеера", isOn: $automaticPictureInPicture)
@@ -373,7 +419,10 @@ struct PlaybackSettingsSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
             Text("Автоматический пропуск доступен только при наличии таймкодов текущего источника. Для таймкодов другого источника доступен ручной пропуск.")
                 .font(.caption).foregroundStyle(.secondary)
-            Divider()
+    }
+
+    @ViewBuilder private var cache: some View {
+            Text("Кэш").font(.headline)
             HStack {
                 Button("Сбросить кэш") {
                     clearingCache = true
@@ -399,7 +448,9 @@ struct PlaybackSettingsSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
             Text("Постеры удаляются автоматически, если приложение не открывало их 30 дней.")
                 .font(.caption).foregroundStyle(.secondary)
-            Divider()
+    }
+
+    @ViewBuilder private var notifications: some View {
             Text("Уведомления").font(.headline)
             Toggle("Системные уведомления о новых сериях", isOn: Binding(
                 get: { episodeNotifications },
@@ -424,10 +475,6 @@ struct PlaybackSettingsSheet: View {
             if let notificationStatus {
                 Text(notificationStatus).font(.caption).foregroundStyle(.secondary)
             }
-            HStack { Spacer(); Button("Готово") { dismiss() }.keyboardShortcut(.defaultAction) }
-        }
-        .padding(24)
-        .frame(width: 440)
     }
 
     private func notificationAction(_ action: @escaping () async throws -> Void) {
@@ -461,9 +508,18 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     var notice: String? = nil
     var errorSummary: String? = nil
     var onRetry: (() -> Void)? = nil
+    var onRetryStream: (() -> Void)? = nil
+    var onAlternative: (() -> Void)? = nil
+    @State private var stalled: [String] = []
+    @State private var sleepRevision = 0
+    @State private var sleeping = false
+    @State private var failedItem: ObjectIdentifier?
     var playbackWebsite: URL? = nil
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     var onEpisode: ((CatalogEpisode) -> Void)? = nil
+    var seasons: [SeasonContinuation] = []
+    var canContinueSeason = false
+    var onSeason: ((SeasonContinuation) -> Void)? = nil
     let onBack: () -> Void
     @ViewBuilder let toolbar: Toolbar
     @State private var showsEpisodes = false
@@ -517,7 +573,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
     private var index: Int? { episodes.firstIndex { $0.id == selectedEpisodeID } }
     private var selectedEpisodeNumber: Double? { index.map { episodes[$0].number } }
     private var controlsPinned: Bool {
-        keepsToolbarVisible || showsEpisodes || speedMenu || showsDiagnostics || loading || error != nil || player.currentItem == nil
+        !stalled.isEmpty || keepsToolbarVisible || showsEpisodes || speedMenu || showsDiagnostics || loading || error != nil || player.currentItem == nil
     }
     private var controlsVisible: Bool { showToolbar || controlsPinned }
     private var controlsAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.21) }
@@ -570,6 +626,26 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             } else if player.currentItem == nil {
                 ContentUnavailableView("Выберите серию", systemImage: "play.rectangle")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if !stalled.isEmpty, !loading, error == nil {
+                VStack(spacing: 14) {
+                    Text("Воспроизведение остановилось").font(.headline)
+                    Text("Серия и позиция сохранены").foregroundStyle(SmotriTheme.muted)
+                    HStack {
+                        Button("Повторить") { stalled = []; onRetryStream?() }
+                        if let onAlternative {
+                            Button("Другой поток") { stalled = []; onAlternative() }
+                        }
+                    }.buttonStyle(LibrixButtonStyle())
+                    Button("Диагностика") { showsDiagnostics = true }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showsDiagnostics) {
+                            Text(stalled.joined(separator: "\n\n")).textSelection(.enabled)
+                                .font(.system(.caption, design: .monospaced))
+                                .padding(18).frame(width: 380).background(SmotriTheme.surface)
+                        }
+                }
+                .padding(22).background(SmotriTheme.surface, in: RoundedRectangle(cornerRadius: 10))
             }
             if let feedbackIcon {
                 Image(systemName: feedbackIcon)
@@ -639,7 +715,8 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                         .disabled(loading || player.currentItem == nil)
                         .help(playing ? "Пауза" : "Воспроизвести")
                         Button { step(1) } label: { LibrixIcon(name: "skip-next") }
-                            .disabled(adjacentEpisode(1) == nil).help("Следующий эпизод")
+                            .disabled(!canStepForward).help(nextSeason == nil ? "Следующий эпизод" : "Следующий сезон")
+                            .accessibilityLabel(nextSeason == nil ? "Следующая серия" : "Следующий сезон")
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .onHover { updateHover(.transport, inside: $0) }
@@ -743,12 +820,30 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                             Spacer()
                             Button { showsEpisodes = false; revealToolbar() } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
                         }
-                        Text("Список всех эпизодов релиза").font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
+                        Text(title).lineLimit(2).font(.system(size: 14)).foregroundStyle(SmotriTheme.muted)
                         ScrollView {
                             UnifiedEpisodeList(episodes: episodes, selectedID: selectedEpisodeID,
                                                upcomingEpisodes: upcomingEpisodes, showHeading: false,
                                                completedIDs: completedEpisodeIDs, episodeProgress: episodeProgress) { episode in
                                 showsEpisodes = false; onEpisode?(episode); revealToolbar()
+                            }
+                            if !seasons.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Следующие сезоны").font(.headline).padding(.top, 14)
+                                    ForEach(seasons) { season in
+                                        Button {
+                                            showsEpisodes = false
+                                            onSeason?(season)
+                                        } label: {
+                                            HStack {
+                                                Image(systemName: "play.fill")
+                                                Text(season.title).lineLimit(2).multilineTextAlignment(.leading)
+                                                Spacer()
+                                                Image(systemName: "chevron.right").foregroundStyle(SmotriTheme.muted)
+                                            }.padding(12).background(SmotriTheme.button, in: RoundedRectangle(cornerRadius: 6))
+                                        }.buttonStyle(.plain).disabled(loading)
+                                    }
+                                }
                             }
                         }
                     }
@@ -799,7 +894,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
             guard autoNext, !loading, error == nil,
                   let item = notification.object as? AVPlayerItem, item === player.currentItem,
                   endedItemID != ObjectIdentifier(item),
-                  adjacentEpisode(1) != nil else { return }
+                  canStepForward else { return }
             endedItemID = ObjectIdentifier(item)
             step(1)
         }
@@ -818,7 +913,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 return
             }
             systemPlayback.update(title: title, episode: selectedEpisodeNumber, duration: duration, position: position,
-                                  rate: player.rate, next: adjacentEpisode(1) != nil, previous: adjacentEpisode(-1) != nil) { action in
+                                  rate: player.timeControlStatus == .playing ? player.rate : 0, next: canStepForward, previous: adjacentEpisode(-1) != nil) { action in
                 switch action {
                 case .play: if player.timeControlStatus == .paused { togglePlayback() }
                 case .pause: player.pause()
@@ -849,21 +944,38 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
                 try? await Task.sleep(for: .milliseconds(200))
             }
         }
-        .task {
-            var monitorState = StallMonitor()
-            var lastItem: ObjectIdentifier?
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
+            sleeping = true
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            sleeping = false
+            sleepRevision += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { event in
+            if let item = event.object as? AVPlayerItem, item === player.currentItem { failedItem = ObjectIdentifier(item) }
+        }
+        .task(id: "\(loading)-\(error != nil)-\(sleeping)-\(sleepRevision)") {
+            stalled = []
+            guard !loading, error == nil, !sleeping else { return }
+            var health = PlaybackHealth()
             var otherAudio: ForegroundAudioMonitor?
             while !Task.isCancelled {
-                let item = player.currentItem
-                let identity = item.map(ObjectIdentifier.init)
-                if lastItem != identity { monitorState = StallMonitor(); lastItem = identity }
-                let seconds = player.currentTime().seconds
-                let active = item?.status == .readyToPlay && !editing && pendingSeek == nil
-                    && player.timeControlStatus != .paused && duration > seconds + 1
-                if monitorState.recover(position: seconds, now: ProcessInfo.processInfo.systemUptime, active: active) {
-                    let rate = player.rate
-                    player.pause()
-                    player.playImmediately(atRate: rate > 0 ? rate : Float(speed))
+                let seeking = editing || pendingSeek != nil
+                if let item = player.currentItem, !seeking, stalled.isEmpty {
+                    if item.status == .failed || failedItem == ObjectIdentifier(item) {
+                        failedItem = nil
+                        if player.timeControlStatus != .paused, let onAlternative { onAlternative(); return }
+                        stalled = [PlaybackHealth.diagnostic(player)]
+                    } else {
+                        health.tick(player: player, seeking: false, speed: Float(speed))
+                        if health.exhausted {
+                            stalled = health.samples
+                            player.pause()
+                        }
+                    }
+                } else if seeking {
+                    stalled = []
+                    health = PlaybackHealth()
                 }
                 if player.timeControlStatus == .paused {
                     otherAudio = nil
@@ -993,6 +1105,7 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
 
     private func togglePlayback(hideOnPause: Bool = false) {
         guard !loading, player.currentItem != nil else { return }
+        if !stalled.isEmpty { stalled = []; onRetryStream?(); return }
         if player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             player.pause()
             playing = false
@@ -1026,9 +1139,18 @@ struct UnifiedPlayerScreen<Toolbar: View>: View {
         return upcomingEpisodes[episode.number] == nil ? episode : nil
     }
 
+    private var nextSeason: SeasonContinuation? {
+        guard canContinueSeason, let index, index == episodes.count - 1 else { return nil }
+        return seasons.first(where: \.automatic)
+    }
+
+    private var canStepForward: Bool { !loading && (adjacentEpisode(1) != nil || nextSeason != nil) }
+
     private func step(_ delta: Int) {
-        guard let episode = adjacentEpisode(delta) else { return }
-        onEpisode?(episode)
+        guard !loading else { return }
+        if let episode = adjacentEpisode(delta) { onEpisode?(episode) }
+        else if delta == 1, let nextSeason { onSeason?(nextSeason) }
+        else { return }
         revealToolbar()
     }
 

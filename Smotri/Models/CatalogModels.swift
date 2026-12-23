@@ -428,6 +428,8 @@ struct Release: Decodable, Identifiable {
 struct Franchise: Decodable {
     struct Entry: Decodable {
         let release: Release
+        var sortOrder: Int? = nil
+        enum CodingKeys: String, CodingKey { case release; case sortOrder = "sort_order" }
     }
     let franchiseReleases: [Entry]?
 

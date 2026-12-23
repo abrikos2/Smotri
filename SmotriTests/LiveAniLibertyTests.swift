@@ -162,20 +162,74 @@ final class LiveAniLibertyTests: XCTestCase {
         }
     }
 
+    @MainActor private func savedApplicationKey() throws -> String {
+        let env = ProcessInfo.processInfo.environment
+        var applicationKey = env["SMOTRI_YUMMY_APP_KEY"]
+        if applicationKey == nil, env["SMOTRI_USE_SAVED_YUMMY"] == "1",
+           let id = UserDefaults.standard.string(forKey: "account.yummy.application-key.v2.keychainID"),
+           let data = AccountSecrets.Backend.keychain(service: "Smotri.Accounts.v3").read(id) {
+            applicationKey = String(data: data, encoding: .utf8)
+        }
+        guard let key = applicationKey, !key.isEmpty else {
+            throw XCTSkip("No YummyAnime application key configured for live CI.")
+        }
+        return key
+    }
+
+    @MainActor
+    func testShadowAlternativeSeasons() async throws {
+        guard ProcessInfo.processInfo.environment["SMOTRI_SHADOW_ALTERNATIVE"] == "1" else {
+            throw XCTSkip("Opt-in exact-season alternative playback probe.")
+        }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let api = YummyAnime(secrets: AccountSecrets(defaults: defaults, backend: TestKeychain().backend),
+                             session: AccountRedirects.session)
+        try api.saveKey(savedApplicationKey())
+        let titles = try await api.search("Восхождение в тени")
+        for (year, name) in [(2022, "Восхождение в тени!"), (2023, "Восхождение в тени! 2")] {
+            let exact = titles.filter { $0.year == year && matchKey($0.title) == matchKey(name) }
+            guard exact.count == 1, let title = exact.first else {
+                print("SHADOW_QUESTION", titles.filter { $0.year == year }.map { ($0.id, $0.title) })
+                XCTFail("No unique exact season for \(year)")
+                continue
+            }
+            print("SHADOW_ALTERNATIVE", year, title.id, title.alias)
+            let episodes = yummyCatalogEpisodes(try await api.videos(animeID: title.id), pageURL: title.pageURL)
+            let player = AVPlayer()
+            player.isMuted = true
+            defer { player.pause(); player.replaceCurrentItem(with: nil) }
+            guard let first = episodes.first(where: { $0.number == 1 }) else {
+                XCTFail("No episode 1 for \(year)")
+                continue
+            }
+            var started = false
+            for option in first.options.filter(\.isNative).prefix(8) {
+                do {
+                    let media = try await CatalogPlaybackProvider().resolveNativeMedia(option)
+                    try await DirectPlaybackPreparation.start(media.url, player: player)
+                    started = true
+                    print("SHADOW_PLAYBACK", year, option.playerName, option.studio)
+                    break
+                } catch { print("SHADOW_UNAVAILABLE", year, option.playerName, safeCode(error)) }
+            }
+            XCTAssertTrue(started, "No available stream for \(year)")
+        }
+    }
+
     /// Uses an application key explicitly configured for CI. It is not stored
     /// in preferences or printed in logs. The catalogue must confirm the title.
     @MainActor
     func testYummyCVHNativeStartup() async throws {
-        guard let key = ProcessInfo.processInfo.environment["SMOTRI_YUMMY_APP_KEY"], !key.isEmpty else {
-            throw XCTSkip("No YummyAnime application key configured for live CI.")
-        }
+        let key = try savedApplicationKey()
         struct Response<T: Decodable>: Decodable { let response: T }
         func request<T: Decodable>(_ url: URL, type: T.Type) async throws -> T {
             var request = URLRequest(url: url, timeoutInterval: 20)
             request.setValue(key, forHTTPHeaderField: "X-Application")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue("ru", forHTTPHeaderField: "Lang")
-            let (data, response) = try await CatalogNetwork.data(for: request)
+            let (data, response) = try await AccountRedirects.session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             guard (200..<300).contains(http.statusCode) else {
                 throw NSError(domain: "YummyAnime.LiveHTTP", code: http.statusCode)

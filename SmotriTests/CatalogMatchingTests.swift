@@ -1674,3 +1674,72 @@ struct PlaybackRetryTests {
         session.closePlayer()
     }
 }
+
+@MainActor
+struct ViewingPreferenceTests {
+    @Test func prioritiesFallThroughAndRespectManualSelection() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["Нет в списке", "AniDUB", "AniStar"], forKey: PlaybackPriorities.voicesKey)
+        defaults.set(["Kodik", "AniBoom", "CVH"], forKey: PlaybackPriorities.playersKey)
+        let options = [("AniStar", "Kodik"), ("AniDUB", "CVH"), ("AniDUB", "AniBoom"), ("AniDUB", "Kodik")].map { voice, player in
+            let id = voice + player
+            return PlaybackOption(id: id, source: "AnimeGo", label: voice,
+                                  location: .direct(URL(string: "https://example.test/" + id)!),
+                                  upstreamPlayer: player, provider: .animeGo, studio: voice)
+        }
+        let episode = CatalogEpisode(id: "one", number: 1, options: options)
+        let provider = HistoryLaunchProvider(episodes: [episode])
+        let source = AnimeGoTitle(path: "/anime/test-27", title: "Test", english: nil, year: nil, posterURL: nil)
+        var tried = [String]()
+        let session = PlaybackSession(source: .animeGo(source), provider: provider, history: WatchHistory(defaults: nil),
+                                      voiceDefaults: defaults, prepare: { url, _, _, _ in
+            tried.append(url.lastPathComponent)
+            if tried.count == 1 { throw URLError(.cannotConnectToHost) }
+        })
+        defer { session.stop() }
+        await session.load()
+        await session.open(episode)
+        #expect(tried == ["AniDUBKodik", "AniDUBAniBoom"])
+        #expect(session.selectedOption?.playerName == "AniBoom")
+        await session.select(options[0], exact: true)
+        #expect(session.selectedOption?.studio == "AniStar")
+    }
+
+    @Test func automaticSeasonsOnlyFollowUnambiguousTVSequels() throws {
+        let json = """
+        {"franchise_releases":[
+          {"sort_order":1,"release":{"id":1,"name":{"main":"Тайтл"},"year":2024,"type":{"value":"TV"}}},
+          {"sort_order":3,"release":{"id":3,"name":{"main":"Тайтл 2"},"year":2025,"type":{"value":"TV"}}},
+          {"sort_order":2,"release":{"id":2,"name":{"main":"Тайтл 2"},"year":2024,"type":{"value":"OVA"}}},
+          {"sort_order":4,"release":{"id":4,"name":{"main":"Тайтл 3"},"year":2026,"type":{"value":"TV"}}},
+          {"sort_order":5,"release":{"id":5,"name":{"main":"Тайтл Мини 4"},"year":2027,"type":{"value":"TV"}}}]}
+        """
+        let franchise = try JSONDecoder().decode(Franchise.self, from: Data(json.utf8))
+        var first = try #require(franchise.franchiseReleases?.first?.release)
+        let seasons = SeasonContinuation.numbered(after: first, franchises: [franchise])
+        #expect(seasons.map(\.title) == ["Тайтл 2", "Тайтл 3"])
+        #expect(seasons.map(\.automatic) == [true, false])
+        first.isOngoing = true
+        #expect(SeasonContinuation.numbered(after: first, franchises: [franchise]).isEmpty)
+        let relations = try JSONDecoder().decode([ShikimoriRelated].self, from: Data("""
+        [{"relation":"Sequel","anime":{"id":2,"name":"special","kind":"special"}},
+         {"relation":"Side story","anime":{"id":3,"name":"side","kind":"tv"}},
+         {"relation":"Sequel","anime":{"id":4,"name":"next","kind":"tv"}},
+         {"relation":"Sequel","anime":{"id":5,"name":"announced","kind":"tv","status":"anons"}}]
+        """.utf8))
+        #expect(SeasonContinuation.directSequels(relations, excluding: 1).map(\.id) == [4])
+    }
+
+    @Test func exhaustedRecoveryResetsOnPauseOrMovingPosition() {
+        var monitor = StallMonitor()
+        for second in [0, 6, 18, 42, 48] { _ = monitor.recover(position: 8, now: Double(second), active: true) }
+        #expect(monitor.exhausted)
+        let paused = monitor.recover(position: 8, now: 49, active: false)
+        #expect(!paused)
+        #expect(!monitor.exhausted && monitor.retries == 0)
+        let moved = monitor.recover(position: 9, now: 99, active: true)
+        #expect(!moved)
+    }
+}

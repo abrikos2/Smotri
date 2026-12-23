@@ -83,6 +83,12 @@ final class CatalogPlaybackProvider: PlaybackProviding {
     private let hintedAnimeGo: AnimeGoTitle?
     private let hintedYummy: YummyTitle?
     private let hintedLiberty: Release?
+    var linkedRelease: Release? {
+        for item in sources {
+            if case .aniLiberty(let release) = item.source { return release }
+        }
+        return hintedLiberty
+    }
     var recommendationGenres: [String]? {
         for value in sources {
             if case .aniLiberty(let release) = value.source, !release.genreNames.isEmpty { return release.genreNames }
@@ -594,6 +600,8 @@ final class PlaybackSession {
         return "player.titleVoice.\(metadata.provider.rawValue).\(metadata.providerID)"
     }
 
+    private var manualChoice: PlaybackOption?
+    private var priorities: PlaybackPriorities { PlaybackPriorities(defaults: preferenceDefaults) }
     private var preferredPlayer: String?
     private var preferredQuality: Int?
     private var qualityTask: Task<Void, Never>?
@@ -755,7 +763,26 @@ final class PlaybackSession {
         episodes.filter { releaseSchedule?.upcoming($0.number) == nil }
     }
 
-    var shikimoriID: Int? { source.metadata.shikimoriID }
+    var linkedRelease: Release? {
+        if case .aniLiberty(let release) = source { return release }
+        guard !episodes.isEmpty, let release = (provider as? CatalogPlaybackProvider)?.linkedRelease,
+              source.metadata.confirmsIdentity(with: CatalogTitleMetadata(release)) else { return nil }
+        return release
+    }
+    var shikimoriID: Int? { source.metadata.shikimoriID ?? linkedRelease?.shikimori?.id ?? releaseSchedule?.id }
+
+    func inheritPlayback(from previous: PlaybackSession) {
+        manualChoice = previous.manualChoice
+        if let voice = previous.selectedOption {
+            preferredStudio = voice.voiceKey
+            preferredProvider = voice.providerID.rawValue
+            preferredPlayer = voice.playerName
+            preferredQuality = previous.selectedMediaQuality?.height ?? voice.quality
+        }
+        player.volume = previous.player.volume
+        player.isMuted = previous.player.isMuted
+        player.defaultRate = previous.player.defaultRate
+    }
 
 
     func voiceFailureDetail(for group: PlaybackVoiceGroup) -> String? {
@@ -977,6 +1004,7 @@ final class PlaybackSession {
             defer {
                 if voiceRequest == current {
                     voiceTask = nil
+                    PlaybackPriorities.rememberAvailable(voiceResults, defaults: preferenceDefaults)
                     scheduleInitialPlayback()
                 }
             }
@@ -1013,7 +1041,18 @@ final class PlaybackSession {
         let remembered = rememberedOption(in: available)
         let cached = available.first { cachedVoiceIDs.contains($0.id) }
         let sourceDefault = available.first { $0.providerID == source.metadata.provider }
-        guard let option = remembered ?? previous ?? savedOption ?? cached ?? sourceDefault ?? available.first else {
+        let ordinary = remembered ?? previous ?? savedOption ?? cached ?? sourceDefault ?? available.first
+        let preferences = priorities
+        let manual = manualChoice.flatMap { matchingOption($0, in: available) }
+        let sorted = preferences.ordered(available)
+        let best = sorted.first
+        // A fast partial response must not win over a higher-ranked source
+        // still being discovered. With no preferences, keep instant startup.
+        if preferences.enabled && discoveringVoices && manual == nil {
+            guard let best, preferences.rank(best) == (0, 0) else { return }
+        }
+        let ranked = preferences.enabled ? best : nil
+        guard let option = manual ?? ranked ?? ordinary else {
             if !discoveringVoices {
                 pendingStart = false
                 loading = false
@@ -1030,7 +1069,8 @@ final class PlaybackSession {
         lastKnownPosition = position
         startupTask = Task { [self] in
             await tryCandidates(option, position: position, autoplay: true, request: current, allowOtherVoices: true,
-                                preferExactFirst: remembered != nil || previous != nil || savedOption != nil || cached != nil)
+                                preferExactFirst: preferences.enabled || remembered != nil || previous != nil || savedOption != nil || cached != nil,
+                                rankFallbacks: preferences.enabled)
             guard requestID == current, !Task.isCancelled else { return }
             startupTask = nil
             if selectedOption != nil {
@@ -1136,11 +1176,12 @@ final class PlaybackSession {
         }
         if let selectedOption, selectedOption.id != previousOption?.id, error == nil {
             rememberVoice(selectedOption)
+            manualChoice = selectedOption
         }
         loading = false
     }
 
-    func retryUnavailable(voiceKey: String? = nil) async {
+    func retryUnavailable(voiceKey: String? = nil, resume: Bool = false) async {
         guard !loading, !catalogLoading else { return }
         guard let episode = selectedEpisode else {
             if showingPlayer {
@@ -1156,7 +1197,7 @@ final class PlaybackSession {
         let currentPosition = player.currentTime().seconds
         if previousItem != nil, currentPosition.isFinite, currentPosition >= 0 { lastKnownPosition = currentPosition }
         let position = lastKnownPosition
-        let autoplay = previousItem == nil || player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let autoplay = resume || previousItem == nil || player.rate != 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         saveProgress()
         let current = UUID()
         requestID = current
@@ -1191,7 +1232,7 @@ final class PlaybackSession {
         let matched = preferred.flatMap { old in
             nativeOptions.first { $0.id == old.id } ?? nativeOptions.first { $0.voiceKey == old.voiceKey }
         }
-        let choice = voiceKey == nil ? (matched ?? nativeOptions.first) : nativeOptions.first { $0.voiceKey == voiceKey }
+        let choice = matched ?? nativeOptions.first { voiceKey == nil || $0.voiceKey == voiceKey }
         if let choice {
             await tryCandidates(choice, position: position, autoplay: autoplay, request: current, allowOtherVoices: voiceKey == nil)
         } else {
@@ -1219,6 +1260,11 @@ final class PlaybackSession {
         loading = false
     }
 
+    var hasAlternative: Bool {
+        guard let selectedOption else { return false }
+        return nativeOptions.contains { $0.id != selectedOption.id && $0.voiceKey == selectedOption.voiceKey && !failedOptionIDs.contains($0.id) }
+    }
+
     func recoverFailedItem(force: Bool = false) async {
         guard showingPlayer, !loading, let selectedOption, force || player.currentItem?.status == .failed else { return }
         failedOptionIDs.insert(selectedOption.id)
@@ -1230,7 +1276,7 @@ final class PlaybackSession {
         let current = UUID()
         requestID = current
         loading = true
-        await tryCandidates(selectedOption, position: lastKnownPosition, autoplay: true, request: current, allowOtherVoices: true)
+        await tryCandidates(selectedOption, position: lastKnownPosition, autoplay: true, request: current, allowOtherVoices: false)
         if requestID == current { loading = false }
     }
 
@@ -1495,7 +1541,7 @@ final class PlaybackSession {
 
     private func tryCandidates(_ preferred: PlaybackOption, position: Double, autoplay: Bool,
                                request: UUID, allowOtherVoices: Bool,
-                               preferExactFirst: Bool = true, onlyPreferred: Bool = false) async {
+                               preferExactFirst: Bool = true, onlyPreferred: Bool = false, rankFallbacks: Bool = false) async {
         var candidates = playbackCandidates(preferred: preferred, options: onlyPreferred ? [preferred] : options,
                                             failedIDs: failedOptionIDs, allowOtherVoices: allowOtherVoices)
         // Keep the user's explicit/history choice ahead of alternatives.
@@ -1508,6 +1554,17 @@ final class PlaybackSession {
                                   position: position, autoplay: autoplay, request: request) { return }
         }
         guard requestID == request, !Task.isCancelled else { return }
+        if rankFallbacks {
+            let preferences = priorities
+            candidates = preferences.ordered(candidates)
+            while let first = candidates.first {
+                let tier = Array(candidates.prefix { preferences.rank($0) == preferences.rank(first) })
+                if await tryParallelCandidates(tier, preferred: preferred, position: position,
+                                               autoplay: autoplay, request: request) { return }
+                guard requestID == request, !Task.isCancelled else { return }
+                candidates.removeFirst(tier.count)
+            }
+        }
         let same = candidates.filter { $0.voiceKey == preferred.voiceKey }
         // When a studio has alternate native variants, exhaust those before
         // switching to a different studio. A failed provider is not a failed voice.
@@ -1544,6 +1601,7 @@ final class PlaybackSession {
     }
 
     func closePlayer() {
+        manualChoice = nil
         saveProgress()
         requestID = UUID()
         pendingStart = false
@@ -1617,7 +1675,9 @@ struct UnifiedSourceDetailView: View {
     let onRelatedYummy: ((YummyTitle) -> Void)?
     let autoStart: Bool
     @State private var returnsToHistory: Bool
-    private let scheduleID: Int?
+    @State private var scheduleID: Int?
+    @State private var continuations: [SeasonContinuation] = []
+    @State private var seasonChange: Task<Void, Never>?
     var onLibraryPage: ((LibraryPage) -> Void)?
     var onRelatedRelease: ((Release) -> Void)?
     @State private var relatedReleases: [Release] = []
@@ -1633,17 +1693,19 @@ struct UnifiedSourceDetailView: View {
         self.onRelatedYummy = onRelatedYummy
         self.autoStart = autoStart
         _returnsToHistory = State(initialValue: returnsToHistory)
-        scheduleID = source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID
+        _scheduleID = State(initialValue: source.metadata.shikimoriID ?? liberty?.shikimori?.id ?? yummy?.remoteIDs?.shikimoriID)
         self.onBack = onBack
     }
 
     var body: some View {
         Group {
             if session.showingPlayer {
-                UnifiedPlaybackView(session: session, onLibraryPage: { page in
+                UnifiedPlaybackView(session: session, continuations: continuations, changingSeason: seasonChange != nil,
+                                    onSeason: switchSeason, onLibraryPage: { page in
                     session.closePlayer()
                     if let onLibraryPage { onLibraryPage(page) } else { onBack() }
                 }, onShowRelease: showRelease)
+                .id(ObjectIdentifier(session))
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -1706,15 +1768,27 @@ struct UnifiedSourceDetailView: View {
         }
         .background(EscapeKeyHandler(action: escape))
         .background(BackSwipeHandler(enabled: true, action: goBack))
-        .task {
-            guard case .aniLiberty(let release) = session.source, onRelatedRelease != nil else { return }
-            do {
-                let franchises: [Franchise] = try await AniAPI.fetch("/anime/franchises/release/\(release.id)")
-                var seen: Set<Int> = [release.id]
-                relatedReleases = franchises.flatMap { $0.franchiseReleases ?? [] }.map(\.release).filter { seen.insert($0.id).inserted }
-            } catch {
-                guard !Task.isCancelled else { return }
-                relatedError = "Не удалось загрузить связанные релизы."
+        .task(id: "\(ObjectIdentifier(session))-\(session.linkedRelease?.id ?? 0)-\(session.shikimoriID ?? 0)") {
+            let current = session
+            var related: [Release] = []
+            relatedError = nil
+            if let release = current.linkedRelease {
+                do {
+                    let franchises: [Franchise] = try await AniAPI.fetch("/anime/franchises/release/\(release.id)")
+                    guard !Task.isCancelled, current === session else { return }
+                    var seen: Set<Int> = [release.id]
+                    related = franchises.flatMap { $0.franchiseReleases ?? [] }.map(\.release).filter { seen.insert($0.id).inserted }
+                    relatedReleases = related
+                    continuations = SeasonContinuation.numbered(after: release, franchises: franchises)
+                } catch {
+                    guard !Task.isCancelled, current === session else { return }
+                    relatedError = "Не удалось загрузить связанные релизы."
+                }
+            }
+            if continuations.isEmpty, let id = current.shikimoriID ?? scheduleID,
+               let linked = try? await SeasonContinuation.linked(id: id, releases: related),
+               !Task.isCancelled, session === current {
+                continuations = linked
             }
         }
         .task {
@@ -1724,7 +1798,7 @@ struct UnifiedSourceDetailView: View {
                 await session.load()
             }
         }
-        .task {
+        .task(id: ObjectIdentifier(session)) {
             while !Task.isCancelled {
                 await session.loadReleaseSchedule(knownID: scheduleID)
                 try? await Task.sleep(for: .seconds(300))
@@ -1747,7 +1821,33 @@ struct UnifiedSourceDetailView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.saveProgress()
         }
-        .onDisappear { session.stop() }
+        .onDisappear { seasonChange?.cancel(); session.stop() }
+    }
+
+    private func switchSeason(_ choice: SeasonContinuation) {
+        guard seasonChange == nil, !session.loading, session.showingPlayer else { return }
+        let previous = session
+        let episodeID = previous.selectedEpisode?.id
+        seasonChange = Task { @MainActor in
+            defer { seasonChange = nil }
+            let next = PlaybackSession(source: choice.source)
+            await next.load()
+            guard !Task.isCancelled, session === previous, previous.showingPlayer,
+                  previous.selectedEpisode?.id == episodeID else { next.stop(); return }
+            guard let first = next.playableEpisodes.first(where: { $0.number == 1 }) else {
+                next.stop()
+                previous.playbackNotice = "Первая серия следующего сезона пока недоступна."
+                return
+            }
+            next.inheritPlayback(from: previous)
+            previous.stop()
+            relatedReleases = []
+            continuations = []
+            scheduleID = choice.source.metadata.shikimoriID
+            next.showingPlayer = true
+            session = next
+            await next.open(first)
+        }
     }
 
     private func escape() {
@@ -1767,12 +1867,14 @@ struct UnifiedSourceDetailView: View {
     }
 
     private func closePlayback() {
+        seasonChange?.cancel()
         let returnToOrigin = returnsToHistory || (autoStart && session.episodes.isEmpty)
         session.closePlayer()
         if returnToOrigin { onBack() }
     }
 
     private func showRelease() {
+        seasonChange?.cancel()
         returnsToHistory = false
         session.closePlayer()
     }
@@ -1871,6 +1973,9 @@ private struct RelatedReleaseCards: View {
 
 private struct UnifiedPlaybackView: View {
     let session: PlaybackSession
+    let continuations: [SeasonContinuation]
+    let changingSeason: Bool
+    let onSeason: (SeasonContinuation) -> Void
     var onLibraryPage: ((LibraryPage) -> Void)? = nil
     let onShowRelease: () -> Void
     @State private var showingVoices = false
@@ -1887,7 +1992,7 @@ private struct UnifiedPlaybackView: View {
     }
 
     var body: some View {
-        UnifiedPlayerScreen(player: session.player, loading: session.loading,
+        UnifiedPlayerScreen(player: session.player, loading: session.loading || changingSeason,
                             keepsToolbarVisible: showingVoices || showingQualities, error: session.playbackDiagnosticReport,
                             opening: session.selectedSkipMarkers.opening,
                             ending: session.selectedSkipMarkers.ending,
@@ -1900,9 +2005,13 @@ private struct UnifiedPlaybackView: View {
                             notice: session.playbackNotice,
                             errorSummary: session.playbackErrorSummary,
                             onRetry: { Task { await session.retryUnavailable() } },
+                            onRetryStream: { Task { await session.retryUnavailable(voiceKey: session.selectedOption?.voiceKey, resume: true) } },
+                            onAlternative: session.hasAlternative ? { Task { await session.recoverFailedItem(force: true) } } : nil,
                             playbackWebsite: session.playbackWebsite,
                             onLibraryPage: onLibraryPage,
                             onEpisode: { episode in Task { await session.open(episode) } },
+                            seasons: continuations, canContinueSeason: session.releaseStatus != .ongoing,
+                            onSeason: onSeason,
                             onBack: onShowRelease) {
             HStack(spacing: SmotriTheme.playerControlSpacing) {
                 Button { showingVoices.toggle() } label: {
@@ -1943,13 +2052,6 @@ private struct UnifiedPlaybackView: View {
                     measuredResolution = nil
                 }
                 try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled else { break }
-                await session.recoverFailedItem()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)) { notification in
-            if let item = notification.object as? AVPlayerItem, item === session.player.currentItem {
-                Task { await session.recoverFailedItem(force: true) }
             }
         }
     }

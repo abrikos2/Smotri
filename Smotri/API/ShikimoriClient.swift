@@ -7,6 +7,8 @@ struct ShikimoriRelated: Decodable {
         let russian: String?
         struct Poster: Decodable { let original: String? }
         var image: Poster? = nil
+        var kind: String? = nil
+        var status: String? = nil
 
         var title: String { russian?.isEmpty == false ? russian ?? name : name }
         var posterURL: URL? {
@@ -96,9 +98,26 @@ struct UpcomingEpisode: Equatable {
 }
 
 enum ShikimoriClient {
+    private static var relatedCache: [Int: (Date, [ShikimoriRelated])] = [:]
+    private static var loadingRelations: [Int: Task<[ShikimoriRelated], Error>] = [:]
+
+    static func relations(for id: Int) async throws -> [ShikimoriRelated] {
+        if let (date, rows) = relatedCache[id], Date().timeIntervalSince(date) < 3600 { return rows }
+        if let task = loadingRelations[id] { return try await task.value }
+        let task = Task {
+            let data = try await request("/api/animes/\(id)/related")
+            return try JSONDecoder().decode([ShikimoriRelated].self, from: data)
+        }
+        loadingRelations[id] = task
+        defer { loadingRelations[id] = nil }
+        let rows = try await task.value
+        if relatedCache.count >= 100 { relatedCache.removeAll() }
+        relatedCache[id] = (Date(), rows)
+        return rows
+    }
+
     static func seasons(for id: Int) async throws -> [ShikimoriRelated.Anime] {
-        let data = try await request("/api/animes/\(id)/related")
-        return try JSONDecoder().decode([ShikimoriRelated].self, from: data)
+        try await relations(for: id)
             .filter { ["prequel", "sequel"].contains($0.relation.lowercased()) }
             .compactMap(\.anime)
     }
