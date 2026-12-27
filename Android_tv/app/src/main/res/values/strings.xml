@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">SmotriTV</string>
+    <string name="nav_releases">Релизы</string>
+    <string name="nav_catalog">Каталог</string>
+    <string name="nav_favorites">Избранное</string>
+    <string name="nav_history">История</string>
+    <string name="nav_settings">Настройки</string>
+    <string name="search">Поиск аниме</string>
+    <string name="watch">Смотреть</string>
+    <string name="play">Воспроизвести</string>
+    <string name="pause">Пауза</string>
+    <string name="next">Следующий эпизод</string>
+    <string name="previous">Предыдущий эпизод</string>
+    <string name="skip_opening">Пропустить опенинг</string>
+    <string name="skip_ending">Пропустить эндинг</string>
+    <string name="clear_cache">Сбросить кэш</string>
+    <string name="settings_accounts">Аккаунты источников</string>
+    <string name="settings_playback">Воспроизведение</string>
+    <string name="settings_cache">Кэш</string>
+</resources>

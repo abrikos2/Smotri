@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Вход на телевизоре · Smotri</title>
+  <link rel="stylesheet" href="/auth.css">
+  <script defer src="/nacl.js"></script>
+  <script defer src="/auth.js"></script>
+</head>
+<body data-public="@PUBLIC@" data-provider="@PROVIDER@" data-key="@KEY@">
+<main>
+  <header><span class="logo">▶</span> Smotri <span class="tv">TV</span></header>
+  <h1>Вход на телевизоре</h1>
+  <p id="subtitle">Оставьте страницу входа открытой на ТВ. Используйте только доверенную домашнюю сеть.</p>
+  <form id="form" method="post" action="/login">
+    <label id="services">Сервис
+      <select id="provider">
+        <option>AniLiberty</option><option>AnimeGo</option><option>YummyAnime</option>
+      </select>
+    </label>
+    <label id="pinLabel">Код с экрана ТВ
+      <input id="pin" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 цифр" autocomplete="one-time-code" required>
+    </label>
+    <label id="keyLabel" hidden>Ключ приложения YummyAnime
+      <input id="appkey" type="password" maxlength="512" autocomplete="off">
+    </label>
+    <label id="onlyLabel" hidden><input type="checkbox" id="only"> Только сохранить ключ</label>
+    <div id="credentials">
+      <label>Логин или почта<input id="login" autocomplete="username" required autocapitalize="none" spellcheck="false" maxlength="320"></label>
+      <label>Пароль<input id="password" type="password" autocomplete="current-password" maxlength="2048" required></label>
+    </div>
+    <button id="submit" disabled>Войти на ТВ</button>
+    <noscript>Для входа требуется JavaScript.</noscript>
+  </form>
+  <p role="status" id="message"></p>
+</main>
+</body></html>

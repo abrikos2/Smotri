@@ -1,0 +1,7 @@
+<resources>
+    <color name="smotri_background">#191B1C</color>
+    <color name="smotri_surface">#282828</color>
+    <color name="smotri_accent">#FE3635</color>
+    <color name="smotri_on_surface">#FFFFFF</color>
+    <color name="smotri_muted">#B2B2B2</color>
+</resources>
