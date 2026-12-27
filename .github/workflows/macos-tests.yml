@@ -13,6 +13,9 @@ concurrency:
 
 jobs:
   test:
+    defaults:
+      run:
+        working-directory: MacOS
     runs-on: xcode-27
     timeout-minutes: 25
     steps:
@@ -38,19 +41,11 @@ jobs:
             -parallel-testing-enabled NO \
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             clean test 2>&1 | tee TestResults/xcodebuild.log
-      - name: Inspect public AniLiberty metadata for regression title
-        if: always()
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p TestResults
-          python3 scripts/check-aniliberty-metadata.py | tee TestResults/aniliberty-metadata.log
-      - name: Verify native AniLiberty playback startup (live smoke)
+      - name: Verify native playback across seasons and parts
         continue-on-error: true
         shell: bash
         env:
-          TEST_RUNNER_SMOTRI_LIVE_CHECK: "1"
+          TEST_RUNNER_SMOTRI_SPLIT_SEASONS: "1"
         run: |
           set -o pipefail
           xcodebuild -project Smotri.xcodeproj -scheme Smotri \
@@ -58,11 +53,10 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/SmotriDerivedData" \
             -resultBundlePath TestResults/LivePlayback.xcresult \
             -parallel-testing-enabled NO \
-            -only-testing:SmotriTests/LiveAniLibertyTests/testRegressionTitleNativeStartup \
-            -only-testing:SmotriTests/LiveAniLibertyTests/testSecondSeasonNativeStartup \
+            -only-testing:SmotriTests/LiveAniLibertyTests/testSplitSeasonPlayback \
             MACOSX_DEPLOYMENT_TARGET=27.0 CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
             test-without-building 2>&1 | tee TestResults/live-playback.log
-          grep -q 'SMOTRI_LIVE_PLAYBACK: started' TestResults/live-playback.log
+          grep -q 'SMOTRI_CONTINUATION' TestResults/live-playback.log
       - name: AnimeGo intermediate discovery checks
         if: always() && steps.native_build.outcome == 'success'
         shell: bash
@@ -155,6 +149,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macOS-test-results
-          path: TestResults/
+          path: MacOS/TestResults/
           if-no-files-found: warn
           retention-days: 7
