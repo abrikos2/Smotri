@@ -98,7 +98,7 @@ fun TitleDetailScreen(
                 else -> onBack()
             }
         }
-        PosterBackdrop(if (active < 0) item.posterUrl else selected?.posterUrl)
+        PosterBackdrop { if (active < 0) item.posterUrl else selected?.posterUrl }
         Box(Modifier.fillMaxSize().offset { IntOffset(0, headerY.roundToPx()) }) {
             Row(Modifier.fillMaxWidth().height(403.dp).padding(start = 56.dp, top = 48.dp, end = 56.dp)) {
                 Column(Modifier.weight(1f).fillMaxHeight().padding(end = 56.dp, bottom = 58.dp)) {

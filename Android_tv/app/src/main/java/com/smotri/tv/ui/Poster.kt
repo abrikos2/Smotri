@@ -12,10 +12,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +57,9 @@ private val swatches = LruCache<String, Int>(100)
 internal fun clearSwatches() = swatches.evictAll()
 
 @Composable
-fun PosterBackdrop(url: String?) {
+internal fun PosterBackdrop(poster: () -> String?) {
+    // Keep focus changes local to the backdrop instead of rebuilding every shelf.
+    val url = poster()
     val context = LocalContext.current
     var tint by remember { mutableStateOf(SmotriTheme.background) }
     LaunchedEffect(url) {
@@ -78,14 +81,21 @@ fun PosterBackdrop(url: String?) {
         tint = rgb?.let { Color(it) } ?: SmotriTheme.background
     }
     val color by animateColorAsState(tint, tween(500), label = "poster color")
-    Box(Modifier.fillMaxSize().drawBehind {
-        drawRect(color)
-        if (color != SmotriTheme.background) {
+    Box(Modifier.fillMaxSize().drawWithCache {
+        val base = color
+        if (base == SmotriTheme.background) {
+            onDrawBehind { drawRect(base) }
+        } else {
+            // Blend the black gradient into the opaque tint once, avoiding an extra
+            // full-screen alpha pass while preserving the original endpoints.
             val radius = kotlin.math.hypot(size.width, size.height) / 2f
             val vector = Offset(0.17364818f * radius, -0.98480775f * radius)
-            drawRect(Brush.linearGradient(
-                listOf(Color(0xEE000000), Color(0x55000000)), center - vector, center + vector
-            ))
+            val center = Offset(size.width / 2, size.height / 2)
+            val gradient = Brush.linearGradient(
+                listOf(Color(0xEE000000).compositeOver(base), Color(0x55000000).compositeOver(base)),
+                center - vector, center + vector
+            )
+            onDrawBehind { drawRect(gradient) }
         }
     })
 }

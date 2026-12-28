@@ -7,7 +7,7 @@ Smotri объединяет каталог аниме, избранное и и�
 | Платформа | Скачать последнюю версию | Требования |
 | --- | --- | --- |
 | Android TV | [Smotri-Android-TV.apk](https://github.com/abrikos2/Smotri/releases/latest/download/Smotri-Android-TV.apk) | Android TV 8.0 или новее |
-| macOS | [Smotri.dmg](https://github.com/abrikos2/Smotri/releases/latest/download/Smotri.dmg) | Apple Silicon, macOS 27.2 или новее |
+| macOS | [Smotri.dmg](https://github.com/abrikos2/Smotri/releases/download/v1.1.0/Smotri.dmg) | Apple Silicon, macOS 27.2 или новее |
 
 На телевизоре откройте APK через файловый менеджер. Для перемещения используйте стрелки пульта, для выбора — OK, для возврата — «Назад». Если на устройстве установлена отладочная сборка с другой подписью, Android не сможет обновить её этим APK. При удалении приложения локальные данные будут потеряны.
 

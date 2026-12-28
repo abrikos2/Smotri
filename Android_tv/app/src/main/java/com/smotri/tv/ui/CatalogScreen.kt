@@ -53,7 +53,7 @@ internal fun CatalogScreen(viewModel: MainViewModel, open: (TitleCardItem) -> Un
         }
     }
     Box(Modifier.fillMaxSize()) {
-        PosterBackdrop(current?.posterUrl)
+        PosterBackdrop { current?.posterUrl }
         LazyVerticalGrid(
             columns = GridCells.Fixed(6), state = grid,
             modifier = Modifier.fillMaxSize().padding(horizontal = 70.dp)

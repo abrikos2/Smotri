@@ -1,3 +1,8 @@
+TV launcher icon, adaptive icon layers and TV banner (ic_launcher,
+ic_launcher_background, ic_launcher_foreground and ic_banner)
+Original resources by the AniLibria project contributors
+https://github.com/anilibria/anilibria-app/tree/6eeb10505ed3661e3f22d041605c4bedf3d960f8/app-tv/src/main/res
+
 AniLiberty provider badge (res/drawable-xxxhdpi/aniliberty_badge.png)
 Original alib_splash_fg.png by the AniLibria project contributors
 https://github.com/anilibria/anilibria-app/blob/6eeb10505ed3661e3f22d041605c4bedf3d960f8/app-tv/src/main/res/drawable-xxxhdpi/alib_splash_fg.png

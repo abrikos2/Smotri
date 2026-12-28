@@ -137,7 +137,7 @@ private fun Browse(
         if (compact || area == Area.CONTENT) showMenu() else showContent()
     }
     Box(Modifier.fillMaxSize()) {
-        PosterBackdrop(highlight?.posterUrl)
+        PosterBackdrop { highlight?.posterUrl }
         Box(Modifier.offset { IntOffset(menuX.roundToPx(), 16.dp.roundToPx()) }.width(246.dp).fillMaxHeight()
             .padding(bottom = 32.dp).background(Color.Black.copy(.2f), RoundedCornerShape(8.dp))) {
             if (compact) {
@@ -261,7 +261,7 @@ private fun ScheduleScreen(viewModel: MainViewModel, open: (TitleCardItem) -> Un
     var highlight by remember { mutableStateOf<TitleCardItem?>(null) }
     val rows = week.orEmpty().entries.toList()
     Box(Modifier.fillMaxSize()) {
-        PosterBackdrop(highlight?.posterUrl)
+        PosterBackdrop { highlight?.posterUrl }
         if (selected == 0) Box(Modifier.align(Alignment.TopEnd).padding(56.dp, 28.dp)) { PageTitle("Расписание") }
         if (rows.isEmpty()) {
             PosterRail("Расписание", CardList(loading = week == null, failed = week != null),

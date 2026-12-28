@@ -19,6 +19,8 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.semantics.Role
@@ -96,14 +98,21 @@ internal fun PosterCard(
     zoom: Float = 1.14f
 ) {
     val scale by animateFloatAsState(if (focused) zoom else 1f, label = "card focus")
-    val shape = RoundedCornerShape(2.dp)
+    val cardShape = remember { RoundedCornerShape(2.dp) }
     Box(
-        modifier.zIndex(if (focused) 1f else 0f).scale(scale)
-            .shadow(if (focused) 12.dp else 0.dp, shape)
-            .clip(shape).background(SmotriTheme.surface),
+        modifier.zIndex(if (focused) 1f else 0f)
+            .graphicsLayer {
+                // Read the animated value during layer updates, not composition.
+                scaleX = scale
+                scaleY = scale
+                shadowElevation = if (focused) 12.dp.toPx() else 0f
+                shape = cardShape
+                clip = true
+            },
         contentAlignment = Alignment.Center
     ) {
         if (item.source == "schedule") {
+            Box(Modifier.fillMaxSize().background(SmotriTheme.surface))
             Canvas(Modifier.size(32.dp)) {
                 val stroke = 4.dp.toPx()
                 drawLine(primaryText, Offset(0f, center.y), Offset(size.width, center.y), stroke)
@@ -141,8 +150,12 @@ internal fun PosterRail(
     val listState = rememberLazyListState()
     val ratio by animateFloatAsState(if (compact) .8f else 1f, label = "rail scale")
     LaunchedEffect(active, current) { if (active && current != null) onSelect(current) }
-    LaunchedEffect(index, compact) {
-        if (current != null) listState.animateScrollToItem((index - 2).coerceAtLeast(0))
+    val scrollTarget = (index - 2).coerceAtLeast(0)
+    LaunchedEffect(scrollTarget, current != null) {
+        if (current != null && (listState.firstVisibleItemIndex != scrollTarget ||
+                listState.firstVisibleItemScrollOffset != 0)) {
+            listState.animateScrollToItem(scrollTarget)
+        }
     }
     val keys: (Key) -> Boolean = {
         when {
@@ -157,14 +170,22 @@ internal fun PosterRail(
                 fontFamily = condensed, fontSize = 20.sp, lineHeight = 26.sp)
         }
         val rowModifier = Modifier.offset(y = 24.dp).fillMaxWidth()
-            .height(185.dp * ratio + 32.dp)
+            .height(185.dp + 32.dp)
+            .graphicsLayer {
+                // Keep Coil and LazyRow at the expanded size throughout the transition.
+                // The original 16 dp of top clearance stays fixed as the rail scales.
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = ratio
+                scaleY = ratio
+                translationY = 16.dp.toPx() * (1f - ratio)
+            }
             .semantics { contentDescription = current?.title ?: label }
             .remoteButton(focused, keys) {
                 if (current != null) onOpen(current) else if (!cards.loading) onRetry()
             }
         if (current == null) {
             Box(rowModifier.padding(start = if (compact) 0.dp else 56.dp, top = 16.dp, bottom = 16.dp)) {
-                Box(Modifier.width(130.dp * ratio).fillMaxHeight().background(SmotriTheme.surface)
+                Box(Modifier.width(130.dp).fillMaxHeight().background(SmotriTheme.surface)
                     .border(if (focused) 2.dp else 0.dp, if (focused) Color.White else Color.Transparent),
                     contentAlignment = Alignment.Center) {
                     if (cards.loading) CircularProgressIndicator(Modifier.size(32.dp))
@@ -175,10 +196,10 @@ internal fun PosterRail(
             LazyRow(
                 modifier = rowModifier, state = listState, userScrollEnabled = false,
                 contentPadding = PaddingValues(start = if (compact) 0.dp else 56.dp, end = 56.dp, top = 16.dp, bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp * ratio)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(cards.items, key = { _, item -> item.source + ":" + item.id }) { i, item ->
-                    PosterCard(item, focused && i == index, Modifier.size(130.dp * ratio, 185.dp * ratio), dim = !active)
+                    PosterCard(item, focused && i == index, Modifier.size(130.dp, 185.dp), dim = !active)
                 }
             }
         }

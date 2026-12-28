@@ -65,7 +65,7 @@ internal fun SearchScreen(viewModel: MainViewModel, open: (TitleCardItem) -> Uni
         if (target == 1) field.requestFocus() else keyboard?.hide()
     }
     Box(Modifier.fillMaxSize()) {
-        PosterBackdrop(highlight?.posterUrl)
+        PosterBackdrop { highlight?.posterUrl }
         Box(Modifier.offset(56.dp, 31.dp).size(52.dp).scale(if (target == 0) 1.2f else 1f)
             .shadow(8.dp, CircleShape).background(primaryText, CircleShape)
             .semantics { contentDescription = "Голосовой поиск" }
