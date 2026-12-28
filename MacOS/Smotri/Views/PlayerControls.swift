@@ -6,7 +6,8 @@ import AppKit
 
 @MainActor
 enum DirectPlaybackPreparation {
-    static func start(_ url: URL, player: AVPlayer, position: Double = 0, autoplay: Bool = true) async throws {
+    static func start(_ url: URL, player: AVPlayer, position: Double = 0, autoplay: Bool = true,
+                      beforePlay: () -> Void = {}) async throws {
         let item = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: item)
         for _ in 0..<60 {
@@ -20,6 +21,7 @@ enum DirectPlaybackPreparation {
                 try Task.checkCancellation()
                 guard player.currentItem === item else { throw CancellationError() }
                 if autoplay {
+                    beforePlay()
                     let before = player.currentTime().seconds
                     player.play()
                     // A manifest being ready is not proof that its media segments actually play.

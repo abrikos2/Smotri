@@ -42,6 +42,46 @@ final class WatchHistory {
             entries = []
         }
         removePreviousAccountImports()
+        repairRepeatedImports()
+    }
+
+    // AniLiberty can refresh updated_at for an old episode without changing
+    // the watch position. Its positions are rounded to hundredths of a second.
+    private func repeatsPosition(_ remote: WatchProgress, in saved: WatchProgress) -> Bool {
+        guard remote.releaseID > 0, remote.id == saved.id,
+              let position = saved.position(for: remote.episodeID) else { return false }
+        return abs(position.position - remote.position) < 0.01 &&
+            saved.isCompleted(remote.episodeID) == remote.isCompleted(remote.episodeID)
+    }
+
+    private func repairRepeatedImports() {
+        var changed = false
+        for index in entries.indices {
+            let imported = entries[index]
+            guard imported.releaseID > 0, imported.importSession != nil,
+                  let data = imported.localBeforeImport,
+                  let local = try? JSONDecoder().decode(WatchProgress.self, from: data),
+                  imported.updatedAt > local.updatedAt, repeatsPosition(imported, in: local) else { continue }
+            // Keep other imported episodes and account provenance intact.
+            var repaired = imported
+            repaired.updatedAt = local.updatedAt
+            repaired.episodeID = local.episodeID
+            repaired.episodeNumber = local.episodeNumber
+            repaired.position = local.position
+            repaired.duration = local.duration
+            repaired.voice = local.voice
+            var positions = local.episodePositions ?? [:]
+            positions.merge(imported.episodePositions ?? [:]) { _, remote in remote }
+            positions[local.episodeID] = local.position(for: local.episodeID)
+            repaired.episodePositions = positions
+            repaired.completedEpisodeIDs += local.completedEpisodeIDs.filter { !imported.isCompleted($0) }
+            entries[index] = repaired
+            changed = true
+        }
+        if changed {
+            entries.sort(by: WatchProgress.moreRecent)
+            persist()
+        }
     }
 
     private func removePreviousAccountImports() {
@@ -135,10 +175,18 @@ final class WatchHistory {
             if let reset = episodeResetDates[episodeResetID(releaseID: id, episodeID: record.episodeID)], timestamp <= reset { continue }
             let existing = progress(for: id)
             if var local = existing {
+                if repeatsPosition(record, in: local) {
+                    if local.poster == nil, let poster = record.poster {
+                        local.poster = poster
+                        save(local, restoreVisibility: false)
+                    }
+                    continue
+                }
                 // AnimeGo exposes only relative order. Never overwrite dated local progress.
                 if local.orderingDate >= record.orderingDate && local.orderingDate.timeIntervalSince1970 > 0 {
-                    if local.remotePath == nil, let path = record.remotePath {
-                        local.remotePath = path
+                    if (local.remotePath == nil && record.remotePath != nil) || (local.poster == nil && record.poster != nil) {
+                        local.remotePath = local.remotePath ?? record.remotePath
+                        local.poster = local.poster ?? record.poster
                         save(local, restoreVisibility: false)
                     }
                     guard local.position(for: record.episodeID) == nil else { continue }
@@ -276,6 +324,7 @@ final class WatchHistory {
             merged.localBeforeImport = nil
         }
         let previous = self.progress(for: progress.releaseID)
+        merged.poster = progress.poster ?? previous?.poster
         merged.genreNames = progress.genreNames ?? previous?.genreNames
         merged.remotePath = progress.remotePath ?? previous?.remotePath
         merged.titleYear = progress.titleYear ?? previous?.titleYear

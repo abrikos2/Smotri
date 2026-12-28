@@ -81,3 +81,22 @@ struct PosterCacheTests {
         #expect(await offline.data(for: sameTitle) == fallback)
     }
 }
+
+extension PosterCacheTests {
+    @Test func historyUsesAnotherProviderIfFirstPosterFails() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jAj0AAAAASUVORK5CYII="))
+        let cache = PosterCache(directory: directory) { url in
+            guard url.path == "/backup" else { throw URLError(.badServerResponse) }
+            return (png, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        }
+        func row(_ id: Int, _ path: String) -> WatchProgress {
+            WatchProgress(releaseID: id, title: "Тест", poster: "https://example.test/" + path,
+                          episodeID: "1", episodeNumber: 1, position: 15, duration: 100,
+                          completedEpisodeIDs: [], updatedAt: .now)
+        }
+        let title = WatchHistoryTitle(records: [row(-1, "broken"), row(-2, "backup")])
+        #expect(await cache.data(for: FeedTitle(history: title).poster) == png)
+    }
+}

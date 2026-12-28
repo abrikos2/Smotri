@@ -424,13 +424,7 @@ struct HistoryCard: View {
     private var item: WatchProgress { title.latest }
 
     private var poster: PosterReference {
-        func url(_ item: WatchProgress) -> URL? {
-            item.poster.flatMap { URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL }
-        }
-        let aniLiberty = title.records.first { $0.releaseID > 0 && $0.poster != nil }
-        return PosterReference(url: url(item), aniLibertyURL: aniLiberty.flatMap(url), title: item.title,
-                               year: item.titleYear ?? aniLiberty?.titleYear,
-                               shikimoriID: item.shikimoriID ?? aniLiberty?.shikimoriID)
+        PosterReference(history: title)
     }
 
     var body: some View {

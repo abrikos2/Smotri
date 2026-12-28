@@ -109,7 +109,7 @@ extension AnimeGoAccount {
             guard times.count == 2, times[1] > 0 else { return nil }
             let key = String(episode)
             return WatchProgress(releaseID: -id, title: name.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\""),
-                poster: capture(#"<img[^>]*\bsrc="(https://img\.animego\.me/anime/[^"]+)""#), episodeID: key, episodeNumber: Double(episode),
+                poster: capture(#"<img[^>]*\b(?:data-)?src\s*=\s*["'](https://img\.animego\.me/(?:v/\d+x\d+/)?anime/[^"'\s]+)["']"#)?.replacingOccurrences(of: "&amp;", with: "&"), episodeID: key, episodeNumber: Double(episode),
                 position: Double(min(times[0], times[1])), duration: Double(times[1]),
                 completedEpisodeIDs: Double(times[0]) >= 0.9 * Double(times[1]) ? [key] : [],
                 updatedAt: .distantPast, remoteOrder: index, source: "AnimeGo", sourceID: String(id), remotePath: path)

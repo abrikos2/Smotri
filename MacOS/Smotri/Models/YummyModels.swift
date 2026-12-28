@@ -9,6 +9,8 @@ private func yummyHTTPSURL(_ value: String?) -> URL? {
 }
 
 struct YummyTitle: Decodable, Identifiable {
+    struct Format: Decodable { let alias: String? }
+    var type: Format? = nil
     struct Genre: Decodable { let title: String }
     struct Status: Decodable { let alias: String? }
     struct Airing: Decodable { let aired: Int?; let next_date: Double? }
@@ -32,7 +34,7 @@ struct YummyTitle: Decodable, Identifiable {
     let remoteIDs: RemoteIDs?
 
     enum CodingKeys: String, CodingKey {
-        case id = "anime_id", alias = "anime_url", title, year, description, poster
+        case type, id = "anime_id", alias = "anime_url", title, year, description, poster
         case remoteIDs = "remote_ids"
         case genres, animeStatus = "anime_status", airing = "episodes"
         case originalTitle = "original_title", otherTitles = "other_titles", japanese
@@ -86,7 +88,7 @@ extension YummyTitle {
             + (detail.otherTitles ?? []) + (otherTitles ?? [])
         var seen = Set<String>()
         let aliases = additional.filter { !$0.isEmpty && seen.insert(matchKey($0)).inserted }
-        return YummyTitle(genres: detail.genres ?? genres, animeStatus: detail.animeStatus ?? animeStatus, airing: detail.airing ?? airing,
+        return YummyTitle(type: type, genres: detail.genres ?? genres, animeStatus: detail.animeStatus ?? animeStatus, airing: detail.airing ?? airing,
                           id: id, alias: alias.isEmpty ? (detail.alias ?? alias) : alias, title: title,
                           originalTitle: detail.originalTitle ?? originalTitle,
                           otherTitles: aliases, japanese: detail.japanese ?? japanese,

@@ -582,6 +582,8 @@ final class PlaybackSession {
     private let history: WatchHistory
     private let provider: any PlaybackProviding
     private var requestID = UUID()
+    @ObservationIgnored private let silence = PlaybackSilence()
+    @ObservationIgnored private var audioObservation: AnyCancellable?
     private var catalogRequest = UUID()
     private var catalogLoading = false
     private var voiceTask: Task<Void, Never>?
@@ -707,14 +709,28 @@ final class PlaybackSession {
         self.preferenceDefaults = voiceDefaults ?? (history == nil ? .standard : nil)
         self.showingPlayer = autoStart
         self.loading = autoStart
-        self.prepare = prepare ?? { url, player, position, autoplay in
-            try await DirectPlaybackPreparation.start(url, player: player, position: position, autoplay: autoplay)
+        self.prepare = prepare ?? { [silence] url, player, position, autoplay in
+            try await DirectPlaybackPreparation.start(url, player: player, position: position, autoplay: autoplay,
+                                                      beforePlay: silence.pausePreviousPlayer)
         }
         let stored = preferenceDefaults?.dictionary(forKey: voicePreferenceKey)
         preferredStudio = stored?["studio"] as? String
         preferredProvider = stored?["provider"] as? String
         preferredPlayer = stored?["player"] as? String
         preferredQuality = stored?["quality"] as? Int
+        audioObservation = player.publisher(for: \.timeControlStatus)
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let status = self.player.timeControlStatus
+                if !self.showingPlayer {
+                    self.silence.end()
+                } else if status == .playing && !self.silence.begin() {
+                    self.playbackNotice = "Не удалось отключить звук других приложений."
+                }
+                // Keep silence through pauses and buffering until closePlayer().
+            }
     }
 
     private(set) var animeGoDescription: String?
@@ -738,6 +754,7 @@ final class PlaybackSession {
 
     private(set) var releaseSchedule: ReleaseSchedule?
     private var verifiedPlaceholder = false
+    private(set) var awaitingMovieVideo = false
 
     var isAnnouncement: Bool {
         if releaseSchedule?.status == .anons { return true }
@@ -977,6 +994,7 @@ final class PlaybackSession {
                 if !Task.isCancelled { scheduleInitialPlayback() }
             }
         }
+        awaitingMovieVideo = false
         if !showingPlayer { error = nil }
         var published = false
         do {
@@ -986,6 +1004,9 @@ final class PlaybackSession {
                 publishEpisodes(partial)
             }
             guard catalogRequest == current, !Task.isCancelled else { return }
+            if case .yummy(let movie) = source {
+                awaitingMovieVideo = movie.type?.alias == "movie" && movie.animeStatus?.alias == "released" && result.isEmpty
+            }
             verifiedPlaceholder = result.isNominalPremiere
             if !published || episodes != result { publishEpisodes(result) }
             updateAvailability()
@@ -1659,6 +1680,7 @@ final class PlaybackSession {
     }
 
     func closePlayer() {
+        silence.end()
         manualChoice = nil
         saveProgress()
         requestID = UUID()
@@ -1780,6 +1802,9 @@ struct UnifiedSourceDetailView: View {
                                                  releaseStatus: session.releaseStatus, schedule: session.releaseSchedule)
                             if session.isAnnouncement {
                                 Label(session.premiereLabel, systemImage: "calendar").foregroundStyle(SmotriTheme.muted)
+                            } else if session.awaitingMovieVideo {
+                                Label("Фильм вышел · Ожидается видео", systemImage: "clock")
+                                    .foregroundStyle(SmotriTheme.muted)
                             } else {
                             HStack {
                                 Button { Task { await session.openPreferredEpisode() } } label: { Label("Смотреть", systemImage: "play.fill") }
@@ -1795,7 +1820,7 @@ struct UnifiedSourceDetailView: View {
                                     Label("Повторить загрузку сезонов", systemImage: "arrow.clockwise")
                                 }.buttonStyle(LibrixButtonStyle())
                             }
-                            if session.isAnnouncement {
+                            if session.isAnnouncement || session.awaitingMovieVideo {
                                 EmptyView()
                             } else if session.discoveringVoices && session.episodes.isEmpty {
                                 ProgressView("Загрузка серий…")
@@ -1931,6 +1956,23 @@ struct UnifiedSourceDetailView: View {
                 failed = true
             }
         }
+        if YummyAnime.shared.hasKey,
+           let (anchor, order) = try? await YummyAnime.shared.viewingOrder(for: current.source, knownID: current.bookmark.yummyID) {
+            guard !Task.isCancelled, current === session else { return }
+            var resolved = order
+            // Viewing order omits aliases. Check alternate titles for same-year ONA specials.
+            for index in order.indices where order[index].type?.alias == "ona" && order[index].id != anchor {
+                let title = order[index]
+                let metadata = CatalogTitleMetadata(title)
+                guard !rows.contains(where: { $0.source.metadata.confirmsIdentity(with: metadata) }),
+                      rows.contains(where: { !$0.isCurrent && $0.source.metadata.year == title.year &&
+                          $0.source.metadata.provider != .yummy }) else { continue }
+                if let detail = try? await YummyAnime.shared.detail(for: title) { resolved[index] = detail }
+                guard !Task.isCancelled, current === session else { return }
+            }
+            rows = SeasonContinuation.addingViewingOrder(resolved, anchor: anchor, current: current.source, to: rows)
+            continuations = rows
+        }
         if let id = current.shikimoriID ?? scheduleID,
            rows.count < 2 || !rows.contains(where: \.automatic) || YummyAnime.shared.hasKey {
             do {
@@ -2057,12 +2099,15 @@ private struct RelatedReleaseCards: View {
                         .padding(6)
                 }
             }
-            if let subtitle = item.subtitle(in: seasons) {
+            if case .yummy(let movie) = item.source, movie.type?.alias == "movie" {
+                Text("Фильм").font(.system(size: 12, weight: .semibold))
+            } else if let subtitle = item.subtitle(in: seasons) {
                 Text(subtitle).font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).minimumScaleFactor(0.85)
             }
-            Text(item.title).font(.system(size: 12)).foregroundStyle(SmotriTheme.muted)
-                .lineLimit(3).truncationMode(.middle).multilineTextAlignment(.leading)
+            Text(item.subtitle(in: seasons)?.contains("Часть") == true ? item.cardTitle : item.title)
+                .font(.system(size: 12)).foregroundStyle(SmotriTheme.muted)
+                .lineLimit(4).truncationMode(.tail).multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 124, alignment: .leading)

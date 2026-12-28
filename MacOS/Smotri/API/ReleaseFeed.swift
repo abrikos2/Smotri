@@ -24,11 +24,7 @@ struct FeedTitle: Identifiable {
     var title: String { source?.metadata.title ?? history?.latest.title ?? "" }
     var poster: PosterReference {
         if let source { return PosterReference(source.metadata, preferredAniLibertyURL: libertyPoster) }
-        let item = history?.latest
-        let image = item?.poster.flatMap { URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL }
-        let preferred = history?.records.first { $0.releaseID > 0 && $0.poster != nil }?.poster
-            .flatMap { URL(string: $0, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL }
-        return PosterReference(url: image, aniLibertyURL: preferred, title: title, year: item?.titleYear, shikimoriID: item?.shikimoriID)
+        return history.map { PosterReference(history: $0) } ?? PosterReference(url: nil)
     }
 
     static func interleaved(_ groups: [[Self]]) -> [Self] {

@@ -5,6 +5,9 @@ struct SeasonContinuation: Identifiable {
     var automatic: Bool
     var isCurrent = false
     var isSeries: Bool {
+        if case .yummy(let title) = source, let kind = title.type?.alias {
+            return ["tv", "short-tv", "ona"].contains(kind)
+        }
         guard case .aniLiberty(let release) = source, let kind = release.type?.value?.uppercased() else { return true }
         return ["TV", "TV_SHORT", "ONA", "WEB"].contains(kind)
     }
@@ -30,7 +33,7 @@ struct SeasonContinuation: Identifiable {
         let edition: String
 
         init(_ text: String) {
-            var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var name = text.replacingOccurrences(of: "|", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
             if let suffix = name.firstMatch(of: /(?i)\s*[–—-]\s*(новый дубляж|новая озвучка)$/) {
                 edition = matchKey(String(suffix.1))
                 name = String(name[..<suffix.range.lowerBound])
@@ -143,12 +146,54 @@ struct SeasonContinuation: Identifiable {
         return first
     }
 
+    private var television: Bool {
+        switch source {
+        case .aniLiberty(let release): return release.type?.value?.uppercased() == "TV"
+        case .yummy(let title): return title.type?.alias == "tv"
+        case .animeGo: return false
+        }
+    }
+
+    var cardTitle: String {
+        title.replacing(/(?i)\s*[|.]\s*часть\s+[0-9]+$/, with: "")
+    }
+
     func subtitle(in seasons: [Self]) -> String? {
+        let year = source.metadata.year.flatMap { $0 > 0 ? String($0) : nil }
+        let tv = seasons.filter(\.television)
+        if television, let first = tv.first {
+            let root = SeriesTitle(first.title).base
+            let family = tv.filter {
+                let prefix = String($0.title.prefix { $0 != ":" })
+                return SeriesTitle(prefix).base == root
+            }
+            if family.count > 1, family.contains(where: { $0.id == id }),
+               family.contains(where: { $0.title.contains(":") }) {
+                var groups: [String: Int] = [:]
+                var number = 0
+                let parsed = SeriesTitle(title)
+                for row in family {
+                    let part = SeriesTitle(row.title)
+                    let key = part.base + "#" + String(part.position.season)
+                    if groups[key] == nil {
+                        number = max(number + 1, part.position.season)
+                        groups[key] = number
+                    }
+                    if row.id == id, let number = groups[key] {
+                        let split = family.contains {
+                            let other = SeriesTitle($0.title)
+                            return other.base == parsed.base && other.position.season == parsed.position.season && other.position.part > 1
+                        }
+                        return "Сезон \(number)" + (split ? " · Часть \(parsed.position.part)" : "")
+                    }
+                }
+            }
+        }
         let series = SeriesTitle(title)
-        guard isSeries, !series.base.isEmpty else { return source.metadata.year.map(String.init) }
+        guard isSeries, !series.base.isEmpty else { return year }
         let related = seasons.filter(\.isSeries).map { SeriesTitle($0.title) }.filter { $0.base == series.base }
         guard related.count > 1, related.filter({ $0.position == series.position }).count == 1 else {
-            return source.metadata.year.map(String.init)
+            return year
         }
         let part = related.contains { $0.position.season == series.position.season && $0.position.part > 1 }
         return "Сезон \(series.position.season)" + (part ? " · Часть \(series.position.part)" : "")
@@ -234,9 +279,49 @@ struct SeasonContinuation: Identifiable {
             let parsed = SeriesTitle(link.title.title)
             let consecutive = parsed.base == series.base &&
                 (parsed.position == series.position.nextPart || parsed.position == series.position.nextSeason)
-            return Self(source: .animeGo(link.title), automatic: next.count == 1 && consecutive)
+            return Self(source: .animeGo(link.title), automatic: !link.isONA && next.count == 1 && consecutive)
         }
         return merging(rows, current: current, previous: previous, following: following)
+    }
+
+    // Viewing order supplies navigation only. Keep verified playback sources and their autoplay flags.
+    static func addingViewingOrder(_ order: [YummyTitle], anchor: Int, current: CatalogPlaybackSource,
+                                   to rows: [Self]) -> [Self] {
+        guard let selected = order.first(where: { $0.id == anchor }) else { return rows }
+        var result = rows.isEmpty ? [Self(source: current, automatic: false, isCurrent: true)] : rows
+        // A catalog ID and its localized title can link two existing providers.
+        for title in order {
+            guard let external = title.remoteIDs?.shikimoriID,
+                  result.contains(where: { $0.source.metadata.shikimoriID == external && $0.source.metadata.year == title.year }) else { continue }
+            let metadata = CatalogTitleMetadata(title)
+            result.removeAll { row in
+                guard case .animeGo = row.source, !row.isCurrent, !row.automatic else { return false }
+                return row.source.metadata.confirmsIdentity(with: metadata)
+            }
+        }
+        var cursor = 0
+        for title in order where title.id > 0 {
+            // TV viewing orders can include unrelated short ONA spin-offs.
+            if title.type?.alias == "ona", selected.type?.alias != "ona" { continue }
+            let item = Self(source: .yummy(title), automatic: false)
+            if let index = result.firstIndex(where: { row in
+                if title.id == anchor { return row.isCurrent }
+                if row.id == item.id { return true }
+                let a = row.source.metadata, b = item.source.metadata
+                guard a.provider != b.provider else { return false }
+                if a.confirmsIdentity(with: b) { return true }
+                guard a.shikimoriID == nil || b.shikimoriID == nil, a.year != nil, a.year == b.year,
+                      row.isSeries, item.isSeries else { return false }
+                let lhs = SeriesTitle(row.title), rhs = SeriesTitle(item.title)
+                return !lhs.base.isEmpty && lhs.base == rhs.base && lhs.position == rhs.position
+            }) {
+                cursor = index + 1
+            } else if item.isSeries || title.type?.alias == "movie" || item.source.announced {
+                result.insert(item, at: cursor)
+                cursor += 1
+            }
+        }
+        return result
     }
 
     static func directSequels(_ relations: [ShikimoriRelated], excluding current: Int) -> [ShikimoriRelated.Anime] {
@@ -263,7 +348,7 @@ struct SeasonContinuation: Identifiable {
             try Task.checkCancellation()
             let kind = relation.relation.lowercased()
             guard ["prequel", "sequel"].contains(kind), let anime = relation.anime,
-                  anime.kind?.lowercased() == "tv", anime.id > 0, seen.insert(anime.id).inserted else { continue }
+                  ["tv", "ona"].contains(anime.kind?.lowercased() ?? ""), anime.id > 0, seen.insert(anime.id).inserted else { continue }
             let automatic = kind == "sequel" && sequels.count == 1 && sequels.first?.id == anime.id
             if let existing = rows.first(where: { $0.source.metadata.shikimoriID == anime.id }) {
                 if automatic { following.append(Self(source: existing.source, automatic: true)) }

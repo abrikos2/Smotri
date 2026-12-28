@@ -83,6 +83,35 @@ final class YummyAnime {
         return try JSONDecoder().decode(Response.self, from: data).response
     }
 
+    func viewingOrder(for source: CatalogPlaybackSource, knownID: Int?) async throws -> (Int, [YummyTitle])? {
+        struct Detail: Decodable {
+            let anime_id: Int
+            let viewing_order: [YummyTitle]?
+        }
+        let id: Int
+        var matches: [YummyTitle] = []
+        if case .yummy(let title) = source { id = title.id }
+        else if let knownID { id = knownID }
+        else {
+            matches = try await search(source.metadata.title)
+            guard let match = uniqueMatch(matches, where: {
+                source.metadata.confirmsIdentity(with: CatalogTitleMetadata($0))
+            }) else { return nil }
+            id = match.id
+        }
+        guard id > 0 else { return nil }
+        let detail: Detail = try await catalogRequest(path: "/anime/\(id)")
+        guard detail.anime_id == id, let order = detail.viewing_order else { return nil }
+        // The order omits remote_ids. Join catalog metadata by provider ID only.
+        if matches.isEmpty, order.count > 1, let first = order.first {
+            matches = (try? await search(first.title)) ?? []
+        }
+        try Task.checkCancellation()
+        return (id, order.map { entry in
+            matches.first { $0.id == entry.id && $0.year == entry.year && $0.remoteIDs?.shikimoriID != nil } ?? entry
+        })
+    }
+
     func detail(for title: YummyTitle) async throws -> YummyTitle {
         guard title.id > 0 else { throw URLError(.badURL) }
         guard let key = loadKey() else { throw URLError(.userAuthenticationRequired) }

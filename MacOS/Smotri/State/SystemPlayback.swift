@@ -1,3 +1,4 @@
+import CoreAudio
 import AppKit
 import MediaPlayer
 
@@ -85,4 +86,62 @@ final class SystemPlayback {
         info.playbackState = .stopped
         info.nowPlayingInfo = nil
     }
+}
+
+
+/// Core Audio suppresses output at the mixer. No audio buffers are read or stored.
+@MainActor
+final class PlaybackSilence {
+    private var tap = AudioObjectID(kAudioObjectUnknown)
+
+    static func description(excluding process: AudioObjectID) -> CATapDescription? {
+        guard process != kAudioObjectUnknown else { return nil }
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [process])
+        description.name = "Smotri"
+        description.isPrivate = true
+        description.muteBehavior = .muted
+        return description
+    }
+
+    private var requestedPause = false
+
+    // Best effort on macOS. A pause command cannot start an idle player,
+    // unlike a synthetic play/pause key. Keep Core Audio independent of it.
+    func pausePreviousPlayer() {
+        guard !requestedPause,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        requestedPause = true
+        guard let library = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY) else { return }
+        defer { dlclose(library) }
+        guard let symbol = dlsym(library, "MRMediaRemoteSendCommand") else { return }
+        typealias Send = @convention(c) (Int32, CFDictionary?) -> Bool
+        let send = unsafeBitCast(symbol, to: Send.self)
+        _ = send(1, nil) // kMRPause
+    }
+
+    func begin() -> Bool {
+        guard tap == kAudioObjectUnknown else { return true }
+        var pid = getpid()
+        var process = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout.size(ofValue: process))
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                         UInt32(MemoryLayout.size(ofValue: pid)), &pid, &size, &process) == noErr,
+              let description = Self.description(excluding: process) else { return false }
+        var created = AudioObjectID(kAudioObjectUnknown)
+        guard AudioHardwareCreateProcessTap(description, &created) == noErr,
+              created != kAudioObjectUnknown else { return false }
+        tap = created
+        return true
+    }
+
+    func end() {
+        requestedPause = false
+        guard tap != kAudioObjectUnknown else { return }
+        if AudioHardwareDestroyProcessTap(tap) == noErr { tap = AudioObjectID(kAudioObjectUnknown) }
+    }
+
+    isolated deinit { end() }
 }

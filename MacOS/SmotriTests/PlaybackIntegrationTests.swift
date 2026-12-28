@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import Smotri
@@ -53,12 +54,13 @@ struct PlaybackIntegrationTests {
     @Test func importAnimeGoWithoutOverwritingLocalOrRestoringHidden() throws {
         let fragment = """
         <div data-continue-watching-target="slide">
-        <a href="/anime/example-777#player"><img src="https://img.animego.me/test">
+        <a href="/anime/example-777#player"><img src="https://img.animego.me/v/250x350/anime/65/example">
         <span class="cw__episode text-nowrap">Серия 3</span>
         <span class="cw__time text-truncate"> 1:02:01 / 1:30:00 </span>
         <div class="cw__title">Тест &amp; пример</div></a></div>
         """
         let row = try #require(AnimeGoAccount.parseContinueWatching(fragment).first)
+        #expect(row.poster == "https://img.animego.me/v/250x350/anime/65/example")
         #expect(row.position == 3721)
         #expect(row.releaseID == -777)
         #expect(row.episodeID == "3")
@@ -67,12 +69,14 @@ struct PlaybackIntegrationTests {
         var local = row
         local.updatedAt = .now
         local.position = 302
+        local.poster = nil
         history.save(local)
         let group = try #require(history.visibleTitles.first)
         history.hide(group)
         history.mergeRemote([row])
         #expect(history.visibleTitles.isEmpty)
         history.restore(group)
+        #expect(history.visibleTitles.first?.latest.poster == row.poster)
         #expect(history.visibleTitles.first?.latest.position == 302)
         history.reset(releaseID: row.releaseID)
         history.mergeRemote([row])
@@ -170,5 +174,46 @@ struct PlaybackIntegrationTests {
         let unrelated = title("/anime/old-142")
         #expect(saved.canonicalMatch(in: [unrelated, current])?.id == current.id)
         #expect(saved.canonicalMatch(in: [unrelated, title("https://example.org/anime/old-42")]) == nil)
+    }
+}
+
+extension PlaybackIntegrationTests {
+    @Test func silenceExcludesPlayerAndRequiresKnownProcess() throws {
+        #expect(PlaybackSilence.description(excluding: kAudioObjectUnknown) == nil)
+        let tap = try #require(PlaybackSilence.description(excluding: 42))
+        #expect(tap.isExclusive)
+        #expect(tap.isPrivate)
+        #expect(tap.processes == [42])
+        #expect(tap.muteBehavior == .muted)
+    }
+}
+
+extension PlaybackIntegrationTests {
+    @Test func repeatedLibertyPositionsDoNotPromoteOldEpisodes() throws {
+        let suite = "Smotri.recent." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let local = WatchProgress(releaseID: 1, title: "Сериал", episodeID: "11", episodeNumber: 11,
+                                  position: 240, duration: 1460, completedEpisodeIDs: ["7"], updatedAt: .now,
+                                  episodePositions: ["7": .init(position: 1315.9025, duration: 1460)])
+        let recent = WatchProgress(releaseID: -2, title: "Другой", episodeID: "1", episodeNumber: 1,
+                                   position: 31, duration: 1450, completedEpisodeIDs: [],
+                                   updatedAt: local.updatedAt.addingTimeInterval(10))
+        var echo = WatchProgress(releaseID: 1, title: local.title, episodeID: "7", episodeNumber: 7,
+                                 position: 1315.90, duration: 1460, completedEpisodeIDs: ["7"],
+                                 updatedAt: local.updatedAt.addingTimeInterval(20))
+        var stale = echo
+        stale.importSession = "test"
+        stale.localBeforeImport = try JSONEncoder().encode(local)
+        defaults.set(try JSONEncoder().encode([stale, recent]), forKey: "watchProgress.v1")
+        let history = WatchHistory(defaults: defaults)
+        #expect(history.visibleTitles.map(\.id) == [-2, 1])
+        history.mergeRemote([echo], session: "test")
+        #expect(history.visibleTitles.map(\.id) == [-2, 1])
+        #expect(history.progress(for: 1)?.episodeID == "11")
+        echo.position = 1340
+        history.mergeRemote([echo], session: "test")
+        #expect(history.visibleTitles.first?.id == 1)
+        #expect(history.progress(for: 1)?.position == 1340)
     }
 }

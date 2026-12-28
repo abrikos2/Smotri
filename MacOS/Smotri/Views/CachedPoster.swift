@@ -24,9 +24,17 @@ struct CachedPoster<Content: View, Placeholder: View>: View {
             else { placeholder() }
         }
         .task(id: request) {
-            let data = await PosterCache.shared.data(for: poster)
-            guard !Task.isCancelled else { return }
-            loaded = data.flatMap(NSImage.init(data:)).map { (request, $0) }
+            guard loaded?.request != request else { return }
+            for delay in [0, 800, 3000] {
+                if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+                guard !Task.isCancelled else { return }
+                if let data = await PosterCache.shared.data(for: request.poster),
+                   !Task.isCancelled, let image = NSImage(data: data) {
+                    loaded = (request, image)
+                    return
+                }
+                if request.poster.animeGoPath == nil && request.poster.alternatives.isEmpty { return }
+            }
         }
     }
 }

@@ -822,6 +822,7 @@ enum AnimeGoSearch {
         let summary: String?
         let genres: [String]
         let seasons: [SeasonRelation]
+        var posterURL: URL? = nil
     }
 
     private static var pages = PlaybackMetadataCache<String, Page>(capacity: 128)
@@ -868,7 +869,9 @@ enum AnimeGoSearch {
             }
             guard let final = http.url, isAnimeGoProviderPage(final), final.path == url.path,
                   let html = String(data: data, encoding: .utf8) else { throw URLError(.cannotParseResponse) }
-            let result = Page(summary: parseDescription(html), genres: genres(in: html), seasons: parseSeasons(html))
+            let poster = html.firstMatch(of: #/<meta\s+property="og:image"\s+content="(https://img\.animego\.me/[^"]+)"/#)
+            let result = Page(summary: parseDescription(html), genres: genres(in: html), seasons: parseSeasons(html),
+                              posterURL: poster.flatMap { URL(string: String($0.1)) })
             if fetch == nil, revision == descriptionCacheRevision, accountRevision == AnimeGoAccount.shared.revision {
                 AnnouncementIndex.shared.inspect(html, for: title)
                 pages.insert(result, for: key, ttl: 3600)
@@ -883,6 +886,7 @@ enum AnimeGoSearch {
     struct SeasonRelation {
         let title: AnimeGoTitle
         let previous: Bool
+        var isONA = false
     }
 
     static func parseSeasons(_ html: String) -> [SeasonRelation] {
@@ -892,7 +896,8 @@ enum AnimeGoSearch {
             guard let link = card.firstMatch(of: /<a\b[^>]*class="seasons__link[^"]*"[^>]*href="(\/anime\/[A-Za-z0-9_-]+-\d+)"[^>]*>\s*([^<>]+?)\s*<\/a>/),
                   let info = card.range(of: "seasons__info") else { return nil }
             let details = card[info.upperBound...].prefix(1000)
-            guard details.contains(">Сериал</span>"),
+            let isONA = details.contains(">ONA</span>")
+            guard isONA || details.contains(">Сериал</span>"),
                   let relation = details.firstMatch(of: /<div>\s*(Предыстория|Продолжение)\s*<\/div>/),
                   let yearString = details.firstMatch(of: /<span>\s*([0-9]{4})\s*<\/span>/),
                   let year = Int(yearString.1), seen.insert(String(link.1)).inserted else { return nil }
@@ -901,7 +906,7 @@ enum AnimeGoSearch {
             let title = AnimeGoTitle(announced: year > Calendar.current.component(.year, from: Date()),
                                      path: String(link.1), title: decode(String(link.2)),
                                      english: nil, year: year, posterURL: poster)
-            return SeasonRelation(title: title, previous: relation.1 == "Предыстория")
+            return SeasonRelation(title: title, previous: relation.1 == "Предыстория", isONA: isONA)
         }
     }
 

@@ -152,3 +152,85 @@ extension SeasonContinuationTests {
         #expect(AnnouncementIndex.firstBroadcast(in: html.replacingOccurrences(of: "18 января 2025", with: "")) == nil)
     }
 }
+
+extension SeasonContinuationTests {
+    @Test func viewingOrderKeepsSplitSeasonsAndAnnouncedFilmsManual() throws {
+        func title(_ id: Int, _ name: String, kind: String = "tv", announced: Bool = false) throws -> YummyTitle {
+            let json = """
+            {"anime_id":\(id),"anime_url":"test-\(id)","title":"\(name)","year":2025,
+             "type":{"alias":"\(kind)"},"anime_status":{"alias":"\(announced ? "announcement" : "released")"}}
+            """
+            return try JSONDecoder().decode(YummyTitle.self, from: Data(json.utf8))
+        }
+        let name = "Монолог фармацевта"
+        let current = CatalogPlaybackSource.aniLiberty(release(1, name))
+        let rows = [SeasonContinuation(source: current, automatic: false, isCurrent: true),
+                    SeasonContinuation(source: .aniLiberty(release(2, name + " 2")), automatic: true)]
+        let order = try [title(10, name), title(20, name + " 2"), title(30, name + " 3"),
+                         title(31, name + " 3 | Часть 2", announced: true)]
+        let result = SeasonContinuation.addingViewingOrder(order, anchor: 10, current: current, to: rows)
+        #expect(result.map(\.title) == order.map(\.title))
+        #expect(result.filter(\.automatic).map(\.id) == [rows[1].id])
+        #expect(result.last?.subtitle(in: result) == "Сезон 3 · Часть 2")
+        let shadow = "Восхождение в тени!"
+        let titles = try [title(1, shadow), title(2, shadow + " 2"),
+                          title(3, shadow + " Реверберация", kind: "movie", announced: true)]
+        let links = SeasonContinuation.addingViewingOrder(titles, anchor: 1, current: .yummy(titles[0]), to: [])
+        #expect(links.count == 3)
+        #expect(links.last?.isSeries == false)
+        #expect(links.last?.available == false)
+        #expect(links.filter(\.automatic).isEmpty)
+    }
+}
+
+extension SeasonContinuationTests {
+    @Test func announcedONAIsLinkedOnceAcrossCatalogs() throws {
+        let html = """
+        <div class="seasons-item g-col-12">
+        <a class="seasons__link" href="/anime/povelitel-tain-bezlikii-4802">Повелитель тайн: Безликий</a>
+        <div class="seasons__info"><span>ONA</span><span>2027</span><div>Продолжение</div></div></div>
+        """
+        let data = """
+        [{"anime_id":11092,"anime_url":"clown","title":"Повелитель тайн: Клоун","year":2025,"type":{"alias":"ona"}},
+         {"anime_id":27009,"anime_url":"faceless","title":"Повелитель тайн: Безликий","year":2027,
+          "type":{"alias":"ona"},"anime_status":{"alias":"announcement"}}]
+        """
+        let order = try JSONDecoder().decode([YummyTitle].self, from: Data(data.utf8))
+        let current = CatalogPlaybackSource.yummy(order[0])
+        let links = AnimeGoSearch.parseSeasons(html)
+        #expect(links.first?.isONA == true)
+        let rows = SeasonContinuation.addingAnimeGo(links, to: [], current: current)
+        for initial in [rows, []] {
+            let result = SeasonContinuation.addingViewingOrder(order, anchor: 11092, current: current, to: initial)
+            #expect(result.map(\.title) == order.map(\.title))
+            #expect(result.last?.automatic == false)
+        }
+    }
+}
+
+extension SeasonContinuationTests {
+    @Test func namedSeasonsCountOncePerArcAndSkipMovies() {
+        let releases = [release(1, "Доктор Стоун"), release(2, "Доктор Стоун: Каменные войны"),
+                        release(3, "Доктор Стоун: Рюсуй", kind: "MOVIE"),
+                        release(4, "Доктор Стоун: Новый мир"), release(5, "Доктор Стоун: Новый мир | Часть 2"),
+                        release(6, "Доктор Стоун: Научное будущее"), release(7, "Доктор Стоун: Научное будущее. Часть 2")]
+        let rows = releases.map { SeasonContinuation(source: .aniLiberty($0), automatic: false) }
+        #expect(rows.map { $0.subtitle(in: rows) } == ["Сезон 1", "Сезон 2", "2025", "Сезон 3 · Часть 1",
+                                                      "Сезон 3 · Часть 2", "Сезон 4 · Часть 1", "Сезон 4 · Часть 2"])
+        #expect(rows[4].cardTitle == "Доктор Стоун: Новый мир")
+    }
+
+    @Test func numberedAndNamedSeasonShareExternalID() throws {
+        let data = """
+        [{"anime_id":1,"anime_url":"school","title":"Школа магии","year":2025},
+         {"anime_id":2,"anime_url":"guest","title":"Школа магии 2","year":2025,"remote_ids":{"shikimori_id":102}}]
+        """
+        let order = try JSONDecoder().decode([YummyTitle].self, from: Data(data.utf8))
+        let current = CatalogPlaybackSource.aniLiberty(release(1, "Школа магии"))
+        let rows = [SeasonContinuation(source: current, automatic: false, isCurrent: true),
+                    SeasonContinuation(source: .aniLiberty(release(2, "Школа магии: Гость")), automatic: true)]
+        let result = SeasonContinuation.addingViewingOrder(order, anchor: 1, current: current, to: rows)
+        #expect(result.map(\.id) == rows.map(\.id))
+        #expect(result.last?.automatic == true)
+    }
+}

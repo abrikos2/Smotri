@@ -45,7 +45,14 @@ struct UnifiedEpisodeList: View {
                     .buttonStyle(LibrixIconButtonStyle(size: 36)).help("Сортировка эпизодов")
             }
             if visible.isEmpty {
-                ContentUnavailableView("Серии недоступны", systemImage: "play.slash")
+                VStack(spacing: 10) {
+                    Image(systemName: "play.slash")
+                        .font(.system(size: 36)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("Серии недоступны").font(.headline)
+                }
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 140, alignment: .center)
             } else {
                 LazyVStack(spacing: 0) {
                     ForEach(visible) { episode in

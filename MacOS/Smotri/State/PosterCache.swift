@@ -7,6 +7,21 @@ struct PosterReference: Hashable, Sendable {
     let aniLibertyURL: URL?
     let shikimoriID: Int?
     let keys: [String]
+    var alternatives: [URL] = []
+    var animeGoPath: String?
+
+    init(history: WatchHistoryTitle) {
+        let item = history.latest
+        func url(_ record: WatchProgress) -> URL? {
+            guard let raw = record.poster, !raw.isEmpty else { return nil }
+            return URL(string: raw, relativeTo: URL(string: "https://api.anilibria.app"))?.absoluteURL
+        }
+        let liberty = history.records.first { $0.releaseID > 0 && $0.poster != nil }
+        self.init(url: url(item), aniLibertyURL: liberty.flatMap(url), title: item.title,
+                  year: item.titleYear ?? liberty?.titleYear, shikimoriID: item.shikimoriID ?? liberty?.shikimoriID)
+        alternatives = history.records.dropFirst().compactMap(url)
+        animeGoPath = history.records.compactMap(\.remotePath).first { $0.hasPrefix("/anime/") }
+    }
 
     init(url: URL?, aniLibertyURL: URL? = nil, title: String = "", year: Int? = nil, shikimoriID: Int? = nil) {
         self.url = url
@@ -62,7 +77,15 @@ actor PosterCache {
                   poster.shikimoriID == nil || entry.shikimoriID == nil || poster.shikimoriID == entry.shikimoriID else { continue }
             if let data = cachedFile(entry.file) { return data }
         }
-        guard let url = poster.url, url != poster.aniLibertyURL else { return nil }
+        var tried = Set([poster.aniLibertyURL].compactMap { $0 })
+        for url in [poster.url].compactMap({ $0 }) + poster.alternatives where tried.insert(url).inserted {
+            guard generation == revision, !Task.isCancelled else { return nil }
+            if let data = await image(at: url) { return data }
+        }
+        guard let path = poster.animeGoPath, generation == revision, !Task.isCancelled else { return nil }
+        let title = AnimeGoTitle(path: path, title: "", english: nil, year: nil, posterURL: nil)
+        guard let url = try? await AnimeGoSearch.page(for: title).posterURL,
+              !tried.contains(url), generation == revision, !Task.isCancelled else { return nil }
         return await image(at: url)
     }
 

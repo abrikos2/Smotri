@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Smotri использует системный звук, чтобы заглушать другие приложения во время просмотра. Аудио не записывается и не сохраняется.</string>
     <key>CFBundleIconFile</key>
     <string>AniLibrix.icns</string>
 </dict>
