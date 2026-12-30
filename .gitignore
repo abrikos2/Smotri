@@ -46,3 +46,27 @@ keystore.properties
 *.pem
 *.key
 *.mobileprovision
+
+# Local assistant context and development notes
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+MEMORY.md
+NEXT_CHAT.md
+HANDOFF*.md
+PROMPT*.md
+PLAN_NEXT.md
+PROGRESS.md
+IMPLEMENTATION_LOG*.md
+.codex/
+.claude/
+.cursor/
+.cursorrules
+.aider*
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/
+prompts/
+handoff/
+.idea/
+*.iml

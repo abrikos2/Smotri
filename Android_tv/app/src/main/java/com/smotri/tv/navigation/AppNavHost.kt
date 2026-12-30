@@ -1,6 +1,9 @@
 package com.smotri.tv.navigation
 
 import android.net.Uri
+import com.smotri.tv.recentTitles
+import com.smotri.tv.model.libraryKey
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -46,7 +49,7 @@ internal class CatalogGraph : ViewModel() {
 }
 
 @Composable
-fun AppNavHost() {
+fun AppNavHost(request: android.content.Intent? = null, consumed: () -> Unit = {}) {
     val navController = rememberNavController()
 
     // История просмотра
@@ -57,6 +60,18 @@ fun AppNavHost() {
     if (!graph.ready.collectAsState().value) return
     val directory = graph.directory
     val unifiedCatalog = graph.playback
+
+    androidx.compose.runtime.LaunchedEffect(request) {
+        val key = request?.getStringExtra("resume_title") ?: return@LaunchedEffect
+        val item = AppDataStore.watchHistory.first().recentTitles().find { it.libraryKey == key }
+        consumed()
+        if (item != null) {
+            val id = Uri.encode(item.sourceId ?: item.releaseId.toString())
+            navController.navigate("player?source=${Uri.encode(item.source)}&titleId=$id&episodeNumber=${item.episodeNumber}&playbackOptionId=") {
+                popUpTo("main")
+            }
+        }
+    }
 
     NavHost(navController = navController, startDestination = "main") {
         composable(route = "main") {

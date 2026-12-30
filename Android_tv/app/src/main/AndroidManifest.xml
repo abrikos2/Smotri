@@ -24,6 +24,7 @@
         android:isGame="false"
         android:banner="@mipmap/ic_banner">
 
+        <provider android:name=".HistoryProvider" android:authorities="com.smotri.tv.history" android:exported="true" />
         <activity
             android:name=".MainActivity"
             android:icon="@mipmap/ic_launcher"
